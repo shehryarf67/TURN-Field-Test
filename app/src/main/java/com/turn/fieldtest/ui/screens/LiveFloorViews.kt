@@ -24,6 +24,9 @@ import com.turn.fieldtest.ui.barometerStatusText
 import com.turn.fieldtest.ui.floorBannerOffersRelocalize
 import com.turn.fieldtest.ui.floorBannerText
 import com.turn.fieldtest.ui.floorChipText
+import androidx.compose.ui.graphics.Color
+import com.turn.fieldtest.ui.components.softShadow
+import com.turn.fieldtest.ui.theme.TurnColors
 import com.turn.fieldtest.ui.theme.TurnAmber
 import com.turn.fieldtest.ui.theme.TurnMint
 
@@ -34,11 +37,12 @@ internal fun FloorChip(floor: LiveFloorUi) {
         FloorState.CONFIRMED -> TurnMint
         FloorState.CHANGING, FloorState.UNCERTAIN -> TurnAmber
     }
-    Surface(shape = RoundedCornerShape(50), color = colour.copy(alpha = 0.16f)) {
-        Row(Modifier.padding(horizontal = 10.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically,
+    val tone = if (colour == TurnMint) TurnColors.current.success else TurnColors.current.warning
+    Surface(shape = CircleShape, color = colour.copy(alpha = if (TurnColors.current.dark) 0.20f else 0.14f)) {
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Surface(Modifier.size(7.dp), shape = CircleShape, color = colour) {}
-            Text(floorChipText(floor), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1)
+            Surface(Modifier.size(7.dp), shape = CircleShape, color = tone) {}
+            Text(floorChipText(floor), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1, color = tone)
         }
     }
 }
@@ -47,14 +51,17 @@ internal fun FloorChip(floor: LiveFloorUi) {
 @Composable
 internal fun LiveFloorBanner(floor: LiveFloorUi, onRelocalize: () -> Unit) {
     val uncertain = floor.state == FloorState.UNCERTAIN
-    Surface(shape = RoundedCornerShape(18.dp), shadowElevation = 4.dp,
-        color = if (uncertain) TurnAmber.copy(alpha = 0.95f) else MaterialTheme.colorScheme.surface) {
-        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)
+    // Amber banner text is always near-black so it keeps AA contrast in light and dark mode.
+    val ink = if (uncertain) Color(0xFF1C1C1E) else MaterialTheme.colorScheme.onSurface
+    Surface(shape = RoundedCornerShape(22.dp), modifier = Modifier.softShadow(RoundedCornerShape(22.dp), 12.dp),
+        color = if (uncertain) TurnAmber.copy(alpha = 0.97f) else TurnColors.current.raised, contentColor = ink) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)
             .semantics { liveRegion = LiveRegionMode.Polite }, verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Outlined.Layers, null, tint = if (uncertain) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.primary)
+            Icon(Icons.Outlined.Layers, null, tint = if (uncertain) ink else MaterialTheme.colorScheme.primary)
             Text(floorBannerText(floor), Modifier.weight(1f).padding(horizontal = 12.dp), style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
-            if (floorBannerOffersRelocalize(floor)) TextButton(onClick = onRelocalize) { Text("Relocalize") }
+                fontWeight = FontWeight.SemiBold, color = ink)
+            if (floorBannerOffersRelocalize(floor)) TextButton(onClick = onRelocalize,
+                colors = if (uncertain) ButtonDefaults.textButtonColors(contentColor = ink) else ButtonDefaults.textButtonColors()) { Text("Relocalize") }
         }
     }
 }
@@ -104,7 +111,8 @@ internal fun StepFreeRouteOption(state: TurnAppState) {
 /** "Go up 2 floors to F4 by Stairs 1" near the link to take; shares the floor banner's slot. */
 @Composable
 internal fun ConnectorBanner(text: String) {
-    Surface(shape = RoundedCornerShape(18.dp), shadowElevation = 4.dp, color = MaterialTheme.colorScheme.primaryContainer) {
+    Surface(shape = RoundedCornerShape(22.dp), modifier = Modifier.softShadow(RoundedCornerShape(22.dp), 12.dp),
+        color = MaterialTheme.colorScheme.primaryContainer) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp).semantics { liveRegion = LiveRegionMode.Polite },
             verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Outlined.Stairs, null, tint = MaterialTheme.colorScheme.primary)

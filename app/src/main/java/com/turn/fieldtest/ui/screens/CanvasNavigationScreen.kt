@@ -2,7 +2,15 @@ package com.turn.fieldtest.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -17,7 +25,10 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -44,10 +55,20 @@ import com.turn.fieldtest.ui.floorLegRows
 import com.turn.fieldtest.ui.floorTrackingOffRouteText
 import com.turn.fieldtest.ui.otherFloorPlaceGroups
 import com.turn.fieldtest.ui.model.TurnDestination
+import com.turn.fieldtest.ui.components.FrostedSurface
+import com.turn.fieldtest.ui.components.IconChip
+import com.turn.fieldtest.ui.components.PrimaryButton
+import com.turn.fieldtest.ui.components.backdropSource
+import com.turn.fieldtest.ui.components.rememberBackdrop
+import com.turn.fieldtest.ui.components.rememberHaptics
+import com.turn.fieldtest.ui.components.softShadow
+import com.turn.fieldtest.ui.theme.Elevation
+import com.turn.fieldtest.ui.theme.TurnColors
 import com.turn.fieldtest.ui.theme.TurnAmber
 import com.turn.fieldtest.ui.theme.TurnMint
 import com.turn.fieldtest.ui.theme.TurnRed
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -223,15 +244,33 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
     val floorBanner = live && floorBannerVisible(state.liveFloorTracking, now)
     val connectorBanner = if (state.liveRunning) connectorBannerText(liveLeg,
         state.realLivePosition?.let { MetricPoint(it.x.toDouble(), it.y.toDouble()) }) else null
+    val backdrop = rememberBackdrop()
+    val tokens = TurnColors.current
+    val haptics = rememberHaptics()
+    val scope = rememberCoroutineScope()
+    // Draggable sheet: 0 = fully open, larger values push it down to a peek. It always opens fully by default.
+    var sheetDrag by remember { mutableFloatStateOf(0f) }
+    var sheetCollapsed by rememberSaveable(state.screenStateKey) { mutableStateOf(false) }
+    LaunchedEffect(live) { sheetCollapsed = false; sheetDrag = 0f }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val landscape = maxWidth > maxHeight
         val density = LocalDensity.current
         val cardWidth = if (landscape) 340.dp else maxWidth.coerceAtMost(480.dp)
-        val cardHeight = with(density) { cardHeightPx.toDp() }
+        val peekPx = with(density) { 148.dp.toPx() }
+        val sheetMaxHeight = if (landscape) maxHeight - 24.dp else maxHeight * 0.55f - 12.dp
+        val maxSheetDrag = if (landscape) 0f else (cardHeightPx - peekPx).coerceAtLeast(0f)
+        // The map only re-fits once the sheet settles, never on every drag frame.
+        val settledHiddenPx = if (sheetCollapsed) maxSheetDrag else 0f
+        val cardHeight = with(density) { (cardHeightPx - settledHiddenPx).coerceAtLeast(0f).toDp() }
+        fun settleSheet(collapse: Boolean) {
+            sheetCollapsed = collapse
+            haptics.tick()
+            scope.launch { animate(sheetDrag, if (collapse) maxSheetDrag else 0f, animationSpec = spring(dampingRatio = 0.85f, stiffness = 500f)) { v, _ -> sheetDrag = v } }
+        }
         val topInset = if (live) (if (floorBanner || connectorBanner != null) 168.dp else 104.dp) else if (state.pickingStart || state.pickingHeading) 76.dp else 124.dp
         val mapInsets = if (landscape) PaddingValues(start = cardWidth + 16.dp, top = topInset, end = 8.dp, bottom = 8.dp)
             else PaddingValues(top = topInset, bottom = cardHeight + 8.dp, start = 8.dp, end = 8.dp)
-        NavigationMap(state, Modifier.fillMaxSize(), showPosition = true, showGraph = state.debugOverlays,
+        NavigationMap(state, Modifier.fillMaxSize().backdropSource(backdrop), showPosition = true, showGraph = state.debugOverlays,
             showReferences = state.pickingStart, viewportPadding = mapInsets, compactControls = true,
             previewRoute = if(!state.liveRunning) (routePreview?.points ?: crossRoute?.let { floorLeg(it, state.activeProject?.floorId) }?.points)
                 ?.map { Offset(it.x.toFloat(),it.y.toFloat()) } ?: emptyList() else null,
@@ -256,8 +295,9 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
         Column(Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (live) {
-                Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary, shadowElevation = 6.dp) {
+                Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.softShadow(RoundedCornerShape(24.dp), Elevation.floating).animateContentSize()) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                         if (instruction != null) Icon(Icons.Outlined.North, null, Modifier.size(30.dp)
@@ -281,7 +321,7 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
                 if (floorBanner && tracking != null) LiveFloorBanner(tracking, actions.onRealLiveRelocalizationRequested)
                 else connectorBanner?.let { ConnectorBanner(it) }
             } else if (state.pickingStart || state.pickingHeading) {
-                Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface, shadowElevation = 4.dp) {
+                FrostedSurface(shape = CircleShape, backdrop = backdrop, shadow = Elevation.floating) {
                     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(if (state.pickingStart) Icons.Outlined.TouchApp else Icons.Outlined.Explore, null, tint = MaterialTheme.colorScheme.primary)
                         Text(if (state.pickingStart) "Tap where you are standing" else "Tap a point ahead of you, at least 1 m away",
@@ -294,36 +334,52 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
                     }
                 }
             } else {
-                Surface(onClick = { openDestinations() }, shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface, shadowElevation = 6.dp) {
-                    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Icon(Icons.Outlined.Search, null, tint = MaterialTheme.colorScheme.primary)
-                        Text("Search places", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                        FloorSwitcher(state, actions)
-                        IconButton(onClick = { state.navigationFullscreen = true }, Modifier.size(40.dp)) { Icon(Icons.Outlined.Fullscreen, "Full screen map") }
-                        IconButton(onClick = { sheet = "options" }, Modifier.size(40.dp)) { Icon(Icons.Outlined.MoreVert, "Map options") }
+                // Frosted search pill floating over the map (the floor switcher rides in it as a round chip).
+                FrostedSurface(shape = CircleShape, backdrop = backdrop, shadow = Elevation.floating) {
+                    Surface(onClick = { openDestinations() }, shape = CircleShape, color = Color.Transparent) {
+                        Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 16.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Icon(Icons.Outlined.Search, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Search places", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                            FloorSwitcher(state, actions)
+                            IconButton(onClick = { state.navigationFullscreen = true }, Modifier.size(40.dp)) {
+                                Icon(Icons.Outlined.Fullscreen, "Full screen map", tint = MaterialTheme.colorScheme.primary) }
+                            IconButton(onClick = { sheet = "options" }, Modifier.size(40.dp)) {
+                                Icon(Icons.Outlined.MoreVert, "Map options", tint = MaterialTheme.colorScheme.primary) }
+                        }
                     }
                 }
                 val shownCategories = placeCategories.map { it.first }.filter { c -> state.destinations.any { inCategory(it.name, c) } }
                 if (shownCategories.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     shownCategories.forEach { c ->
-                        Surface(onClick = { openDestinations(c) }, shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surface, shadowElevation = 3.dp) {
-                            Text(c, Modifier.padding(horizontal = 14.dp, vertical = 8.dp), style = MaterialTheme.typography.labelLarge)
+                        Surface(onClick = { openDestinations(c) }, shape = CircleShape, color = tokens.frost.copy(alpha = 0.96f),
+                            modifier = Modifier.padding(vertical = 2.dp).softShadow(CircleShape, 6.dp)) {
+                            Text(c, Modifier.padding(horizontal = 16.dp, vertical = 9.dp), style = MaterialTheme.typography.labelLarge)
                         }
                     }
                 }
             }
         }
-        if (!state.pickingStart && !state.pickingHeading) Surface(
+        if (!state.pickingStart && !state.pickingHeading) FrostedSurface(
             modifier = Modifier.align(if (landscape) Alignment.BottomStart else Alignment.BottomCenter).width(cardWidth)
-                .then(if (landscape) Modifier.padding(12.dp) else Modifier).onSizeChanged { cardHeightPx = it.height },
-            shape = if (landscape) RoundedCornerShape(24.dp) else RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-            color = MaterialTheme.colorScheme.surface, shadowElevation = 8.dp) {
-            Column(Modifier.padding(horizontal = 18.dp).padding(top = 10.dp, bottom = 14.dp).heightIn(max = if (landscape) maxHeight - 24.dp else maxHeight * 0.55f)
+                .then(if (landscape) Modifier.padding(12.dp) else Modifier).onSizeChanged { cardHeightPx = it.height }
+                .offset { IntOffset(0, sheetDrag.coerceIn(0f, maxSheetDrag).roundToInt()) },
+            shape = if (landscape) RoundedCornerShape(28.dp) else RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            backdrop = backdrop) {
+          Column {
+            // Grab handle: drag the sheet down to see more map, or tap it to toggle (portrait only).
+            if (!landscape) Box(Modifier.fillMaxWidth().height(22.dp)
+                .draggable(rememberDraggableState { delta -> sheetDrag = (sheetDrag + delta).coerceIn(0f, maxSheetDrag) },
+                    Orientation.Vertical, onDragStopped = { velocity ->
+                        settleSheet(if (abs(velocity) > 600f) velocity > 0f else sheetDrag > maxSheetDrag / 2f) })
+                .pointerInput(maxSheetDrag) { detectTapGestures { settleSheet(!sheetCollapsed) } },
+                contentAlignment = Alignment.Center) {
+                Box(Modifier.size(36.dp, 5.dp).clip(CircleShape).background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)))
+            }
+            Column(Modifier.padding(horizontal = 18.dp).padding(top = if (landscape) 16.dp else 0.dp, bottom = 14.dp)
+                .heightIn(max = sheetMaxHeight)
                 .verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (!landscape) Box(Modifier.align(Alignment.CenterHorizontally).size(36.dp, 4.dp)
-                    .then(Modifier).padding(0.dp)) { Surface(Modifier.fillMaxSize(), shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.outlineVariant) {} }
                 if (live) LiveCard(state, selectedName, confidence, age, busy, onDirection = { sheet = "direction" },
                     onDestination = { openDestinations() }, onStop = actions.onRealLiveToggled)
                 else {
@@ -352,9 +408,9 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
                         TextButton(onClick = { state.selectDestination(TurnDestination.FLOOR_EDITOR) }) { Text("Open Map setup") }
                     if (startAttempted || state.realWifiIssue != null) Text(state.realWifiIssue ?: state.realLiveStatus,
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Button(onClick = { if (hasWalkableMap) primaryAction() else state.selectDestination(TurnDestination.FLOOR_EDITOR) },
+                    PrimaryButton(onClick = { if (hasWalkableMap) primaryAction() else state.selectDestination(TurnDestination.FLOOR_EDITOR) },
                         enabled = !busy && !state.sessionLocked && (!hasWalkableMap || !state.hasUnsavedMapChanges) && destinationReady,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp), shape = RoundedCornerShape(16.dp)) {
+                        modifier = Modifier.fillMaxWidth()) {
                         Icon(Icons.Outlined.NearMe, null); Spacer(Modifier.width(8.dp))
                         Text(if (!hasWalkableMap) "Prepare this floor" else "Start navigation", fontWeight = FontWeight.Bold)
                     }
@@ -364,9 +420,11 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
                         else "No map yet — map this floor with your phone (Tools) or import a floor plan picture in Map setup.", style = MaterialTheme.typography.bodySmall)
                 }
             }
+          }
         }
     }
-    if (sheet != null) ModalBottomSheet(onDismissRequest = { sheet = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    if (sheet != null) ModalBottomSheet(onDismissRequest = { sheet = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = tokens.raised, tonalElevation = 0.dp, shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)) {
         Column(Modifier.fillMaxWidth().heightIn(max = 600.dp).verticalScroll(rememberScrollState()).imePadding()
             .padding(start = 20.dp, end = 20.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             when (sheet) {
@@ -375,7 +433,7 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
                     if (startChosen) Text("Start set. Now choose where you want to go.", style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                     OutlinedTextField(query, { query = it }, placeholder = { Text("Search rooms & places") }, leadingIcon = { Icon(Icons.Outlined.Search, null) },
-                        modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(16.dp))
+                        modifier = Modifier.fillMaxWidth(), singleLine = true, shape = CircleShape)
                     // Phase 3: places on the building's other floors, grouped by floor below this floor's list.
                     val otherFloorPlaces = state.buildingPlaces.filter { it.floorId != state.activeProject?.floorId }
                     val shownCategories = placeCategories.map { it.first }.filter { c ->
@@ -417,7 +475,7 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
                 "start" -> {
                     Text("Where are you now?", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                     OutlinedTextField(startQuery, { startQuery = it }, placeholder = { Text("Search rooms & Wi-Fi spots") }, singleLine = true,
-                        leadingIcon = { Icon(Icons.Outlined.Search, null) }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp))
+                        leadingIcon = { Icon(Icons.Outlined.Search, null) }, modifier = Modifier.fillMaxWidth(), shape = CircleShape)
                     val enabled = !busy && !state.sessionLocked
                     if (startQuery.isBlank()) {
                         ActionRow(Icons.Outlined.TouchApp, "Pick on map", "Tap the spot you're standing on", enabled) {
@@ -465,23 +523,23 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
                             row.forEach { (name, screenDegrees) ->
                                 val on = !state.liveRunning && state.headingChoiceConfirmed && chosenScreen != null && abs(chosenScreen - screenDegrees) < 0.5
                                 if (on) Button(onClick = { chooseDirection(screenToMap(screenDegrees)) }, enabled = !busy, modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(14.dp)) { Text(name) }
+                                    shape = CircleShape) { Text(name) }
                                 else OutlinedButton(onClick = { chooseDirection(screenToMap(screenDegrees)) }, enabled = !busy, modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(14.dp)) { Text(name) }
+                                    shape = CircleShape) { Text(name) }
                             }
                         }
                     }
                     OutlinedButton(onClick = { state.pickingHeading = true; state.pickingStart = false; sheet = null },
                         enabled = !busy && (if (state.liveRunning) state.realLivePosition != null else state.manualStartPoint != null),
-                        modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
+                        modifier = Modifier.fillMaxWidth(), shape = CircleShape) {
                         Icon(Icons.Outlined.Explore, null); Spacer(Modifier.width(8.dp)); Text("Tap a point ahead on the map")
                     }
                     Text(state.realHeadingStatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                     routeProblem?.takeIf { !state.liveRunning }?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                     if (!state.liveRunning) Button(onClick = { startAttempted = true; sheet = null; actions.onRealLiveToggled() },
                         enabled = canStart && state.headingChoiceConfirmed, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-                        shape = RoundedCornerShape(16.dp)) { Text("I'm facing this way · Go", fontWeight = FontWeight.Bold) }
-                    else Button(onClick = { sheet = null }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) { Text("Done") }
+                        shape = CircleShape) { Text("I'm facing this way · Go", fontWeight = FontWeight.Bold) }
+                    else Button(onClick = { sheet = null }, modifier = Modifier.fillMaxWidth(), shape = CircleShape) { Text("Done") }
                     TextButton(onClick = { sheet = null; details = true }) { Text("Advanced: all direction controls") }
                 }
                 "options" -> {
@@ -551,11 +609,13 @@ private fun LiveCard(state: TurnAppState, destination: String?, confidence: Stri
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(destination ?: "Live position", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
             modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Surface(shape = RoundedCornerShape(50), color = pillColor.copy(alpha = 0.16f)) {
-            Row(Modifier.padding(horizontal = 10.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically,
+        val tokens = TurnColors.current
+        val pillText = when (pillColor) { TurnMint -> tokens.success; TurnRed -> tokens.danger; else -> tokens.warning }
+        Surface(shape = CircleShape, color = pillColor.copy(alpha = if (tokens.dark) 0.20f else 0.14f)) {
+            Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Surface(Modifier.size(7.dp), shape = CircleShape, color = pillColor) {}
-                Text(pill, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                Surface(Modifier.size(7.dp), shape = CircleShape, color = pillText) {}
+                Text(pill, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = pillText)
             }
         }
         state.liveFloorTracking?.let { Spacer(Modifier.width(6.dp)); FloorChip(it) }
@@ -576,10 +636,10 @@ private fun LiveCard(state: TurnAppState, destination: String?, confidence: Stri
     if (!state.realLiveInitialized || state.realWifiIssue != null || state.liveCloseFailed)
         Text(state.realWifiIssue ?: state.realLiveStatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        OutlinedButton(onClick = onDirection, enabled = !busy && state.liveRunning, modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp)) {
+        OutlinedButton(onClick = onDirection, enabled = !busy && state.liveRunning, modifier = Modifier.weight(1f), shape = CircleShape) {
             Text("Adjust direction")
         }
-        FilledTonalButton(onClick = onStop, enabled = !busy || state.liveCloseFailed, modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp)) {
+        FilledTonalButton(onClick = onStop, enabled = !busy || state.liveCloseFailed, modifier = Modifier.weight(1f), shape = CircleShape) {
             Text(if (state.liveCloseFailed) "Retry saving" else if (state.liveStarting) "Starting…" else "End navigation")
         }
     }
@@ -587,11 +647,12 @@ private fun LiveCard(state: TurnAppState, destination: String?, confidence: Stri
 
 @Composable
 private fun FromToCard(from: String?, to: String?, onFrom: () -> Unit, onTo: () -> Unit, onSwap: (() -> Unit)?, enabled: Boolean) {
-    Surface(shape = RoundedCornerShape(16.dp), border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+    Surface(shape = RoundedCornerShape(18.dp), color = TurnColors.current.card,
+        modifier = Modifier.softShadow(RoundedCornerShape(18.dp), 4.dp)) {
         Box {
             Column {
                 FromToRow(true, "From", from, "Where are you?", enabled, onFrom)
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                HorizontalDivider(Modifier.padding(start = 42.dp), thickness = 0.5.dp, color = TurnColors.current.separator)
                 FromToRow(false, "To", to, "Choose a destination", enabled, onTo)
             }
             if (onSwap != null) FilledTonalIconButton(onClick = onSwap, enabled = enabled,
@@ -621,8 +682,8 @@ private fun FromToRow(start: Boolean, label: String, value: String?, placeholder
 
 @Composable
 private fun RouteStat(value: String, label: String, modifier: Modifier = Modifier) {
-    Surface(modifier, shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+    Surface(modifier, shape = RoundedCornerShape(16.dp), color = TurnColors.current.card.copy(alpha = 0.9f)) {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
             Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 1)
             Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
         }
@@ -658,11 +719,9 @@ private fun DirectionDial(screenDegrees: Double?, modifier: Modifier = Modifier)
 
 @Composable
 private fun ActionRow(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, subtitle: String, enabled: Boolean, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = onClick).padding(vertical = 6.dp),
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable(enabled = enabled, onClick = onClick).heightIn(min = 56.dp).padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.primaryContainer) {
-            Icon(icon, null, Modifier.padding(9.dp), tint = MaterialTheme.colorScheme.primary)
-        }
+        IconChip(icon, size = 40.dp, filled = false)
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -681,10 +740,10 @@ private fun OverlayChoice(name: String, selected: Boolean, change: (Boolean) -> 
 @Composable
 private fun PlaceRow(name: String, subtitle: String, trailing: String?, selected: Boolean, badge: String?,
     enabled: Boolean = true, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = onClick).padding(vertical = 6.dp),
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable(enabled = enabled, onClick = onClick).heightIn(min = 56.dp).padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        Surface(Modifier.size(40.dp), shape = RoundedCornerShape(12.dp),
-            color = if (enabled) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh) {
+        Surface(Modifier.size(40.dp), shape = RoundedCornerShape(11.dp),
+            color = if (enabled) TurnColors.current.accent.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant) {
             Box(contentAlignment = Alignment.Center) {
                 if (badge != null) Text(badge, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Black,
                     color = MaterialTheme.colorScheme.primary)

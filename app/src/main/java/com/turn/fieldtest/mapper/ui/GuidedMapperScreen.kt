@@ -1,7 +1,22 @@
 package com.turn.fieldtest.mapper.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -14,7 +29,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment as UiAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -27,6 +50,11 @@ import com.turn.fieldtest.mapper.core.*
 import com.turn.fieldtest.ui.components.AdvancedSection
 import com.turn.fieldtest.ui.components.HelpTip
 import com.turn.fieldtest.ui.components.StepHeader
+import com.turn.fieldtest.ui.components.FrostedSurface
+import com.turn.fieldtest.ui.components.SegmentedProgress
+import com.turn.fieldtest.ui.components.rememberHaptics
+import com.turn.fieldtest.ui.components.softShadow
+import com.turn.fieldtest.ui.theme.TurnColors
 import kotlin.math.abs
 import kotlin.math.max
 
@@ -126,9 +154,17 @@ fun WalkMapperScreen(vm: WalkMapperViewModel, camera: ArScanView?, availability:
             val aligned = started && doc.segments.any { it.id == vm.activeSegment && it.aligned && !it.interrupted }
             val step = wizardStep(stage, cameraOn = camera != null, sessionStarted = started, originSet = vm.arStatus.originSet,
                 floorPending = vm.floorDescription.isNotEmpty(), hasPoints = resuming, measured = measured)
-            LinearProgressIndicator(progress = { step / MAPPER_STEPS.toFloat() }, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp))
+            // Segmented progress for the six steps (keeps the progress semantics of the bar it replaces).
+            Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).semantics(mergeDescendants = true) {
+                progressBarRangeInfo = ProgressBarRangeInfo(step / MAPPER_STEPS.toFloat(), 0f..1f)
+            }) { SegmentedProgress(List(MAPPER_STEPS) { it < step }) }
+            // A light haptic each time a corner, wall end or doorway side is saved.
+            val haptics = rememberHaptics()
+            val markedCount = doc.points().size
+            var lastMarked by remember(doc.id) { mutableIntStateOf(markedCount) }
+            LaunchedEffect(markedCount) { if (markedCount > lastMarked) haptics.confirm(); lastMarked = markedCount }
             val visual: @Composable (Modifier) -> Unit = { modifier ->
-                Box(modifier.clip(MaterialTheme.shapes.extraLarge)) {
+                Box(modifier.softShadow(RoundedCornerShape(28.dp), 8.dp).clip(RoundedCornerShape(28.dp))) {
                     if (camera != null) AndroidView(factory = { camera }, modifier = Modifier.fillMaxSize(), update = { view ->
                         view.tool = vm.tool; view.overlay = doc.allWalls()
                         view.mapAlignment = doc.segments.firstOrNull { it.id == vm.activeSegment }?.alignment ?: Alignment()
@@ -144,26 +180,31 @@ fun WalkMapperScreen(vm: WalkMapperViewModel, camera: ArScanView?, availability:
                             wallSamples = vm.hiddenDraft)
                     }
                     if (camera != null && !outline) {
-                        val (aimLabel, aimColor) = when (vm.arStatus.reticle) {
-                            Reticle.VALID -> "Aim here: surface ready" to Color(0xFF6EE7A1)
-                            Reticle.APPROXIMATE -> "Aim here: approximate or elevated surface" to Color(0xFFF5A524)
-                            Reticle.SEARCHING -> "Aim here: looking for a surface" to Color.White
+                        val (aimLabel, aimTone) = when (vm.arStatus.reticle) {
+                            Reticle.VALID -> "Aim here: surface ready" to ReticleTone.VALID
+                            Reticle.APPROXIMATE -> "Aim here: approximate or elevated surface" to ReticleTone.APPROXIMATE
+                            Reticle.SEARCHING -> "Aim here: looking for a surface" to ReticleTone.NEUTRAL
                         }
-                        Icon(Icons.Outlined.Add, aimLabel, Modifier.align(UiAlignment.Center).size(32.dp), tint = aimColor)
-                        CoachingBanner(vm.arNotice ?: vm.arStatus.text, vm.arNotice != null, Modifier.align(UiAlignment.TopCenter).padding(10.dp))
-                        if (doc.points().isNotEmpty() || !vm.hiddenDraft.isEmpty) Box(Modifier.align(UiAlignment.BottomEnd).padding(10.dp).size(120.dp).clip(MaterialTheme.shapes.medium)) {
+                        ArReticle(aimLabel, aimTone, Modifier.align(UiAlignment.Center))
+                        CoachingBanner(vm.arNotice ?: vm.arStatus.text, vm.arNotice != null, Modifier.align(UiAlignment.TopCenter).padding(12.dp))
+                        if (doc.points().isNotEmpty() || !vm.hiddenDraft.isEmpty) Box(Modifier.align(UiAlignment.BottomEnd).padding(12.dp).size(120.dp)
+                            .softShadow(RoundedCornerShape(20.dp), 12.dp).clip(RoundedCornerShape(20.dp))
+                            .border(1.dp, Color.White.copy(alpha = 0.7f), RoundedCornerShape(20.dp))) {
                             ScanPreview(doc, vm.selectedPointId ?: vm.selectedWallId, false, Modifier.fillMaxSize(), {}, {}, showFit = false, wallSamples = vm.hiddenDraft)
                             Box(Modifier.matchParentSize().clickable(onClickLabel = "Show the map full size") { outline = true })
                         }
                     }
-                    if (camera != null) FilledTonalButton(onClick = { outline = !outline }, modifier = Modifier.align(UiAlignment.BottomStart).padding(10.dp)) {
+                    if (camera != null) Button(onClick = { outline = !outline }, shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color.Black.copy(alpha = 0.55f), contentColor = Color.White),
+                        modifier = Modifier.align(UiAlignment.BottomStart).padding(12.dp)) {
                         Text(if (outline) "Show camera" else "Show map")
                     }
                 }
             }
             val controls: @Composable (Modifier) -> Unit = { modifier ->
-                Surface(modifier, shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surface) {
-                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                // Glass control panel: a translucent raised sheet (camera previews can't be blurred, so it is a solid frost).
+                FrostedSurface(modifier.padding(top = 10.dp), shape = RoundedCornerShape(28.dp), tint = TurnColors.current.raised, shadow = 12.dp) {
+                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         when (stage) {
                             MapperStage.CAPTURE -> CaptureStep(vm, doc, camera, step, aligned, arSupported, availability, measured,
                                 CameraView(outline) { outline = false },
@@ -188,12 +229,59 @@ fun WalkMapperScreen(vm: WalkMapperViewModel, camera: ArScanView?, availability:
     }
 }
 
+/** Coaching message as a floating pill at the top of the camera; new messages slide and fade in. */
 @Composable
 private fun CoachingBanner(text: String, notice: Boolean, modifier: Modifier) {
-    Surface(modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium,
-        color = if (notice) MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = .94f) else Color.Black.copy(alpha = .62f),
+    val bg by animateColorAsState(if (notice) MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = .96f) else Color.Black.copy(alpha = .62f), label = "coach")
+    Surface(modifier.fillMaxWidth().animateContentSize(), shape = RoundedCornerShape(24.dp), color = bg,
         contentColor = if (notice) MaterialTheme.colorScheme.onTertiaryContainer else Color.White) {
-        Text(text, Modifier.padding(horizontal = 14.dp, vertical = 10.dp), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+        AnimatedContent(text, transitionSpec = {
+            (fadeIn(tween(220)) + slideInVertically(tween(220)) { -it / 3 }) togetherWith fadeOut(tween(120))
+        }, label = "coach text") { shown ->
+            Text(shown, Modifier.padding(horizontal = 18.dp, vertical = 11.dp), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+        }
+    }
+}
+
+/** Colour of the centre "+" reticle. [VALID] (green) is a hook for surface detection; it defaults to neutral white. */
+internal enum class ReticleTone { NEUTRAL, VALID, APPROXIMATE }
+
+/** Large centre "+" with a ring; it eases to a slightly larger size and changes colour when the aim state changes. */
+@Composable
+internal fun ArReticle(contentDescription: String, tone: ReticleTone = ReticleTone.NEUTRAL, modifier: Modifier = Modifier) {
+    val color by animateColorAsState(when (tone) {
+        ReticleTone.VALID -> Color(0xFF30D158)
+        ReticleTone.APPROXIMATE -> Color(0xFFFF9F0A)
+        ReticleTone.NEUTRAL -> Color.White
+    }, label = "reticle colour")
+    val scale by animateFloatAsState(if (tone == ReticleTone.VALID) 1.12f else 1f, spring(dampingRatio = 0.5f, stiffness = 400f), label = "reticle")
+    Canvas(modifier.size(64.dp).graphicsLayer { scaleX = scale; scaleY = scale }.semantics { this.contentDescription = contentDescription }) {
+        val c = center; val arm = size.minDimension * 0.22f; val w = 3.dp.toPx()
+        // Dark halo first so the + stays visible on bright floors.
+        drawCircle(Color.Black.copy(alpha = 0.25f), size.minDimension * 0.40f, c, style = Stroke(w + 2.dp.toPx()))
+        drawCircle(color.copy(alpha = 0.9f), size.minDimension * 0.40f, c, style = Stroke(1.5.dp.toPx()))
+        drawLine(Color.Black.copy(alpha = 0.3f), c - Offset(arm, 0f), c + Offset(arm, 0f), w + 2.dp.toPx(), StrokeCap.Round)
+        drawLine(Color.Black.copy(alpha = 0.3f), c - Offset(0f, arm), c + Offset(0f, arm), w + 2.dp.toPx(), StrokeCap.Round)
+        drawLine(color, c - Offset(arm, 0f), c + Offset(arm, 0f), w, StrokeCap.Round)
+        drawLine(color, c - Offset(0f, arm), c + Offset(0f, arm), w, StrokeCap.Round)
+    }
+}
+
+@androidx.compose.ui.tooling.preview.Preview(name = "AR reticle and coaching pill · light", widthDp = 320, heightDp = 260)
+@Composable
+private fun ArOverlayLightPreview() = ArOverlaySampler(false)
+
+@androidx.compose.ui.tooling.preview.Preview(name = "AR reticle and coaching pill · dark", widthDp = 320, heightDp = 260)
+@Composable
+private fun ArOverlayDarkPreview() = ArOverlaySampler(true)
+
+@Composable
+private fun ArOverlaySampler(dark: Boolean) {
+    com.turn.fieldtest.ui.theme.TurnTheme(darkTheme = dark) {
+        Box(Modifier.fillMaxSize().background(Color(0xFF6B6157))) {
+            CoachingBanner("Move your phone slowly to find the floor", false, Modifier.align(UiAlignment.TopCenter).padding(12.dp))
+            ArReticle("Aim here", ReticleTone.VALID, Modifier.align(UiAlignment.Center))
+        }
     }
 }
 
@@ -255,7 +343,7 @@ private fun CaptureStep(vm: WalkMapperViewModel, doc: ScanDocument, camera: ArSc
                 StepHeader(1, MAPPER_STEPS, "Set the starting point",
                     "Tap Start camera, point your phone at a clear patch of floor near where you're standing, and tap it.",
                     "This spot becomes the corner of your map (0,0).", FLOOR_HELP)
-                Button(onClick = onStartCamera, enabled = vm.cameraMayStart && !vm.busy, shape = MaterialTheme.shapes.small, modifier = bigButton) {
+                Button(onClick = onStartCamera, enabled = vm.cameraMayStart && !vm.busy, shape = CircleShape, modifier = bigButton) {
                     Icon(Icons.Outlined.PhotoCamera, null); Spacer(Modifier.width(8.dp)); Text("Start camera")
                 }
                 TextButton(onClick = { onMeasured(true) }) { Text("No camera? Enter measurements instead") }
@@ -263,7 +351,7 @@ private fun CaptureStep(vm: WalkMapperViewModel, doc: ScanDocument, camera: ArSc
                 StepHeader(1, MAPPER_STEPS, "Enter your measurements",
                     "This phone can't map with the camera, so you'll type in the corners you measure with a tape.",
                     availability)
-                Button(onClick = { onMeasured(true) }, shape = MaterialTheme.shapes.small, modifier = bigButton) { Text("Enter measurements") }
+                Button(onClick = { onMeasured(true) }, shape = CircleShape, modifier = bigButton) { Text("Enter measurements") }
                 TextButton(onClick = onCheckSupport) { Text("Check camera support again") }
             }
         }
@@ -272,7 +360,7 @@ private fun CaptureStep(vm: WalkMapperViewModel, doc: ScanDocument, camera: ArSc
             if (vm.floorDescription.isNotEmpty()) {
                 StepHeader(1, MAPPER_STEPS, if (resuming) "Find saved corner A" else "Set the starting point",
                     "Is this the floor?", vm.floorDescription, FLOOR_HELP)
-                Button(onClick = { camera.confirmFloor() }, enabled = vm.arStatus.tracking, shape = MaterialTheme.shapes.small, modifier = bigButton) { Text("Yes, this is the floor") }
+                Button(onClick = { camera.confirmFloor() }, enabled = vm.arStatus.tracking, shape = CircleShape, modifier = bigButton) { Text("Yes, this is the floor") }
                 OutlinedButton(onClick = { camera.rejectFloor() }, modifier = Modifier.fillMaxWidth()) { Text("No, try again") }
             } else {
                 if (resuming) StepHeader(1, MAPPER_STEPS, "Find saved corner A",
@@ -280,7 +368,7 @@ private fun CaptureStep(vm: WalkMapperViewModel, doc: ScanDocument, camera: ArSc
                 else StepHeader(1, MAPPER_STEPS, "Set the starting point",
                     "Point your phone at a clear patch of floor near where you're standing and tap it on the screen.",
                     "This spot becomes the corner of your map (0,0).", FLOOR_HELP)
-                Button(onClick = { camera.markVisible(view) }, enabled = vm.arStatus.tracking && !view.outline, shape = MaterialTheme.shapes.small, modifier = bigButton) {
+                Button(onClick = { camera.markVisible(view) }, enabled = vm.arStatus.tracking && !view.outline, shape = CircleShape, modifier = bigButton) {
                     Text("Use the spot under the +")
                 }
                 // Step 1 has nothing earlier to go back to with the camera on, so Back is the camera pause.
@@ -296,7 +384,7 @@ private fun CaptureStep(vm: WalkMapperViewModel, doc: ScanDocument, camera: ArSc
                 "Tap another floor point a few steps in front of you, e.g. along a hallway.",
                 "The map will be drawn with this direction pointing up. It doesn't need to be north.",
                 "Any direction works — pick one that's easy, like straight down a hallway or along a long wall. The point must be on the same floor and at least half a metre (one step) away. This only turns the map on screen; it doesn't change any distances.")
-            Button(onClick = { camera.markVisible(view) }, enabled = vm.arStatus.tracking && !view.outline, shape = MaterialTheme.shapes.small, modifier = bigButton) {
+            Button(onClick = { camera.markVisible(view) }, enabled = vm.arStatus.tracking && !view.outline, shape = CircleShape, modifier = bigButton) {
                 Text("Use the spot under the +")
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -345,7 +433,7 @@ private fun CornersStep(vm: WalkMapperViewModel, doc: ScanDocument, camera: ArSc
         }
         Button(onClick = { camera.markVisible(view) },
             enabled = aligned && vm.arStatus.tracking && !view.outline && room != null && (vm.tool !in HiddenCorners.CORNER_TOOLS || room.confirmed == false),
-            shape = MaterialTheme.shapes.small, modifier = bigButton) { Text(label) }
+            shape = CircleShape, modifier = bigButton) { Text(label) }
         if (!aligned) Text(TRACKING_LOST_HINT, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
         else if (view.outline) Text("Tap Show camera to mark points.", style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -371,7 +459,7 @@ private fun CornersStep(vm: WalkMapperViewModel, doc: ScanDocument, camera: ArSc
             style = MaterialTheme.typography.bodyMedium)
         PointChoice("Saved corner A", vm.alignmentA, doc) { vm.alignmentA = it }
         PointChoice("Saved corner B", vm.alignmentB, doc) { vm.alignmentB = it }
-        Button(onClick = onStartCamera, enabled = vm.cameraMayStart && !vm.busy, shape = MaterialTheme.shapes.small, modifier = bigButton) {
+        Button(onClick = onStartCamera, enabled = vm.cameraMayStart && !vm.busy, shape = CircleShape, modifier = bigButton) {
             Icon(Icons.Outlined.PhotoCamera, null); Spacer(Modifier.width(8.dp)); Text("Continue with camera")
         }
         TextButton(onClick = { onMeasured(true) }) { Text("Enter measurements instead") }
@@ -443,7 +531,7 @@ private fun ReviewStep(vm: WalkMapperViewModel, doc: ScanDocument, onBack: () ->
     if (room == null) Text("No rooms yet — go back and mark some corners.", style = MaterialTheme.typography.bodyMedium)
     else Text("${room.name}: ${room.corners.size} corners · ${if (room.confirmed) "finished ✓" else "not finished yet"}", style = MaterialTheme.typography.titleMedium)
     if (doc.segments.any { it.interrupted && !it.reviewedAfterLoss }) {
-        Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = MaterialTheme.shapes.small) {
+        Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = RoundedCornerShape(16.dp)) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("The camera was paused or lost track while you mapped (this always happens when the camera stops). Check that the rooms still line up with each other, then confirm.",
                     style = MaterialTheme.typography.bodyMedium)
@@ -455,10 +543,10 @@ private fun ReviewStep(vm: WalkMapperViewModel, doc: ScanDocument, onBack: () ->
     val unfinished = doc.rooms.firstOrNull { !it.confirmed }
     when {
         room != null && !room.confirmed -> Button(onClick = { vm.finishRoom() }, enabled = room.corners.size >= 3 && !vm.busy,
-            shape = MaterialTheme.shapes.small, modifier = bigButton) { Text("Looks right — finish ${room.name}") }
-        unfinished != null -> Button(onClick = { vm.chooseRoom(unfinished.id) }, shape = MaterialTheme.shapes.small, modifier = bigButton) {
+            shape = CircleShape, modifier = bigButton) { Text("Looks right — finish ${room.name}") }
+        unfinished != null -> Button(onClick = { vm.chooseRoom(unfinished.id) }, shape = CircleShape, modifier = bigButton) {
             Text("Next: check ${unfinished.name}") }
-        else -> Button(onClick = onNext, enabled = doc.rooms.isNotEmpty(), shape = MaterialTheme.shapes.small, modifier = bigButton) { Text("Next: check the size") }
+        else -> Button(onClick = onNext, enabled = doc.rooms.isNotEmpty(), shape = CircleShape, modifier = bigButton) { Text("Next: check the size") }
     }
     if (room?.confirmed == true) TextButton(onClick = vm::unconfirmRoom) { Text("Reopen ${room.name} to change it") }
     OutlinedButton(onClick = onEdit, modifier = Modifier.fillMaxWidth()) { Text("Fix corners, walls and doorways") }
@@ -481,7 +569,7 @@ private fun MeasureStep(vm: WalkMapperViewModel, doc: ScanDocument, onBack: () -
     Button(onClick = { runCatching { vm.measurement(requireNotNull(a), requireNotNull(b), length.toDouble(), if (calibration) "CALIBRATION" else "VALIDATION") }
         .onFailure { vm.message(it.message ?: "Check the length you typed") }; length = "" },
         enabled = a != null && b != null && a != b && length.toDoubleOrNull()?.let { it.isFinite() && it > 0 } == true && !vm.busy,
-        shape = MaterialTheme.shapes.small, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
+        shape = CircleShape, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
         Text(if (calibration) "Use this length to fix the size" else "Check this length")
     }
     val points = doc.points().associateBy { it.id }
@@ -504,7 +592,7 @@ private fun MeasureStep(vm: WalkMapperViewModel, doc: ScanDocument, onBack: () -
         }
         Text("After fixing the size, measure a different wall to check the result — the same wall can't do both.", style = MaterialTheme.typography.bodySmall)
     }
-    Button(onClick = onNext, enabled = doc.measurements.any { it.purpose == "VALIDATION" }, shape = MaterialTheme.shapes.small, modifier = Modifier.fillMaxWidth()) {
+    Button(onClick = onNext, enabled = doc.measurements.any { it.purpose == "VALIDATION" }, shape = CircleShape, modifier = Modifier.fillMaxWidth()) {
         Text("Next: name and save")
     }
     TextButton(onClick = onBack) { Text("Back to the outline") }
@@ -526,7 +614,7 @@ private fun SaveStep(vm: WalkMapperViewModel, doc: ScanDocument, onPublish: () -
     }
     issues.filterNot { it.blocking }.forEach { Text("Note: ${it.message}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
     OutlinedTextField(doc.name, vm::name, label = { Text("Floor name") }, placeholder = { Text("e.g. Ground floor") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-    Button(onClick = onPublish, enabled = !vm.busy && doc.name.isNotBlank() && blocking.isEmpty(), shape = MaterialTheme.shapes.small,
+    Button(onClick = onPublish, enabled = !vm.busy && doc.name.isNotBlank() && blocking.isEmpty(), shape = CircleShape,
         modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text(if (vm.busy) "Saving…" else "Save floor plan") }
     doc.publicationIssues.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
     if (doc.publishedFloorId != null) Button(onClick = onExit, modifier = Modifier.fillMaxWidth()) { Text("Open saved floor") }

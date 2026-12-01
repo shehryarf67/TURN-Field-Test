@@ -11,6 +11,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import com.turn.fieldtest.ui.components.softShadow
+import com.turn.fieldtest.ui.theme.Elevation
+import com.turn.fieldtest.ui.theme.TurnColors
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -43,7 +48,7 @@ fun FullscreenNavigationScreen(state: TurnAppState) {
             .then(if(landscape) Modifier.width(340.dp) else Modifier.fillMaxWidth())
             .onSizeChanged {headerHeight=it.height}.windowInsetsPadding(WindowInsets.safeDrawing)
             .padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
-            Surface(modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f), contentColor = MaterialTheme.colorScheme.onSurface, shape = MaterialTheme.shapes.medium) {
+            Surface(modifier = Modifier.weight(1f).softShadow(RoundedCornerShape(22.dp), Elevation.floating), color = TurnColors.current.raised.copy(alpha = 0.96f), contentColor = MaterialTheme.colorScheme.onSurface, shape = RoundedCornerShape(22.dp)) {
                 Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(state.floorName + com.turn.fieldtest.ui.fullscreenFloorSuffix(state.liveFloorTracking), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (state.debugOverlays && state.liveRunning) Text("Steps ${state.realLiveStepCount} / ${state.realLiveDetectedSteps} detected",
@@ -69,12 +74,12 @@ fun FullscreenNavigationScreen(state: TurnAppState) {
                     }
                 }
             }
-            if(!landscape) Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f), contentColor = MaterialTheme.colorScheme.onSurface, shape = MaterialTheme.shapes.medium) {
+            if(!landscape) Surface(modifier = Modifier.softShadow(CircleShape, Elevation.floating), color = TurnColors.current.raised.copy(alpha = 0.96f), contentColor = MaterialTheme.colorScheme.onSurface, shape = CircleShape) {
                 TextButton(onClick = { state.navigationFullscreen = false }) { Text("Exit full screen") }
             }
         }
         if(landscape) Surface(Modifier.align(Alignment.TopEnd).windowInsetsPadding(WindowInsets.safeDrawing).padding(12.dp),
-            color=MaterialTheme.colorScheme.surface,shape=MaterialTheme.shapes.small) {
+            color=TurnColors.current.raised.copy(alpha = 0.96f),shape=CircleShape) {
             TextButton(onClick={state.navigationFullscreen=false}) {Text("Exit full screen")}
         }
         Row(Modifier.align(Alignment.BottomStart).windowInsetsPadding(WindowInsets.safeDrawing)
@@ -83,7 +88,7 @@ fun FullscreenNavigationScreen(state: TurnAppState) {
             NavigationViewOrientation.entries.forEach { mode ->
                 FilterChip(selected = state.navigationViewOrientation == mode,
                     onClick = { state.navigationViewOrientation = mode },
-                    colors = FilterChipDefaults.filterChipColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)),
+                    colors = FilterChipDefaults.filterChipColors(containerColor = TurnColors.current.raised.copy(alpha = 0.96f)), shape = CircleShape,
                     label = { Text(when (mode) {
                         NavigationViewOrientation.AUTO -> "Auto rotate"
                         NavigationViewOrientation.PORTRAIT -> "Portrait"

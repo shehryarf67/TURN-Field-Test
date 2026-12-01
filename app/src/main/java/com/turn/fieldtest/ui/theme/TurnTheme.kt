@@ -70,8 +70,9 @@ private val LightColors = lightColorScheme(
     surfaceDim = Color(0xFFE5E5EA),
     surfaceContainerLowest = Color.White,
     surfaceContainerLow = Color(0xFFF2F2F7),
-    surfaceContainer = Color(0xFFEFEFF4),
-    surfaceContainerHigh = Color(0xFFE9E9EE),
+    // Dialogs (surfaceContainerHigh) and menus (surfaceContainer) are white sheets on light.
+    surfaceContainer = Color.White,
+    surfaceContainerHigh = Color.White,
     surfaceContainerHighest = Color(0xFFE5E5EA),
     outline = Color(0xFF8E8E93),
     outlineVariant = Color(0xFFE0E0E5),

@@ -9,7 +9,15 @@ import androidx.compose.material3.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.runtime.*
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateOffsetAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.Alignment
@@ -25,6 +33,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.LayoutDirection
 import com.turn.fieldtest.ui.TurnAppState
+import com.turn.fieldtest.ui.components.softShadow
 import com.turn.fieldtest.ui.theme.*
 import kotlin.math.*
 
@@ -55,7 +64,39 @@ internal fun NavigationMap(
     val tapHandler by rememberUpdatedState(onTap)
     val destinationHandler by rememberUpdatedState(onDestinationTapped)
     val palette = MaterialTheme.colorScheme
-    BoxWithConstraints(modifier.semantics { contentDescription = "Floor map" }.clipToBounds().background(palette.surfaceContainerLow)) {
+    val tokens = TurnColors.current
+    val accent = tokens.accent
+    val reducedMotion = com.turn.fieldtest.ui.components.rememberReducedMotion()
+    // Floor changes cross-fade in; the system "Remove animations" setting skips it.
+    val floorFade = remember { Animatable(1f) }
+    LaunchedEffect(state.activeProject?.floorId) {
+        if (!reducedMotion) { floorFade.snapTo(0f); floorFade.animateTo(1f, tween(320)) }
+    }
+    // The destination pin drops in with a little bounce whenever the destination changes.
+    val pinDrop = remember { Animatable(1f) }
+    LaunchedEffect(state.selectedDestinationId) {
+        if (state.selectedDestinationId != null && !reducedMotion) {
+            pinDrop.snapTo(0f); pinDrop.animateTo(1f, spring(dampingRatio = 0.55f, stiffness = 500f))
+        } else pinDrop.snapTo(1f)
+    }
+    val pinPath = remember { Path() }
+    val pinColor = if (tokens.dark) Color(0xFFFF453A) else Color(0xFFFF3B30)
+    // The position dot glides between estimates; large jumps (a relocalisation) snap instead of sliding across walls.
+    val dotGlide = remember { Animatable(Offset.Zero, Offset.VectorConverter) }
+    var dotGlideReady by remember { mutableStateOf(false) }
+    LaunchedEffect(state.realLivePosition, state.activeProject?.floorId) {
+        val target = state.realLivePosition
+        if (target == null) { dotGlideReady = false; return@LaunchedEffect }
+        if (!dotGlideReady || reducedMotion || (target - dotGlide.value).getDistance() > 8f) { dotGlide.snapTo(target); dotGlideReady = true }
+        else dotGlide.animateTo(target, tween(450, easing = LinearOutSlowInEasing))
+    }
+    // A soft pulse ring while navigating (an infinite transition, which Compose tests pause automatically).
+    val pulse: State<Float> = if (showPosition && state.liveRunning && !reducedMotion)
+        rememberInfiniteTransition(label = "dot").animateFloat(0f, 1f,
+            infiniteRepeatable(tween(1800, easing = LinearOutSlowInEasing), RepeatMode.Restart), label = "pulse")
+        else remember { mutableFloatStateOf(0f) }
+    BoxWithConstraints(modifier.semantics { contentDescription = "Floor map" }.clipToBounds()
+        .background(if (tokens.dark) Color.Black else Color(0xFFE8E8ED))) {
         val density = LocalDensity.current
         val width = with(density) { maxWidth.toPx() }; val height = with(density) { maxHeight.toPx() }
         val left = with(density) { viewportPadding.calculateLeftPadding(LayoutDirection.Ltr).toPx() }
@@ -137,8 +178,16 @@ internal fun NavigationMap(
             }) {
             Box(Modifier.fillMaxSize().graphicsLayer {
                 scaleX = zoom; scaleY = zoom; translationX = cameraPan.x; translationY = cameraPan.y
+                alpha = floorFade.value
             }) {
-                state.floorPlanContentUri?.takeIf { state.mapLayerVisible && !vectorRooms }?.let { uri ->
+                val planImage = state.floorPlanContentUri?.takeIf { state.mapLayerVisible && !vectorRooms }
+                // Light floor fill under everything (only when no plan picture is shown, which it would hide).
+                if (planImage == null && state.geometryLayerVisible && state.draftWalkablePolygon.size >= 3) Canvas(Modifier.fillMaxSize()) {
+                    val path = Path().apply { val first = project(state.draftWalkablePolygon.first()); moveTo(first.x, first.y)
+                        state.draftWalkablePolygon.drop(1).forEach { val p = project(it); lineTo(p.x, p.y) }; close() }
+                    drawPath(path, tokens.mapFloor)
+                }
+                planImage?.let { uri ->
                     val middle = project(Offset(state.floorWidthMetres / 2, state.floorHeightMetres / 2))
                     FloorPlanImage(uri, Modifier.offset(x = with(density) { (middle.x - imageWidth / 2).toDp() },
                         y = with(density) { (middle.y - imageHeight / 2).toDp() })
@@ -151,8 +200,8 @@ internal fun NavigationMap(
                             val p = project(Offset(v.x.toFloat(), v.y.toFloat()))
                             if (i == 0) moveTo(p.x, p.y) else lineTo(p.x, p.y)
                         }; close() }
-                        drawPath(path, palette.surface)
-                        drawPath(path, palette.outlineVariant, style = Stroke(1.2f / zoom))
+                        drawPath(path, palette.surfaceContainerLow.copy(alpha = 0.7f))
+                        drawPath(path, tokens.mapWall.copy(alpha = 0.45f), style = Stroke(1.2f / zoom, join = StrokeJoin.Round))
                     }
                     state.destinationAreas.filter { it.destinationId == state.selectedDestinationId }.forEach { area ->
                         val path = Path().apply { area.polygon.vertices.forEachIndexed { i,v ->
@@ -176,10 +225,12 @@ internal fun NavigationMap(
                     if (state.geometryLayerVisible && state.draftWalkablePolygon.size >= 3) {
                         val path = Path().apply { val first = project(state.draftWalkablePolygon.first()); moveTo(first.x, first.y)
                             state.draftWalkablePolygon.drop(1).forEach { val p = project(it); lineTo(p.x, p.y) }; close() }
-                        drawPath(path, palette.primary.copy(alpha = 0.06f))
-                        drawPath(path, palette.primary.copy(alpha = 0.4f), style = Stroke(1.5f / zoom))
+                        drawPath(path, accent.copy(alpha = if (planImage == null) 0.03f else 0.06f))
+                        drawPath(path, tokens.mapWall.copy(alpha = 0.55f), style = Stroke(1.5f / zoom, join = StrokeJoin.Round))
                     } else if (state.geometryLayerVisible) line(state.draftWalkablePolygon.toList(), palette.primary, 2f)
-                    state.draftWalls.filter { state.geometryLayerVisible }.forEach { (a, b) -> drawLine(palette.outline, project(a), project(b), 3f / zoom) }
+                    // Softer walls: rounded ends in a mid grey rather than a hard outline.
+                    state.draftWalls.filter { state.geometryLayerVisible }.forEach { (a, b) ->
+                        drawLine(tokens.mapWall.copy(alpha = 0.85f), project(a), project(b), 3f / zoom, StrokeCap.Round) }
                     state.pendingWallStart?.let { drawCircle(TurnAmber, 5f / zoom, project(it)) }
                     if (showCalibration) {
                         state.calibrationPoints.forEach { drawCircle(TurnAmber, 6f / zoom, project(it), style = Stroke(2f / zoom)) }
@@ -199,8 +250,32 @@ internal fun NavigationMap(
                     }
                     val displayedRoute = previewRoute ?: state.routePoints
                     val routeWidth = with(density) { (if (state.liveRunning) 8.dp else 5.dp).toPx() }
+                    // Route: a soft glow, a white casing, the accent line with rounded caps, then direction chevrons.
+                    line(displayedRoute, accent.copy(alpha = 0.18f), routeWidth + with(density) { 10.dp.toPx() })
                     line(displayedRoute, Color.White.copy(alpha = 0.95f), routeWidth + with(density) { 3.dp.toPx() })
-                    line(displayedRoute, TurnBlue, routeWidth)
+                    line(displayedRoute, accent, routeWidth)
+                    if (displayedRoute.size >= 2) {
+                        val spacing = with(density) { 34.dp.toPx() } / zoom
+                        val arm = routeWidth * 0.32f / zoom
+                        val chevronStroke = with(density) { 1.6.dp.toPx() } / zoom
+                        var carry = spacing / 2f
+                        for (i in 0 until displayedRoute.size - 1) {
+                            val a = project(displayedRoute[i]); val b = project(displayedRoute[i + 1])
+                            val dx = b.x - a.x; val dy = b.y - a.y
+                            val length = sqrt(dx * dx + dy * dy)
+                            if (length < 0.01f) continue
+                            val ux = dx / length; val uy = dy / length
+                            var d = carry
+                            while (d < length) {
+                                val cx = a.x + ux * d; val cy = a.y + uy * d
+                                val tip = Offset(cx + ux * arm, cy + uy * arm)
+                                drawLine(Color.White, Offset(cx - ux * arm - uy * arm, cy - uy * arm + ux * arm), tip, chevronStroke, StrokeCap.Round)
+                                drawLine(Color.White, Offset(cx - ux * arm + uy * arm, cy - uy * arm - ux * arm), tip, chevronStroke, StrokeCap.Round)
+                                d += spacing
+                            }
+                            carry = d - length
+                        }
+                    }
                     val labelBounds = mutableListOf<android.graphics.RectF>()
                     fun label(text: String, p: Offset, color: Color, priority: Boolean = false) {
                         if (!state.labelsLayerVisible) return
@@ -335,23 +410,10 @@ internal fun NavigationMap(
                         }
                         if (state.showParticles) state.realParticleCloud.forEach { drawCircle(TurnCyan.copy(alpha = 0.6f), 2f / zoom, project(it)) }
                     }
-                    if (showPosition && positionHere) {
+                    // The position dot itself is drawn by the light overlay canvas below, so its animation never redraws the map.
+                    if (showPosition && positionHere && !state.liveRunning) {
                       state.realLivePosition?.let { position ->
-                        val p = project(position)
-                        state.realLiveUncertaintyMetres?.takeIf { state.liveRunning && it.isFinite() }?.let {
-                            drawCircle(TurnBlue.copy(alpha = 0.15f), it.toFloat() * scale, p)
-                            drawCircle(TurnBlue.copy(alpha = 0.5f), it.toFloat() * scale, p, style = Stroke(1.5f / zoom))
-                        }
-                        val angle = Math.toRadians(screenDegrees(state.realLiveHeadingDegrees))
-                        if (state.liveRunning) {
-                            val radius = 48f * density.density / zoom
-                            drawArc(TurnBlue.copy(alpha=.16f),(-screenDegrees(state.realLiveHeadingDegrees)-32).toFloat(),64f,true,
-                                topLeft=p-Offset(radius,radius),size=Size(radius*2,radius*2))
-                            drawLine(TurnBlue, p, p + Offset(cos(angle).toFloat(), -sin(angle).toFloat()) * (24f * density.density / zoom), 3f * density.density / zoom, StrokeCap.Round)
-                        }
-                        drawCircle(Color.White, 10f * density.density / zoom, p)
-                        drawCircle(if (state.liveRunning) TurnBlue else palette.onSurfaceVariant, 7f * density.density / zoom, p)
-                        if (!state.liveRunning) label("Last position", p, palette.onSurfaceVariant, priority = true)
+                        label("Last position", project(position), palette.onSurfaceVariant, priority = true)
                       }
                     }
                     if (showPosition && !state.liveRunning) {
@@ -367,22 +429,75 @@ internal fun NavigationMap(
                       }
                     }
                 }
+                // Overlay: destination pin and position dot. Only this small canvas redraws for the pulse and glide,
+                // and it reads the animations in the draw phase, so they never recompose or relayout the map.
+                val selectedPoi = state.destinations.firstOrNull { it.id == state.selectedDestinationId }
+                val dotPosition = state.realLivePosition?.takeIf { showPosition && positionHere }
+                Canvas(Modifier.fillMaxSize()) {
+                    val dp = density.density / zoom
+                    selectedPoi?.let { poi ->
+                        val s = pinDrop.value
+                        if (s > 0.01f) {
+                            val p = project(Offset(poi.xMetres.toFloat(), poi.yMetres.toFloat()))
+                            val head = Offset(p.x, p.y - 22f * dp * s)
+                            val r = 9f * dp * s
+                            pinPath.reset()
+                            pinPath.moveTo(p.x, p.y)
+                            pinPath.lineTo(head.x - r * 0.72f, head.y + r * 0.62f)
+                            pinPath.lineTo(head.x + r * 0.72f, head.y + r * 0.62f)
+                            pinPath.close()
+                            drawCircle(Color.Black.copy(alpha = 0.18f), 4f * dp * s, p)
+                            drawPath(pinPath, pinColor)
+                            drawCircle(pinColor, r, head)
+                            drawCircle(Color.White, r * 0.42f, head)
+                        }
+                    }
+                    dotPosition?.let {
+                        val p = project(if (dotGlide.isRunning || dotGlideReady) dotGlide.value else it)
+                        state.realLiveUncertaintyMetres?.takeIf { state.liveRunning && it.isFinite() }?.let { u ->
+                            drawCircle(accent.copy(alpha = 0.12f), u.toFloat() * scale, p)
+                            drawCircle(accent.copy(alpha = 0.35f), u.toFloat() * scale, p, style = Stroke(1.2f / zoom))
+                        }
+                        if (state.liveRunning) {
+                            // Heading cone: a wide faint arc and a tighter brighter one, plus a short pointer.
+                            val heading = screenDegrees(state.realLiveHeadingDegrees)
+                            val outer = 54f * dp; val inner = 34f * dp
+                            drawArc(accent.copy(alpha = .10f), (-heading - 36).toFloat(), 72f, true, topLeft = p - Offset(outer, outer), size = Size(outer * 2, outer * 2))
+                            drawArc(accent.copy(alpha = .22f), (-heading - 24).toFloat(), 48f, true, topLeft = p - Offset(inner, inner), size = Size(inner * 2, inner * 2))
+                            val angle = Math.toRadians(heading)
+                            drawLine(accent, p, p + Offset(cos(angle).toFloat(), -sin(angle).toFloat()) * (24f * dp), 3f * dp, StrokeCap.Round)
+                            val t = pulse.value
+                            if (t > 0f) drawCircle(accent.copy(alpha = 0.35f * (1f - t)), (10f + 20f * t) * dp, p)
+                        }
+                        drawCircle(Color.Black.copy(alpha = 0.16f), 12f * dp, p + Offset(0f, 1.5f * dp))
+                        drawCircle(Color.White, 10f * dp, p)
+                        drawCircle(if (state.liveRunning) accent else palette.onSurfaceVariant, 7f * dp, p)
+                    }
+                }
             }
         }
-        Column(Modifier.align(Alignment.BottomEnd).padding(controlsPadding), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        // Floating round map controls with a soft shadow.
+        val controlShape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp)
+        val controlColor = if (tokens.dark) tokens.raised.copy(alpha = 0.96f) else Color.White.copy(alpha = 0.97f)
+        Column(Modifier.align(Alignment.BottomEnd).padding(controlsPadding), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (!compactControls) {
-              Surface(shape = MaterialTheme.shapes.large, color = palette.surface, shadowElevation = 1.dp) {
+              Surface(shape = controlShape, color = controlColor, contentColor = palette.primary,
+                  modifier = Modifier.softShadow(controlShape, Elevation.floating)) {
                 Column {
                     IconButton(onClick = { zoom = (zoom * 1.5f).coerceAtMost(8f) }) { Icon(Icons.Outlined.Add, "Zoom in") }
+                    HorizontalDivider(Modifier.width(28.dp).align(Alignment.CenterHorizontally), thickness = 0.5.dp, color = tokens.separator)
                     IconButton(onClick = { zoom = (zoom / 1.5f).coerceAtLeast(1f) }) { Icon(Icons.Outlined.Remove, "Zoom out") }
                 }
               }
             }
-            Surface(shape = MaterialTheme.shapes.large, color = palette.surface, shadowElevation = 1.dp) {
+            Surface(shape = controlShape, color = controlColor, contentColor = palette.primary,
+                modifier = Modifier.softShadow(controlShape, Elevation.floating)) {
                 IconButton(onClick = { following=false; zoom = 1f; pan = Offset.Zero }) { Icon(Icons.Outlined.FitScreen, "Fit floor map") }
             }
             if (showPosition) {
-              Surface(shape = MaterialTheme.shapes.large, color = palette.surface, shadowElevation = 1.dp) {
+              Surface(shape = controlShape, color = if (following) palette.primary else controlColor,
+                  contentColor = if (following) palette.onPrimary else palette.primary,
+                  modifier = Modifier.softShadow(controlShape, Elevation.floating)) {
                 IconButton(onClick = { state.realLivePosition?.let {
                     following=state.liveRunning && state.realLiveInitialized
                     if(following) zoom=(min(availableWidth,availableHeight)/18f/scale).coerceIn(1f,12f)

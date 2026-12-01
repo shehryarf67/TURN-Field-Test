@@ -1,7 +1,9 @@
 package com.turn.fieldtest.ui.screens
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import com.turn.fieldtest.ui.theme.TurnColors
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Apartment
 import androidx.compose.material.icons.outlined.Check
@@ -30,16 +32,18 @@ internal fun FloorSwitcher(state: TurnAppState, actions: TurnAppActions, modifie
     val floors = state.projects.filter { it.venueId == venueId }.sortedByDescending { it.floorLevel }
     val locked = state.sessionLocked || state.liveRunning || state.liveStarting || state.surveyRunning || state.projectBusy
     Box(modifier) {
-        Surface(onClick = { open = true }, enabled = !locked, shape = RoundedCornerShape(10.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        // A round lift-button style chip in the accent tint.
+        Surface(onClick = { open = true }, enabled = !locked, shape = CircleShape,
+            color = TurnColors.current.accent.copy(alpha = if (TurnColors.current.dark) 0.22f else 0.12f),
+            contentColor = MaterialTheme.colorScheme.primary,
             modifier = Modifier.semantics { contentDescription = "Floor ${state.floorName}, change floor" }) {
-            Row(Modifier.padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.heightIn(min = 36.dp).padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(state.floorName, Modifier.widthIn(max = 96.dp), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (!locked) Icon(Icons.Outlined.UnfoldMore, null, Modifier.size(16.dp))
             }
         }
-        DropdownMenu(open, { open = false }) {
+        DropdownMenu(open, { open = false }, shape = RoundedCornerShape(16.dp), containerColor = TurnColors.current.raised) {
             if (state.hasUnsavedMapChanges) Text("Save map changes before switching floors", Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             floors.forEach { f ->
