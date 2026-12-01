@@ -410,7 +410,7 @@ internal fun NavigationMap(
                         }
                         if (state.showParticles) state.realParticleCloud.forEach { drawCircle(TurnCyan.copy(alpha = 0.6f), 2f / zoom, project(it)) }
                     }
-                    // The position dot itself is drawn by the light overlay canvas below, so its animation never redraws the map.
+                    // The position dot itself is drawn by the overlay canvas below (its own layer), so its animation never redraws this canvas.
                     if (showPosition && positionHere && !state.liveRunning) {
                       state.realLivePosition?.let { position ->
                         label("Last position", project(position), palette.onSurfaceVariant, priority = true)
@@ -429,11 +429,11 @@ internal fun NavigationMap(
                       }
                     }
                 }
-                // Overlay: destination pin and position dot. Only this small canvas redraws for the pulse and glide,
-                // and it reads the animations in the draw phase, so they never recompose or relayout the map.
+                // Overlay: destination pin and position dot, in its own graphics layer. The pulse and glide are read only in
+                // this draw phase, so each frame re-records just this small layer, never the floor canvas (no recomposition or relayout).
                 val selectedPoi = state.destinations.firstOrNull { it.id == state.selectedDestinationId }
                 val dotPosition = state.realLivePosition?.takeIf { showPosition && positionHere }
-                Canvas(Modifier.fillMaxSize()) {
+                Canvas(Modifier.fillMaxSize().graphicsLayer()) {
                     val dp = density.density / zoom
                     selectedPoi?.let { poi ->
                         val s = pinDrop.value

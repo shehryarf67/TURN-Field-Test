@@ -20,7 +20,7 @@ import androidx.compose.material.icons.outlined.BluetoothDisabled
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilledTonalButton
+import com.turn.fieldtest.ui.components.SecondaryButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -180,7 +180,7 @@ fun SettingsScreen(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            FilledTonalButton(
+            SecondaryButton(
                 onClick = { state.selectDestination(TurnDestination.RADIO_DIAGNOSTICS) },
                 modifier = Modifier.fillMaxWidth()
             ) { Text("Open diagnostics") }

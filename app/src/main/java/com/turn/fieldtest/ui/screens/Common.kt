@@ -93,8 +93,8 @@ internal fun PageHeader(
 private fun HeaderCopy(eyebrow: String, title: String, description: String) {
     val shellTitle = LocalShellTitle.current
     val label = eyebrow.substringAfter(" · ")
-    // The eyebrow and title only appear when they add something the large-title bar doesn't already say.
-    if (label != title && label != shellTitle) Text(
+    // Only text that exactly repeats the shell bar title is hidden; outside the shell (shellTitle null) everything shows as before.
+    if (label != shellTitle) Text(
         label,
         style = MaterialTheme.typography.labelMedium,
         color = MaterialTheme.colorScheme.primary,

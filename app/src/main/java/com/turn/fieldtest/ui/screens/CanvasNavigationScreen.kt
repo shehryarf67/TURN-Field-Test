@@ -251,7 +251,9 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
     // Draggable sheet: 0 = fully open, larger values push it down to a peek. It always opens fully by default.
     var sheetDrag by remember { mutableFloatStateOf(0f) }
     var sheetCollapsed by rememberSaveable(state.screenStateKey) { mutableStateOf(false) }
-    LaunchedEffect(live) { sheetCollapsed = false; sheetDrag = 0f }
+    // Starting or ending navigation reopens the sheet; the first composition (or a restore) keeps the saved state.
+    var sheetLive by rememberSaveable(state.screenStateKey) { mutableStateOf(live) }
+    LaunchedEffect(live) { if (live != sheetLive) { sheetLive = live; sheetCollapsed = false; sheetDrag = 0f } }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val landscape = maxWidth > maxHeight
         val density = LocalDensity.current
@@ -259,9 +261,12 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
         val peekPx = with(density) { 148.dp.toPx() }
         val sheetMaxHeight = if (landscape) maxHeight - 24.dp else maxHeight * 0.55f - 12.dp
         val maxSheetDrag = if (landscape) 0f else (cardHeightPx - peekPx).coerceAtLeast(0f)
-        // The map only re-fits once the sheet settles, never on every drag frame.
-        val settledHiddenPx = if (sheetCollapsed) maxSheetDrag else 0f
-        val cardHeight = with(density) { (cardHeightPx - settledHiddenPx).coerceAtLeast(0f).toDp() }
+        // Keep a collapsed sheet at the peek (and a dragged one in range) when the sheet's content changes height.
+        LaunchedEffect(maxSheetDrag) { sheetDrag = if (sheetCollapsed) maxSheetDrag else sheetDrag.coerceIn(0f, maxSheetDrag) }
+        // The map viewport always uses the open sheet's height, so collapsing or expanding never re-fits the camera
+        // or undoes a manual pan/zoom; only the floating controls follow the visible sheet edge.
+        val cardHeight = with(density) { cardHeightPx.toDp() }
+        val visibleCardHeight = with(density) { (cardHeightPx - (if (sheetCollapsed) maxSheetDrag else 0f)).coerceAtLeast(0f).toDp() }
         fun settleSheet(collapse: Boolean) {
             sheetCollapsed = collapse
             haptics.tick()
@@ -275,7 +280,7 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
             previewRoute = if(!state.liveRunning) (routePreview?.points ?: crossRoute?.let { floorLeg(it, state.activeProject?.floorId) }?.points)
                 ?.map { Offset(it.x.toFloat(),it.y.toFloat()) } ?: emptyList() else null,
             focusDestination = !state.pickingStart && !state.pickingHeading,
-            controlsPadding = if (landscape) PaddingValues(12.dp) else PaddingValues(end = 12.dp, bottom = cardHeight + 16.dp),
+            controlsPadding = if (landscape) PaddingValues(12.dp) else PaddingValues(end = 12.dp, bottom = visibleCardHeight + 16.dp),
             rotateToFit = true, roomLabels = true,
             onDestinationTapped = if (state.pickingStart || state.pickingHeading) null else actions.onDestinationSelected,
             onTap = { point, _ ->

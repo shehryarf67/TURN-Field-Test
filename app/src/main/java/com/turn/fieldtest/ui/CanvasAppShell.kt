@@ -73,14 +73,17 @@ internal fun CanvasAppShell(state: TurnAppState, actions: TurnAppActions) {
             }
         } else {
             val barTitle = if (state.toolsHome) "Tools" else if (buildings) "Buildings" else state.destination.title
+            val largeTitle = !exploring && (state.toolsHome || pageKey in largeTitlePages)
+            // Compact-bar pages (and Explore) must scroll exactly as before, so the title consumes no scroll there.
+            SideEffect { titleState.enabled = largeTitle }
             Scaffold(
                 containerColor = MaterialTheme.colorScheme.background,
                 topBar = {
                     if (!exploring) LargeTitleTopBar(
                         title = barTitle,
                         state = titleState,
-                        large = state.toolsHome || pageKey in largeTitlePages,
-                        modifier = Modifier.statusBarsPadding(),
+                        large = largeTitle,
+                        modifier = Modifier.windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)),
                         navigationIcon = if (!state.toolsHome && !buildings) ({
                             IconButton(onClick = state::openTools) {
                                 Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back to tools", tint = MaterialTheme.colorScheme.primary)
@@ -103,22 +106,26 @@ internal fun CanvasAppShell(state: TurnAppState, actions: TurnAppActions) {
                     )
                 }
             ) { padding ->
-                Column(Modifier.fillMaxSize().padding(padding).nestedScroll(titleState.connection)) {
+                Column(Modifier.fillMaxSize().padding(padding).then(if (largeTitle) Modifier.nestedScroll(titleState.connection) else Modifier)) {
+                    // Status strips: label-coloured text on a light tint, with the colour carried by a dot or icon (AA in both themes).
                     if (state.mode == DataMode.DEMO) Row(
                         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).clip(CircleShape)
-                            .background(TurnColors.current.warning.copy(alpha = 0.14f)).padding(horizontal = 14.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .background(TurnColors.current.warning.copy(alpha = 0.10f)).padding(horizontal = 14.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        Box(Modifier.size(8.dp).clip(CircleShape).background(TurnColors.current.warning))
                         Text("Demo mode · simulated data (change in Settings)", style = MaterialTheme.typography.labelMedium,
-                            color = TurnColors.current.warning)
+                            color = MaterialTheme.colorScheme.onSurface)
                     }
                     if (state.liveRunning && !exploring) TextButton(
                         onClick = { state.selectDestination(TurnDestination.LIVE_LOCATE) },
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                         shape = CircleShape,
-                        colors = ButtonDefaults.textButtonColors(containerColor = TurnColors.current.accent.copy(alpha = 0.12f))
+                        colors = ButtonDefaults.textButtonColors(containerColor = TurnColors.current.accent.copy(alpha = 0.10f),
+                            contentColor = MaterialTheme.colorScheme.onSurface)
                     ) {
-                        Icon(Icons.Outlined.MyLocation, null); Spacer(Modifier.width(8.dp)); Text("Navigation is running · back to the map")
+                        Icon(Icons.Outlined.MyLocation, null, tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.width(8.dp))
+                        Text("Navigation is running · back to the map")
                     }
                     Box(Modifier.fillMaxSize().graphicsLayer {
                         alpha = enter.value

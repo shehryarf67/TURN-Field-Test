@@ -243,7 +243,10 @@ private fun CoachingBanner(text: String, notice: Boolean, modifier: Modifier) {
     }
 }
 
-/** Colour of the centre "+" reticle. [VALID] (green) is a hook for surface detection; it defaults to neutral white. */
+/**
+ * Colour of the centre "+" reticle. The wizard maps ArScanView's Reticle.VALID to [VALID] (green) and Reticle.APPROXIMATE
+ * to [APPROXIMATE] (amber); anything else, and [ArReticle]'s default, is [NEUTRAL] white.
+ */
 internal enum class ReticleTone { NEUTRAL, VALID, APPROXIMATE }
 
 /** Large centre "+" with a ring; it eases to a slightly larger size and changes colour when the aim state changes. */

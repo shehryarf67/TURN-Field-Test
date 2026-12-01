@@ -36,15 +36,12 @@ val TurnErrorLight = Color(0xFFD70015)
 val TurnErrorDark = Color(0xFFFF6961)
 
 // Older names kept as aliases so every screen keeps compiling; they now map onto the iOS palette.
-val TurnNavy = Color(0xFF000000)
 val TurnNavyRaised = Color(0xFF1C1C1E)
 val TurnCyan = Color(0xFF64D2FF)
 val TurnBlue = TurnAccent
 val TurnMint = TurnSuccessDark
 val TurnAmber = TurnWarningDark
 val TurnRed = TurnErrorDark
-val TurnInk = Color(0xFF1C1C1E)
-val TurnPaper = Color(0xFFF2F2F7)
 
 private val LightColors = lightColorScheme(
     primary = AccentTextLight,

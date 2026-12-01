@@ -48,13 +48,13 @@ A visual-only layer: wording, settings, test tags and behaviour are unchanged.
   - `GroupedList`, `ListRow`, `ListDivider` and `GroupHeader`: inset grouped lists. A row's `Switch` stays its own toggleable node.
   - `IconChip`, `ProgressDots` and `SegmentedProgress`.
   - `FrostedSurface` with `rememberBackdrop` and `Modifier.backdropSource`: on Android 12+ it blurs the content behind through a `GraphicsLayer` and `BlurEffect`. Older phones, and camera previews (which cannot be captured), get a semi-opaque solid fill.
-  - `rememberHaptics` (tick, confirm and reject via `View.performHapticFeedback`, so it follows the system touch-feedback setting) and `rememberReducedMotion`.
+  - `rememberHaptics` (tick and confirm via `View.performHapticFeedback`, so it follows the system touch-feedback setting) and `rememberReducedMotion`.
   - `Common.kt` (`SectionCard`, `MetricCard`, `StatusPill`, `LabelValue`, `TableShell`) and `Guidance.kt` (`StepHeader` with progress dots, `AdvancedSection`, `EmptyState`, `ConfirmDialog` as an iOS-style alert with stacked actions) were restyled in place, so every screen inherits the look.
-- **Shell**: a large-title bar (Buildings, Tools, Settings, Export, Accuracy test, Diagnostics) and a compact bar on map and editor pages. The translucent tab bar uses filled icons for the selected tab, an animated indicator and a haptic. Pages fade and rise in. `PageHeader` skips repeating the bar's title (`LocalShellTitle`).
+- **Shell**: a large-title bar (Buildings, Tools, Settings, Export, Accuracy test, Diagnostics) and a compact bar on map and editor pages; only large-title pages feed scrolling into the title, so compact pages scroll exactly as before. The translucent tab bar uses filled icons for the selected tab, an animated indicator and a haptic. Pages fade and rise in. `PageHeader` skips repeating the bar's title (`LocalShellTitle`).
 - **Explore map**:
-  - The map sits full-bleed under a frosted search pill and a frosted, draggable bottom sheet. Drag or tap the handle to collapse it to a peek. It always opens fully, and the map re-fits only once the sheet settles.
+  - The map sits full-bleed under a frosted search pill and a frosted, draggable bottom sheet. Drag or tap the handle to collapse it to a peek. It always opens fully. The map viewport always uses the open sheet height, so collapsing never re-fits the camera or undoes a pan/zoom; frosted panels swallow taps so they never reach the map.
   - Map controls float as round buttons.
-  - The position dot glides between estimates and pulses while navigating, with a two-step heading cone. It is drawn on its own small overlay canvas, so the animation never redraws the floor.
+  - The position dot glides between estimates and pulses while navigating, with a two-step heading cone. It is drawn on a small overlay canvas in its own graphics layer, so the animation never re-records the floor canvas.
   - The route has a glow, a white casing, rounded caps and white chevrons. The destination pin drops in with a spring. Floor changes cross-fade.
   - Walls are softer and the floor has a light fill.
 - **AR wizard** (`mapper/ui`):

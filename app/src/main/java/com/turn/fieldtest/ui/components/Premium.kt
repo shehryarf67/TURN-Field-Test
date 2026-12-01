@@ -71,7 +71,9 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -112,13 +114,6 @@ class Haptics internal constructor(private val view: View) {
     fun confirm() {
         view.performHapticFeedback(
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.VIRTUAL_KEY
-        )
-    }
-
-    /** A warning buzz, for rejected actions. */
-    fun reject() {
-        view.performHapticFeedback(
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) HapticFeedbackConstants.REJECT else HapticFeedbackConstants.LONG_PRESS
         )
     }
 }
@@ -195,6 +190,9 @@ fun FrostedSurface(
             .then(if (shadow > 0.dp) Modifier.softShadow(shape, shadow) else Modifier)
             .clip(shape)
             .onGloballyPositioned { origin = it.positionInRoot() }
+            // Swallow touches so taps on the panel never fall through to the map underneath.
+            .pointerInput(Unit) {}
+            .semantics { isTraversalGroup = true }
     ) {
         if (blur) Box(
             Modifier
@@ -423,17 +421,20 @@ class CollapsingTitleState(internal val rangePx: Float) {
         internal set
     val fraction: Float get() = if (rangePx <= 0f) 1f else (-offsetPx / rangePx).coerceIn(0f, 1f)
 
+    /** False on pages with a compact bar: then the connection consumes nothing and content scrolls as before. */
+    var enabled by mutableStateOf(true)
+
     /** Collapses as content scrolls up, expands again once content is back at its top (iOS behaviour). */
     val connection = object : NestedScrollConnection {
         override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-            if (available.y >= 0f) return Offset.Zero
+            if (!enabled || available.y >= 0f) return Offset.Zero
             val old = offsetPx
             offsetPx = (old + available.y).coerceIn(-rangePx, 0f)
             return Offset(0f, offsetPx - old)
         }
 
         override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-            if (available.y <= 0f) return Offset.Zero
+            if (!enabled || available.y <= 0f) return Offset.Zero
             val old = offsetPx
             offsetPx = (old + available.y).coerceIn(-rangePx, 0f)
             return Offset(0f, offsetPx - old)
