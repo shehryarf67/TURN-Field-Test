@@ -8,6 +8,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import com.turn.fieldtest.ui.*
 import com.turn.fieldtest.ui.model.TurnDestination
@@ -111,7 +112,7 @@ fun FieldSurveyScreen(state: TurnAppState, actions: TurnAppActions) {
                 null -> "Not recorded yet"
                 else -> "Partly recorded. Tap Begin collection to finish this spot."
             }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-            Button(modifier = Modifier.fillMaxWidth().heightIn(min=52.dp), shape=RoundedCornerShape(16.dp), enabled = !state.surveyStarting && !state.projectBusy && !state.liveRunning && selected != null,
+            Button(modifier = Modifier.fillMaxWidth().heightIn(min=52.dp), shape=CircleShape, enabled = !state.surveyStarting && !state.projectBusy && !state.liveRunning && selected != null,
                 onClick = {
                     if (state.surveyRunning || state.surveyCloseFailed) actions.onRealSurveyFinished()
                     else selected?.let { actions.onRealSurveyStarted(SurveyCaptureMetadata(it.id, null, null, notes)) }
@@ -158,9 +159,9 @@ private fun MagneticPathPanel(state: TurnAppState, actions: TurnAppActions) {
         }
         Text("Tap two spots on the map: where you start, then where you stop.", style = MaterialTheme.typography.bodySmall)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedCard(Modifier.weight(1f)) { Column(Modifier.padding(10.dp)) {
+            Surface(Modifier.weight(1f), shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) { Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                 Text("FROM", style = MaterialTheme.typography.labelSmall); Text(from?.label ?: "Tap a point", fontWeight = FontWeight.Bold) } }
-            OutlinedCard(Modifier.weight(1f)) { Column(Modifier.padding(10.dp)) {
+            Surface(Modifier.weight(1f), shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) { Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                 Text("TO", style = MaterialTheme.typography.labelSmall); Text(to?.label ?: "Tap a point", fontWeight = FontWeight.Bold) } }
         }
         if (from != null && to != null) Text("%.1f m straight line · about %d steps".format((from.metres - to.metres).getDistance(),
@@ -169,13 +170,13 @@ private fun MagneticPathPanel(state: TurnAppState, actions: TurnAppActions) {
             Text("${state.magneticWalkSteps} steps", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
             Text(state.magneticWalkStatus, style = MaterialTheme.typography.bodyMedium)
             Button(onClick = actions.onMagneticWalkFinished, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-                shape = RoundedCornerShape(16.dp)) { Text("I'm at ${to?.label ?: "the end"} · Finish") }
+                shape = CircleShape) { Text("I'm at ${to?.label ?: "the end"} · Finish") }
             TextButton(onClick = actions.onMagneticWalkCancelled) { Text("Cancel walk") }
         } else {
             Text(state.magneticWalkStatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
             Button(onClick = { if (from != null && to != null) actions.onMagneticWalkStarted(from.id, to.id) },
                 enabled = from != null && to != null && !state.sessionLocked && !state.hasUnsavedMapChanges,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp), shape = RoundedCornerShape(16.dp)) {
+                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp), shape = CircleShape) {
                 Text(if (from != null) "I'm at ${from.label} · Start walk" else "Start walk")
             }
             if (from != null && to != null) TextButton(onClick = { state.magneticWalkFromId = to.id; state.magneticWalkToId = from.id }) {

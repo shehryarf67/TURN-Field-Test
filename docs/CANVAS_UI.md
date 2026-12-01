@@ -34,6 +34,37 @@ Existing map sources remain image import/manual editing and the experimental AR/
 
 The partner's floor-plan model is **not integrated by this UI change**. Its eventual adapter should translate validated metric geometry and graph/POI output into the existing repository contract: floor identity, X-right/Y-up metres, walkable polygons, wall/door boundaries, node/edge identities, distances and POI associations. Validate connectivity and wall-safe edges before saving. The UI consumes saved maps and graphs independently of their source. Model-specific parsing, multi-floor routing and physical accuracy evaluation remain separate work.
 
+## Design system (premium iOS-style redesign, 2026-12)
+
+A visual-only layer: wording, settings, test tags and behaviour are unchanged.
+
+- **Tokens** (`ui/theme/`): `TurnTheme.kt` holds the light palette (background `#F2F2F7`, white cards, text `#1C1C1E`, secondary `#6E6E73`) and the dark one (background `#000000`, cards `#1C1C1E`, raised sheets/dialogs `#2C2C2E`). The brand accent is `#0A84FF` (`TurnColors.current.accent`) for graphics such as the route, position dot, icon chips and progress. Text and filled buttons use an AA-tuned shade of it (`#0064D2` light, `#409CFF` dark) so labels reach 4.5:1. Success, warning and error use iOS tones, with darker accessible variants on light surfaces. Old names (`TurnAmber`, `TurnMint`, `TurnCyan`, `TurnBlue`, `TurnNavy`, …) remain as aliases. `TurnExtendedColors` (`TurnColors.current`) adds card, raised, separator, frost, shadow and map colours.
+- **Type** (`Type.kt`): Inter is loaded as a downloadable Google Font (`ui-text-google-fonts`; provider certificates in `res/values/font_certs.xml`). Each weight falls back to the system sans-serif while it loads or when Play services' font provider is missing. Nothing is bundled. Ramp: large title 34 sp bold (`displaySmall`), title 22 sp semibold (`titleLarge`), headline 17 sp semibold (`titleMedium`), body 17 sp (`bodyLarge`), subhead 15 sp (`bodyMedium`), footnote 13 sp (`bodySmall`).
+- **Spacing and shape** (`Spacing.kt`): an 8 dp grid (`Spacing`), radii (`Radii`: chips 10, rows 14, cards 20, sheets 28 dp), and soft shadow elevations (`Elevation`). Buttons are fully rounded pills, and touch targets are at least 48 dp.
+- **Components** (`ui/components/Premium.kt`):
+  - `PremiumCard`: a white card with a soft shadow; with `onClick` it scales slightly while pressed.
+  - `LargeTitleTopBar` and `rememberCollapsingTitleState`: an iOS large title that shrinks into the bar as content scrolls. It uses a single text node and a draw-phase scale.
+  - `PrimaryButton` and `SecondaryButton`: pills with a haptic tick.
+  - `GroupedList`, `ListRow`, `ListDivider` and `GroupHeader`: inset grouped lists. A row's `Switch` stays its own toggleable node.
+  - `IconChip`, `ProgressDots` and `SegmentedProgress`.
+  - `FrostedSurface` with `rememberBackdrop` and `Modifier.backdropSource`: on Android 12+ it blurs the content behind through a `GraphicsLayer` and `BlurEffect`. Older phones, and camera previews (which cannot be captured), get a semi-opaque solid fill.
+  - `rememberHaptics` (tick, confirm and reject via `View.performHapticFeedback`, so it follows the system touch-feedback setting) and `rememberReducedMotion`.
+  - `Common.kt` (`SectionCard`, `MetricCard`, `StatusPill`, `LabelValue`, `TableShell`) and `Guidance.kt` (`StepHeader` with progress dots, `AdvancedSection`, `EmptyState`, `ConfirmDialog` as an iOS-style alert with stacked actions) were restyled in place, so every screen inherits the look.
+- **Shell**: a large-title bar (Buildings, Tools, Settings, Export, Accuracy test, Diagnostics) and a compact bar on map and editor pages. The translucent tab bar uses filled icons for the selected tab, an animated indicator and a haptic. Pages fade and rise in. `PageHeader` skips repeating the bar's title (`LocalShellTitle`).
+- **Explore map**:
+  - The map sits full-bleed under a frosted search pill and a frosted, draggable bottom sheet. Drag or tap the handle to collapse it to a peek. It always opens fully, and the map re-fits only once the sheet settles.
+  - Map controls float as round buttons.
+  - The position dot glides between estimates and pulses while navigating, with a two-step heading cone. It is drawn on its own small overlay canvas, so the animation never redraws the floor.
+  - The route has a glow, a white casing, rounded caps and white chevrons. The destination pin drops in with a spring. Floor changes cross-fade.
+  - Walls are softer and the floor has a light fill.
+- **AR wizard** (`mapper/ui`):
+  - A segmented progress bar and the controls on a raised glass panel.
+  - The coaching message is a pill that animates between messages.
+  - A large centre `+` reticle (`ArReticle`): its `ReticleTone.VALID` green is a hook fed by the existing reticle state, and it defaults to neutral.
+  - The mini-map is a rounded card with a shadow, and a confirm haptic fires each time a point is saved.
+- **Launch**: an adaptive launcher icon (a vector monogram with a monochrome layer) and an Android 12-style splash through `core-splashscreen`.
+- **Motion**: Compose animations follow the system animator scale. The dot pulse, pin drop and floor fade are skipped when "Remove animations" is on, and Compose tests pause the infinite pulse automatically.
+
 ## Verification
 
 Use the existing JVM, migration, persistence, survey, motion, navigation-rotation and measured-mapper tests alongside `CanvasWorkflowTest`. The Canvas tests use isolated UI fixtures and verify search/destination callbacks, start/direction gating, blank-floor setup, tools/AR access, unsaved-map safeguards, inset-aware recentering and theme/debug changes without changing a live position/session. UI fixtures are not physical positioning evidence.

@@ -239,7 +239,7 @@ fun VenuesScreen(state: TurnAppState, compact: Boolean) {
 
 @Composable
 private fun VenueListItem(venue: VenueSummary, selected: Boolean, onClick: () -> Unit) {
-    val color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.32f)
+    val color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow
     Row(
         modifier = Modifier
             .fillMaxWidth()

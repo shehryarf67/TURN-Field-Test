@@ -4,7 +4,9 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import com.turn.fieldtest.ui.components.PremiumCard
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
@@ -82,7 +84,7 @@ fun FloorLinksScreen(state: TurnAppState, actions: TurnAppActions) {
             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(state.floorLinksStatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
         if (floors.size < 2) {
-            OutlinedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+            PremiumCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(0.dp)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("This building has one floor", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     Text("Add your other floor in Buildings (Add floor), map it, then come back here to link the floors.", style = MaterialTheme.typography.bodySmall)
@@ -93,11 +95,11 @@ fun FloorLinksScreen(state: TurnAppState, actions: TurnAppActions) {
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = { editing = LinkEditor(fromFloorId = floors.getOrNull(1)?.floorId, toFloorId = floors.firstOrNull()?.floorId) },
-                enabled = !locked, modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp)) {
+                enabled = !locked, modifier = Modifier.weight(1f), shape = CircleShape) {
                 Icon(Icons.Outlined.Add, null); Spacer(Modifier.width(6.dp)); Text("New link")
             }
             OutlinedButton(onClick = actions.onConnectorSuggestionsRequested, enabled = !locked, modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(14.dp)) { Text("Suggest stair links") }
+                shape = CircleShape) { Text("Suggest stair links") }
         }
         if (state.connectorSuggestions.isNotEmpty()) {
             Text("Suggested from stair landings", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -157,7 +159,7 @@ private fun FloorHeightsCard(state: TurnAppState, floors: List<ProjectSummary>, 
         inputs.any { (_, v) -> v.isNotBlank() && v.trim().toDoubleOrNull() == null } -> "Enter heights as numbers in metres, e.g. 2.7"
         else -> FloorElevations.validationError(levels, parsed, names)
     }
-    OutlinedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+    PremiumCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(0.dp)) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Floor heights", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Text("How high each floor is above the ground floor (a typical house storey is about 2.7 m). TURN uses it to recognise when you've gone up or down a floor; if unset it assumes 3.5 m per floor.",
@@ -182,9 +184,9 @@ private fun FloorHeightsCard(state: TurnAppState, floors: List<ProjectSummary>, 
             error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = { onSave(parsed) }, enabled = enabled && anyTyped && error == null && parsed != saved,
-                    modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp)) { Text("Save heights") }
+                    modifier = Modifier.weight(1f), shape = CircleShape) { Text("Save heights") }
                 OutlinedButton(onClick = { onSave(saved.mapValues { null }) }, enabled = enabled && saved.values.any { it != null },
-                    modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp)) { Text("Clear heights") }
+                    modifier = Modifier.weight(1f), shape = CircleShape) { Text("Clear heights") }
             }
         }
     }
@@ -192,7 +194,7 @@ private fun FloorHeightsCard(state: TurnAppState, floors: List<ProjectSummary>, 
 
 @Composable
 private fun AlignFloorsCard(floors: List<ProjectSummary>, alignments: Map<String, FloorAlignment>, enabled: Boolean, onAlign: () -> Unit) {
-    OutlinedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+    PremiumCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(0.dp)) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Line up floors at the stairs", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Text("Each floor mapped with the phone has its own starting point and 'up' direction. Tap the same two spots on two floors (e.g. two corners at the foot of the stairs) so TURN knows how they sit on top of each other. Link ends can then be placed straight above each other and checked. Tracking doesn't need it.",
@@ -204,7 +206,7 @@ private fun AlignFloorsCard(floors: List<ProjectSummary>, alignments: Map<String
                     a.transform.rotationDegrees, a.maxResidualMetres, if (a.scaleWarning) " · the floors' sizes disagree — check both maps" else ""),
                     style = MaterialTheme.typography.labelMedium, color = if (a.scaleWarning) TurnAmber else TurnMint, fontWeight = FontWeight.Bold)
             }
-            OutlinedButton(onClick = onAlign, enabled = enabled, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) { Text("Align two floors") }
+            OutlinedButton(onClick = onAlign, enabled = enabled, modifier = Modifier.fillMaxWidth(), shape = CircleShape) { Text("Align two floors") }
         }
     }
 }
@@ -266,7 +268,7 @@ private fun AlignFloorsPanel(state: TurnAppState, floors: List<ProjectSummary>, 
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Button(onClick = { onSave(moving!!, a) }, enabled = !locked && placement.isSuccess, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-                    shape = RoundedCornerShape(16.dp)) { Text("Save alignment") }
+                    shape = CircleShape) { Text("Save alignment") }
             }
         }
         // The pair's alignment may be stored on either floor.
@@ -276,7 +278,7 @@ private fun AlignFloorsPanel(state: TurnAppState, floors: List<ProjectSummary>, 
             "These two floors will no longer be lined up. Your links stay; you can line the floors up again later.", "Remove",
             onConfirm = { onSave(storedOn, null) }, onDismiss = { removing = false })
         if (storedOn != null) OutlinedButton(onClick = { removing = true }, enabled = !locked, modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp)) { Text("Remove these floors' alignment…") }
+            shape = CircleShape) { Text("Remove these floors' alignment…") }
     }
 }
 
@@ -318,7 +320,7 @@ private fun SavedFloorMap.walkableFloor(): MapFloor? = runCatching { metricMap()
 @Composable
 private fun LinkCard(c: FloorConnector, problems: List<String>, alignment: LinkAlignmentCheck?, enabled: Boolean,
     onVerify: () -> Unit, onEdit: () -> Unit, onDelete: () -> Unit) {
-    OutlinedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp)) {
+    PremiumCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(0.dp)) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Surface(Modifier.size(36.dp), shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.primaryContainer) {
@@ -407,7 +409,7 @@ private fun LinkEditorPanel(state: TurnAppState, floors: List<ProjectSummary>, e
         problems.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
         Button(onClick = { draft?.let { onSave(ConnectorSave(it, e.bidirectional, e.accessible, e.verified, e.replacingId)) } },
             enabled = problems.isEmpty() && !state.floorLinksBusy, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-            shape = RoundedCornerShape(16.dp)) { Text("Save link") }
+            shape = CircleShape) { Text("Save link") }
     }
 }
 

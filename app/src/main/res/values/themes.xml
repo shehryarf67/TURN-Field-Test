@@ -4,6 +4,15 @@
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:statusBarColor">@color/turn_canvas</item>
         <item name="android:navigationBarColor">@color/turn_canvas</item>
+        <item name="android:windowBackground">@color/turn_canvas</item>
         <item name="android:windowActionModeOverlay">true</item>
+    </style>
+
+    <!-- Launch screen (core-splashscreen): the TURN icon on the grouped background, then the app theme. -->
+    <style name="Theme.TurnFieldTest.Starting" parent="Theme.SplashScreen.IconBackground">
+        <item name="windowSplashScreenBackground">@color/turn_canvas</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
+        <item name="windowSplashScreenIconBackgroundColor">@color/turn_blue</item>
+        <item name="postSplashScreenTheme">@style/Theme.TurnFieldTest</item>
     </style>
 </resources>

@@ -26,9 +26,9 @@
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="false"
-        android:icon="@drawable/ic_turn"
+        android:icon="@mipmap/ic_launcher"
         android:label="TURN"
-        android:roundIcon="@drawable/ic_turn"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.TurnFieldTest">
         <meta-data android:name="com.google.ar.core" android:value="optional" />
@@ -36,6 +36,7 @@
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize" />
         <activity
             android:name=".MainActivity"
+            android:theme="@style/Theme.TurnFieldTest.Starting"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
             android:exported="true">
             <intent-filter>

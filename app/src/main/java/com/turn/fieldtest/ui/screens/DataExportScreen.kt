@@ -234,10 +234,10 @@ fun DataExportScreen(
 private fun ExportItem(item: ExportItemUi, selected: Boolean, onClick: () -> Unit) {
     Card(
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(
             containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f)
+            else MaterialTheme.colorScheme.surfaceContainerLow
         )
     ) {
         Row(

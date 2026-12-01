@@ -214,7 +214,7 @@ private fun StatusCard(state: TurnAppState) {
     }
     Card(
         colors = CardDefaults.cardColors(containerColor = color.copy(alpha = 0.12f)),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
     ) {
         Column(Modifier.fillMaxWidth().padding(13.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
             Text(state.realLiveStatus, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = color)
@@ -239,7 +239,7 @@ private fun RealMapLayerControls(state: TurnAppState) {
 
 @Composable
 private fun RealPositionCanvas(state: TurnAppState, modifier: Modifier = Modifier) {
-    val surface = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+    val surface = MaterialTheme.colorScheme.surfaceContainerLow
     val outline = MaterialTheme.colorScheme.outlineVariant
     val wallColor = MaterialTheme.colorScheme.onSurface
     val floorWidth = state.floorWidthMetres.coerceAtLeast(0.1f)

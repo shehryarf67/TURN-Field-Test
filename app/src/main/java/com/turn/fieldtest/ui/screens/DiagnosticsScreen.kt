@@ -68,6 +68,8 @@ fun DiagnosticsScreen(
     }
     val wifiRows = if (simulated) TurnDemoData.wifi else state.realWifiAccessPoints
     val sensorRows = if (simulated) TurnDemoData.sensors else state.realSensorReadings
+    // Dense technical page: grouped cards, values in a monospace face.
+    androidx.compose.runtime.CompositionLocalProvider(LocalMonoValues provides true) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -242,6 +244,7 @@ fun DiagnosticsScreen(
         BleDisabledBanner()
         Spacer(Modifier.height(16.dp))
     }
+    }
 }
 
 @Composable
@@ -296,8 +299,8 @@ private fun SensorGrid(sensors: List<SensorReadingUi>) {
 private fun SensorCard(sensor: SensorReadingUi, modifier: Modifier = Modifier) {
     Card(
         modifier = modifier,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.33f)),
-        shape = RoundedCornerShape(14.dp)
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        shape = RoundedCornerShape(16.dp)
     ) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Box(
@@ -305,7 +308,7 @@ private fun SensorCard(sensor: SensorReadingUi, modifier: Modifier = Modifier) {
             )
             Column(Modifier.weight(1f)) {
                 Text(sensor.name, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                Text(sensor.value, style = MaterialTheme.typography.bodySmall)
+                Text(sensor.value, style = MaterialTheme.typography.bodySmall.copy(fontFamily = com.turn.fieldtest.ui.theme.MonoFamily))
                 Text(sensor.quality, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }

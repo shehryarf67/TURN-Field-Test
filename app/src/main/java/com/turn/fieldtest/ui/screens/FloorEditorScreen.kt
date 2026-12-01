@@ -467,7 +467,7 @@ private fun MetricFloorCanvas(
     showGrid: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val background = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.30f)
+    val background = MaterialTheme.colorScheme.surfaceContainerLow
     val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
     val imageInk = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.20f)
     val labelColor = MaterialTheme.colorScheme.onSurface

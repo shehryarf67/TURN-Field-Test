@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Launcher foreground: a rounded "T" monogram whose stem turns right into an arrow, inside the 66 dp safe zone. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Crossbar of the T. -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M37,35h34a5,5 0,0 1,5 5a5,5 0,0 1,-5 5h-34a5,5 0,0 1,-5 -5a5,5 0,0 1,5 -5z" />
+    <!-- Stem of the T, bending right into a turn. -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="10"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M54,45v15a9,9 0,0 0,9 9h3" />
+    <!-- Arrow head of the turn. -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M64,58.5L77,69L64,79.5Z" />
+</vector>

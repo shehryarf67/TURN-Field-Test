@@ -7,6 +7,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.turn.fieldtest.ui.*
@@ -53,7 +54,8 @@ fun MapSetupScreen(state: TurnAppState, actions: TurnAppActions) {
             "Paths" -> "Step 3 of 4 · Walking paths and named places"
             else -> "Step 4 of 4 · Spots to record Wi-Fi"
         }, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-        NavigationMap(state, Modifier.fillMaxWidth().then(if (shortWindow) Modifier.height(230.dp) else Modifier.weight(1f).heightIn(min = 100.dp)), showGraph = section == "Paths", showReferences = section == "Points", showCalibration = section == "Scale", roomLabels = section == "Points",
+        NavigationMap(state, Modifier.fillMaxWidth().then(if (shortWindow) Modifier.height(230.dp) else Modifier.weight(1f).heightIn(min = 100.dp))
+            .clip(androidx.compose.foundation.shape.RoundedCornerShape(20.dp)), showGraph = section == "Paths", showReferences = section == "Points", showCalibration = section == "Scale", roomLabels = section == "Points",
             onTap = { point, tolerance ->
                 if (section == "Paths") state.graphTap(point, tolerance)
                 // Arriving here from the survey screen skips the chip that normally selects the point tool.

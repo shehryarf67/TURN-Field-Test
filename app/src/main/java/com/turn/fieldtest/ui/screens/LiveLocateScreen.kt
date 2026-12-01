@@ -282,7 +282,7 @@ private fun MapLayerControls(state: TurnAppState) {
 
 @Composable
 private fun LiveMapCanvas(state: TurnAppState, index: Int, modifier: Modifier = Modifier) {
-    val surface = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+    val surface = MaterialTheme.colorScheme.surfaceContainerLow
     val grid = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
     val walls = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
     val label = MaterialTheme.colorScheme.onSurface

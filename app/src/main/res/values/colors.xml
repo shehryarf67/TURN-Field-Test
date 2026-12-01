@@ -1,6 +1,7 @@
 <resources>
-    <color name="turn_blue">#155EEF</color>
-    <color name="turn_navy">#12233F</color>
-    <color name="turn_mint">#1E9E73</color>
-    <color name="turn_canvas">#F5F7FB</color>
+    <color name="turn_blue">#0A84FF</color>
+    <color name="turn_navy">#1C1C1E</color>
+    <color name="turn_mint">#30D158</color>
+    <!-- Window and splash background: iOS grouped background (black in values-night). -->
+    <color name="turn_canvas">#F2F2F7</color>
 </resources>
