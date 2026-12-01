@@ -18,8 +18,21 @@ import com.turn.fieldtest.data.repository.ProjectInput
 import com.turn.fieldtest.data.repository.ProjectSummary
 import com.turn.fieldtest.ui.TurnAppActions
 import com.turn.fieldtest.ui.TurnAppState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
 import com.turn.fieldtest.ui.components.AdvancedSection
 import com.turn.fieldtest.ui.components.EmptyState
+import com.turn.fieldtest.ui.components.IconChip
+import com.turn.fieldtest.ui.components.PremiumCard
+import com.turn.fieldtest.ui.components.SegmentedProgress
+import com.turn.fieldtest.ui.theme.TurnColors
 import com.turn.fieldtest.ui.model.TurnDestination
 
 @Composable
@@ -156,7 +169,7 @@ fun ProjectsScreen(state: TurnAppState, actions: TurnAppActions) {
         if (state.hasUnsavedMapChanges) Text("Your map has unsaved changes. Save them in Map setup — opening another floor would throw them away.")
         if (state.sessionLocked) Text("You can switch floors once the current recording has finished saving.")
         if (state.projects.isEmpty() && !state.startupLoading) {
-            Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+            PremiumCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(0.dp)) {
                 EmptyState("No buildings yet", "Tap Add a building to start. Then map each floor with your phone (Tools → Map a floor with your phone), " +
                     "or import a floor plan picture in Map setup.") {
                     Button(onClick = { creating = true }, enabled = available && !state.hasUnsavedMapChanges) { Text("Add a building") }
@@ -167,17 +180,17 @@ fun ProjectsScreen(state: TurnAppState, actions: TurnAppActions) {
         buildings.forEach { floors ->
             val first = floors.first()
             val current = floors.firstOrNull { state.activeProject == it.context && state.realMapReady }
-            OutlinedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp), colors = CardDefaults.outlinedCardColors(
-                containerColor = if (current != null) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f) else MaterialTheme.colorScheme.surface),
-                border = androidx.compose.foundation.BorderStroke(if (current != null) 2.dp else 1.dp,
-                    if (current != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant)) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            val accent = TurnColors.current.accent
+            // The open building is the hero card: an accent wash and outline, its floors and setup progress.
+            PremiumCard(Modifier.fillMaxWidth().then(if (current != null) Modifier.border(1.5.dp, accent, RoundedCornerShape(20.dp)) else Modifier),
+                contentPadding = PaddingValues(0.dp)) {
+                Column(Modifier.then(if (current != null) Modifier.background(Brush.verticalGradient(listOf(
+                    accent.copy(alpha = if (TurnColors.current.dark) 0.26f else 0.12f), Color.Transparent))) else Modifier).padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Surface(Modifier.size(52.dp), shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.primaryContainer) {
-                            Box(contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Apartment, null, tint = MaterialTheme.colorScheme.primary) }
-                        }
+                        IconChip(Icons.Outlined.Apartment, size = 52.dp, filled = current != null)
                         Column(Modifier.weight(1f)) {
-                            Text(first.venueName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(first.venueName, style = MaterialTheme.typography.titleLarge)
                             Text(if (floors.size == 1) "1 floor" else "${floors.size} floors", style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
@@ -198,8 +211,9 @@ fun ProjectsScreen(state: TurnAppState, actions: TurnAppActions) {
                         val steps = listOf(state.draftWalkablePolygon.size >= 3, state.destinations.isNotEmpty() && state.navigationNodes.isNotEmpty(),
                             completed > 0 && completed >= state.referencePoints.size)
                         Text("${current.floorName} setup", style = MaterialTheme.typography.labelLarge)
-                        LinearProgressIndicator({ steps.count { it } / steps.size.toFloat() }, Modifier.fillMaxWidth().height(6.dp),
-                            strokeCap = androidx.compose.ui.graphics.StrokeCap.Round, gapSize = 0.dp, drawStopIndicator = {})
+                        Box(Modifier.semantics(mergeDescendants = true) {
+                            progressBarRangeInfo = ProgressBarRangeInfo(steps.count { it } / steps.size.toFloat(), 0f..1f)
+                        }) { SegmentedProgress(steps) }
                         Text(when {
                             !steps[0] -> "Next: map this floor (Map setup, or Tools → Map a floor with your phone)"
                             !steps[1] -> "Next: add places and connect paths in Map setup"
@@ -207,17 +221,17 @@ fun ProjectsScreen(state: TurnAppState, actions: TurnAppActions) {
                             else -> "Ready to navigate · $completed points recorded"
                         }, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                         Button(onClick = { state.selectDestination(if (state.draftWalkablePolygon.size >= 3) TurnDestination.LIVE_LOCATE else TurnDestination.FLOOR_EDITOR) },
-                            enabled = available, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
+                            enabled = available, modifier = Modifier.fillMaxWidth(), shape = CircleShape) {
                             Text(if (state.draftWalkablePolygon.size >= 3) "Explore floor" else "Prepare this floor")
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(onClick = { state.selectDestination(TurnDestination.FLOOR_EDITOR) }, enabled = available,
-                                modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp)) { Text("Map setup") }
+                                modifier = Modifier.weight(1f), shape = CircleShape) { Text("Map setup") }
                             OutlinedButton(onClick = { open(current.context) }, enabled = available,
-                                modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp)) { Text("Reload saved") }
+                                modifier = Modifier.weight(1f), shape = CircleShape) { Text("Reload saved") }
                         }
                         if (floors.size > 1) OutlinedButton(onClick = { state.selectDestination(TurnDestination.FLOOR_LINKS) }, enabled = available,
-                            modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) { Text("Link floors · stairs and lifts") }
+                            modifier = Modifier.fillMaxWidth(), shape = CircleShape) { Text("Link floors · stairs and lifts") }
                     }
                     TextButton(onClick = { addFloorTo = first.venueId }, enabled = available && !state.hasUnsavedMapChanges &&
                         state.mode == com.turn.fieldtest.ui.model.DataMode.REAL_DEVICE) {
@@ -228,13 +242,13 @@ fun ProjectsScreen(state: TurnAppState, actions: TurnAppActions) {
         }
         SectionTitle("Other ways to add a floor")
         OutlinedButton(enabled = available && !state.hasUnsavedMapChanges, onClick = { creating = true }, modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp)) { Icon(Icons.Outlined.Add, null); Spacer(Modifier.width(8.dp)); Text("Add a building") }
+            shape = CircleShape) { Icon(Icons.Outlined.Add, null); Spacer(Modifier.width(8.dp)); Text("Add a building") }
         OutlinedButton(onClick = actions.onMapperImportRequested, enabled = importAllowed, modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp)) { Icon(Icons.Outlined.FileOpen, null); Spacer(Modifier.width(8.dp)); Text("Import a TURN-Mapper file") }
+            shape = CircleShape) { Icon(Icons.Outlined.FileOpen, null); Spacer(Modifier.width(8.dp)); Text("Import a TURN-Mapper file") }
         AdvancedSection(title = UNIVERSITY_FLOORS, subtitle = "Ready-made FAST-NUCES floors with rooms, walls and paths (no Wi-Fi recordings)") {
-        OutlinedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceContainerLow)) {
             bundledMapperFloors.forEachIndexed { index, f ->
-                if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                if (index > 0) HorizontalDivider(Modifier.padding(start = 16.dp), thickness = 0.5.dp, color = TurnColors.current.separator)
                 val added = state.projects.any { it.floorName == f }
                 Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("${f.substringBefore('-')} Block", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.width(76.dp))
@@ -308,10 +322,17 @@ internal const val UNIVERSITY_FLOORS = "University floors"
 
 @Composable
 private fun FloorRow(floor: ProjectSummary, selected: Boolean, enabled: Boolean, onOpen: () -> Unit) {
-    Surface(shape = RoundedCornerShape(12.dp), color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow) {
-        Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(levelBadge(floor.floorLevel), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Black,
-                color = MaterialTheme.colorScheme.primary, modifier = Modifier.width(40.dp))
+    val accent = TurnColors.current.accent
+    Surface(shape = RoundedCornerShape(14.dp), color = if (selected) accent.copy(alpha = if (TurnColors.current.dark) 0.22f else 0.10f)
+        else MaterialTheme.colorScheme.surfaceContainerLow) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            // Lift-button style level badge.
+            Box(Modifier.size(36.dp).clip(CircleShape).background(if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface),
+                contentAlignment = Alignment.Center) {
+                Text(levelBadge(floor.floorLevel), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold,
+                    color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary)
+            }
             Column(Modifier.weight(1f)) {
                 Text(floor.floorName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                 Text("${floor.fingerprintPointCount} Wi-Fi points recorded", style = MaterialTheme.typography.bodySmall,

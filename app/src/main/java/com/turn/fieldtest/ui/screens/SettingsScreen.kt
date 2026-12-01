@@ -34,7 +34,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.turn.fieldtest.BuildConfig
 import com.turn.fieldtest.ui.TurnAppState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.ui.graphics.Color
 import com.turn.fieldtest.ui.components.AdvancedSection
+import com.turn.fieldtest.ui.components.GroupedList
+import com.turn.fieldtest.ui.components.ListRow
+import com.turn.fieldtest.ui.theme.TurnColors
 import com.turn.fieldtest.ui.model.DataMode
 import com.turn.fieldtest.ui.model.EventSeverity
 import com.turn.fieldtest.ui.model.TurnDestination
@@ -62,8 +69,9 @@ fun SettingsScreen(
             description = "Appearance and how TURN works. The defaults suit most homes — positioning and hardware details are under the collapsed sections.",
             compact = compact,
         )
-        SectionCard("Appearance") {
-            SettingToggle("Dark mode", "Blue and white by day; navy and blue by night", state.darkTheme) { state.darkTheme = it }
+        GroupedList(header = "Appearance") {
+            ListRow("Dark mode", subtitle = "Blue and white by day; navy and blue by night", icon = Icons.Outlined.DarkMode,
+                iconColor = Color(0xFF5E5CE6), checked = state.darkTheme, onCheckedChange = { state.darkTheme = it })
         }
 
         SectionCard("Data source", "Use your phone's real sensors to map and navigate your home. Demo plays back recorded data, for trying the app.") {
@@ -215,13 +223,14 @@ internal const val POSITIONING_SETTINGS = "Positioning (advanced)"
 
 @Composable
 private fun ModeChoice(title: String, detail: String, selected: Boolean, onClick: () -> Unit) {
-    OutlinedCard(onClick=onClick,modifier=Modifier.fillMaxWidth(),shape=MaterialTheme.shapes.small,
-        border=BorderStroke(1.dp,if(selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
-        colors=CardDefaults.outlinedCardColors(containerColor=if(selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha=.3f) else MaterialTheme.colorScheme.surface)) {
-        Row(Modifier.padding(12.dp),verticalAlignment=Alignment.CenterVertically) {
+    val accent = TurnColors.current.accent
+    OutlinedCard(onClick=onClick,modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(16.dp),
+        border=BorderStroke(if (selected) 1.5.dp else 0.5.dp,if(selected) accent else TurnColors.current.separator),
+        colors=CardDefaults.outlinedCardColors(containerColor=if(selected) accent.copy(alpha=if (TurnColors.current.dark) .16f else .07f) else MaterialTheme.colorScheme.surface)) {
+        Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp),verticalAlignment=Alignment.CenterVertically) {
             RadioButton(selected=selected,onClick=null)
-            Column(Modifier.weight(1f).padding(start=8.dp)) {
-                Text(title, fontWeight = FontWeight.Bold)
+            Column(Modifier.weight(1f).padding(start=8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(title, style = MaterialTheme.typography.titleSmall)
                 Text(detail, style = MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }

@@ -276,10 +276,10 @@ private fun FloorRow(
     Card(
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
         colors = CardDefaults.cardColors(
-            containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f)
+            containerColor = if (selected) com.turn.fieldtest.ui.theme.TurnColors.current.accent.copy(alpha = 0.12f)
+            else MaterialTheme.colorScheme.surfaceContainerLow
         ),
-        shape = RoundedCornerShape(14.dp)
+        shape = RoundedCornerShape(16.dp)
     ) {
         Row(
             Modifier.fillMaxWidth().padding(13.dp),
@@ -287,9 +287,11 @@ private fun FloorRow(
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Box(
-                Modifier.size(42.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.15f)),
+                Modifier.size(40.dp).clip(androidx.compose.foundation.shape.CircleShape)
+                    .background(if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface),
                 contentAlignment = Alignment.Center
-            ) { Text(if (level == 0) "G" else level.toString(), fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.secondary) }
+            ) { Text(if (level == 0) "G" else level.toString(), fontWeight = FontWeight.Bold,
+                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary) }
             Column(Modifier.weight(1f)) {
                 Text(floorName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                 Text("$size · $points reference points", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
