@@ -1,0 +1,40 @@
+package com.turn.fieldtest.core
+
+/**
+ * Which floor-detection sources a multi-floor session may use, so each can be tested on its own. Snapshotted at Live
+ * locate start (never changed mid-session) and written into the session's CONFIG floor event. All on is today's
+ * behaviour, plus the new lift-motion cue.
+ *
+ * - [barometer]: air-pressure height events. Off makes the session behave as a phone without a barometer.
+ * - [wifi]: Wi-Fi may move you to another floor (cross-floor relocalisation and reweighting). Off keeps Wi-Fi
+ *   correcting your position within the current floor only.
+ * - [stepCues]: stairs and lift dwell cues (step and pause patterns in a link), used whenever the barometer is
+ *   missing, unhealthy or switched off.
+ * - [liftMotion]: accelerometer lift rides; a low-confidence cue without the barometer, a logged check with it.
+ */
+data class FloorSources(
+    val barometer: Boolean = true,
+    val wifi: Boolean = true,
+    val stepCues: Boolean = true,
+    val liftMotion: Boolean = true,
+) {
+    /** True when no source can change the floor: floors then change only by manual relocalisation. */
+    val noneOn: Boolean get() = !barometer && !wifi && !stepCues && !liftMotion
+
+    /** "barometer=on, wifi=off, cues=on, lift=on" for the CONFIG event and recordings. */
+    fun describe(): String = listOf("barometer" to barometer, "wifi" to wifi, "cues" to stepCues, "lift" to liftMotion)
+        .joinToString(", ") { (k, v) -> "$k=${if (v) "on" else "off"}" }
+
+    companion object {
+        val ALL_ON = FloorSources()
+    }
+}
+
+/** What moved the floor, for the "Now on F3 · detected by Barometer" banner and the floor-change log. */
+enum class FloorChangeSource(val label: String) {
+    BAROMETER("Barometer"),
+    WIFI("Wi-Fi"),
+    STEP_CUES("Step cues"),
+    LIFT_MOTION("Lift motion"),
+    RELOCALIZE("Relocalise"),
+}

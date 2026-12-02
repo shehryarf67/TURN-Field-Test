@@ -324,6 +324,9 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             appState.useUncheckedFloorLinks = saved.useUncheckedFloorLinks
             appState.stepFreeRouting = saved.stepFreeRouting
             appState.floorDetectionOverrides = saved.floorDetectionOverrides
+            appState.floorSources = saved.floorSources
+            appState.magneticCorrectionsEnabled = saved.magneticCorrectionsEnabled
+            appState.surveyTargetSnapshots = saved.surveyScanTarget
             appState.mode = DataMode.valueOf(saved.dataMode.name)
             try {
                 if (appState.mode == DataMode.REAL_DEVICE) {
@@ -351,6 +354,9 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                     useUncheckedFloorLinks = appState.useUncheckedFloorLinks,
                     stepFreeRouting = appState.stepFreeRouting,
                     floorDetectionOverrides = appState.floorDetectionOverrides,
+                    floorSources = appState.floorSources,
+                    magneticCorrectionsEnabled = appState.magneticCorrectionsEnabled,
+                    surveyScanTarget = appState.surveyTargetSnapshots,
                 )
             }.distinctUntilChanged().collect { settings ->
                 try {
@@ -361,6 +367,8 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                         particleCount = settings.particleCount, darkTheme = settings.darkTheme,
                         floorTrackingEnabled = settings.floorTrackingEnabled, useUncheckedFloorLinks = settings.useUncheckedFloorLinks,
                         stepFreeRouting = settings.stepFreeRouting, floorDetectionOverrides = settings.floorDetectionOverrides,
+                        floorSources = settings.floorSources, magneticCorrectionsEnabled = settings.magneticCorrectionsEnabled,
+                        surveyScanTarget = settings.surveyScanTarget,
                     ) }
                 } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                 catch (error: Exception) { appState.projectStatus = "Could not save preferences: ${error.message}" }
@@ -946,6 +954,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         appState.rawRecordingSaveable = false
         appState.rawRecordingRows = 0
         appState.rawRecordingStatus = "Recording · request Wi-Fi scans as you walk; navigation can run at the same time"
+        recordRaw { rawRecorder?.marker("Floor sources: ${appState.floorSources.describe()}", System.currentTimeMillis()) }
         if (foreground) startRealSources()
     }
 
@@ -1322,9 +1331,14 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                 val barometerPresent = sensorSource.state.value.availability.any { it.type == TurnSensorType.BAROMETER && it.available }
                 // Threshold overrides are snapshotted here: edits in Diagnostics apply from the next session start.
                 val detection = com.turn.fieldtest.core.FloorDetectionOverrides.apply(appState.floorDetectionOverrides)
+                // Floor detection sources are snapshotted too: the switches lock while the session runs.
+                val sources = appState.floorSources
                 val coordinator = if (loaded.multiFloor) com.turn.fieldtest.core.FloorTrackingCoordinator.createOrNull(
                     loaded.topology, detection.config, barometerPresent, context.floorId,
-                    elevations = loaded.elevations, configOverrides = detection.used) else null
+                    elevations = loaded.elevations, configOverrides = detection.used, sources = sources) else null
+                appState.sessionFloorSources = if (coordinator != null) sources else null
+                // Every recording says which floor sources each session used.
+                rawRecorder?.let { r -> recordRaw { r.marker("Session floor sources: ${sources.describe()}", System.currentTimeMillis()) } }
                 // No coordinator means the legacy session: never let other floors reach the filter or fingerprints.
                 val building = if (coordinator == null) loaded.singleFloor() else loaded
                 val saved = building.floorMaps.getValue(context.floorId)
@@ -1355,6 +1369,8 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                 coordinator?.let { drainFloorEvents() }
                 appState.floorTrackingStatus = floorTrackingStartStatus(building, appState.floorTrackingEnabled, barometerPresent)
                     ?.let { if (coordinator != null && detection.used.isNotEmpty()) "$it · custom thresholds" else it }
+                    ?.let { if (coordinator != null && sources != com.turn.fieldtest.core.FloorSources.ALL_ON)
+                        "$it · ${com.turn.fieldtest.ui.screens.floorSourcesSummary(sources)}" else it }
                 liveWifiEvidence.reset(android.os.SystemClock.elapsedRealtimeNanos() / 1_000L)
                 appState.realWifiPosition = null
                 appState.realWifiFixEpochMillis = null
@@ -2296,6 +2312,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         appState.liveFloorTracking = null
         appState.liveDestination = null
         appState.liveSessionKey = null
+        appState.sessionFloorSources = null
     }
 
     /**
@@ -2420,6 +2437,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                 building?.floorMaps?.get(id)?.floor?.let { SessionFloorUi(id, it.name, it.levelNumber, it.widthMetres, it.heightMetres) }
             }.sortedByDescending { it.level },
             startFloorId = sessionContext?.floorId ?: decision.floorId,
+            detectedBy = coordinator.lastChangeSource?.label,
         )
         val point = summary.position.toUiOffset()
         appState.realLiveInitialized = true
@@ -2669,6 +2687,19 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             val result = withContext(Dispatchers.Default) { coordinator.onPressure(ts, hpa.toDouble(), filter) }
             drainFloorEvents()
             if (result != null) updateRealParticleUi()
+        }
+        // Lift motion source: the accelerometer along gravity, with gravity removed (up positive).
+        if (sample.kind == SensorSampleKind.ACCELERATION && sample.values.size >= 3 && coordinator.sources.liftMotion) {
+            val g = latestGravity
+            if (g != null) {
+                val gNorm = kotlin.math.sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2])
+                if (gNorm > 5.0) {
+                    val along = (sample.values[0] * g[0] + sample.values[1] * g[1] + sample.values[2] * g[2]) / gNorm
+                    val result = withContext(Dispatchers.Default) { coordinator.onVerticalAcceleration(ts, along - gNorm, filter) }
+                    drainFloorEvents()
+                    if (result != null) updateRealParticleUi()
+                }
+            }
         }
         if (lastFloorTickNanos == Long.MIN_VALUE || ts - lastFloorTickNanos >= 1_000_000_000L) {
             lastFloorTickNanos = ts

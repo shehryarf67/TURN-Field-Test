@@ -22,6 +22,8 @@ data class LiveFloorUi(
     val announcedAtEpochMillis: Long?,
     val sessionFloors: List<SessionFloorUi>,
     val startFloorId: String,
+    /** What caused the last floor change ("Barometer", "Wi-Fi", …), for testing each floor source; null before any change. */
+    val detectedBy: String? = null,
 )
 
 /** The destination chosen during a live session, kept by id and floor so a floor swap does not lose its name. */
@@ -45,7 +47,7 @@ fun floorChipText(floor: LiveFloorUi): String = when (floor.state) {
 /** Banner text after a change or while uncertain (the Relocalize action is a separate button). */
 fun floorBannerText(floor: LiveFloorUi): String = when {
     floor.state == FloorState.UNCERTAIN -> "Not sure which floor"
-    floor.confidence >= ANNOUNCE_VOTE -> "You're on ${floor.floorName}"
+    floor.confidence >= ANNOUNCE_VOTE -> "You're on ${floor.floorName}" + (floor.detectedBy?.let { " · detected by $it" } ?: "")
     else -> "Probably on ${floor.floorName} · Not right?"
 }
 

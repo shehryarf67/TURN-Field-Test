@@ -138,7 +138,7 @@ class AndroidSensorSource(
                     turnType == selectedHeadingSource() -> config.samplingPeriodUs
                     // Magnetic features need several readings per step; ~16 Hz is cheap even on old phones.
                     turnType == TurnSensorType.MAGNETOMETER || turnType == TurnSensorType.GRAVITY ||
-                        (turnType == TurnSensorType.ACCELEROMETER && accelerometerIsGravitySource()) -> SensorManager.SENSOR_DELAY_UI
+                        (turnType == TurnSensorType.ACCELEROMETER && selectedStep != TurnSensorType.ACCELEROMETER) -> SensorManager.SENSOR_DELAY_UI
                     else -> SensorManager.SENSOR_DELAY_NORMAL
                 }
                 sensorManager.registerListener(this, sensor, period)
@@ -191,8 +191,8 @@ class AndroidSensorSource(
         sensorTypes.forEach { (turnType, androidType) ->
             val sensor = sensorsByAndroidType[androidType] ?: return@forEach
             val shouldRegister = when (turnType) {
-                TurnSensorType.ACCELEROMETER ->
-                    selectedStep == TurnSensorType.ACCELEROMETER || config.enableAccelerometerFallback || accelerometerIsGravitySource()
+                // Always on (at ~16 Hz unless it is the step source): the Lift motion floor source reads it.
+                TurnSensorType.ACCELEROMETER -> true
                 // Prefer the uncalibrated field: Android's own recalibration can otherwise jump mid-walk.
                 TurnSensorType.MAGNETOMETER -> androidType == preferredMagnetometerType()
                 else -> true
@@ -213,10 +213,6 @@ class AndroidSensorSource(
         sensorsByAndroidType[Sensor.TYPE_MAGNETIC_FIELD] != null -> Sensor.TYPE_MAGNETIC_FIELD
         else -> null
     }
-
-    /** Phones without a gravity sensor derive gravity from the accelerometer for magnetic features. */
-    private fun accelerometerIsGravitySource() = preferredMagnetometerType() != null &&
-        sensorsByAndroidType[Sensor.TYPE_GRAVITY] == null && sensorsByAndroidType[Sensor.TYPE_ACCELEROMETER] != null
 
     private fun selectedHeadingSource(): TurnSensorType? = when {
         sensorsByAndroidType[Sensor.TYPE_GAME_ROTATION_VECTOR] != null -> TurnSensorType.GAME_ROTATION_VECTOR

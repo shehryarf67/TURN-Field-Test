@@ -77,6 +77,8 @@ class FloorTrackingCoordinator(
     val elevations: FloorElevations? = null,
     /** User threshold overrides already applied to [config] (Diagnostics); listed in the CONFIG event when present. */
     configOverrides: Map<String, Double> = emptyMap(),
+    /** Which floor-detection sources may act (Diagnostics switches); all on is the default. Listed in CONFIG when not. */
+    val sources: FloorSources = FloorSources(),
 ) {
     init {
         require(!topology.isEmpty) { "A floor tracking coordinator needs a multi-floor topology (single-floor sessions have none)" }
@@ -88,7 +90,9 @@ class FloorTrackingCoordinator(
 
     private class Pending(val heightMetres: Double, val untilNanos: Long)
 
-    private val barometer = BarometerTracker(config.barometer, barometerPresent)
+    /** Barometer switched off behaves exactly like a phone without one: dwell cues and lift motion take over. */
+    private val barometer = BarometerTracker(config.barometer, barometerPresent && sources.barometer)
+    private val lift = LiftMotionDetector(config.lift)
     /** The filter of the [onPressure] call in progress: an elevation judge reads its floor votes at settle time. */
     private var judgeFilter: ParticleFilter? = null
     private val detector = VerticalMotionDetector(config.vertical, elevations?.let { e ->
@@ -103,7 +107,7 @@ class FloorTrackingCoordinator(
 
     private var lastNanos = Long.MIN_VALUE
     private var lastTickNanos = Long.MIN_VALUE
-    private var lastHealth: BarometerHealth = if (barometerPresent) BarometerHealth.STALE else BarometerHealth.UNAVAILABLE
+    private var lastHealth: BarometerHealth = if (barometerPresent && sources.barometer) BarometerHealth.STALE else BarometerHealth.UNAVAILABLE
     private var hasFix = false
     private var pending: Pending? = null
     private var lastEventFloors: Set<Int>? = null
@@ -116,13 +120,19 @@ class FloorTrackingCoordinator(
     private var lastState: FloorState? = null
     /** Height of the last applied barometric event, for the per-storey measurement on the next CONFIRMED row. */
     private var lastAppliedHeight: Double? = null
+    /** What applied the evidence behind the next floor change. */
+    private var pendingSource: FloorChangeSource? = null
+    /** What caused the last confirmed floor change (for the "detected by" banner), or null before any change. */
+    var lastChangeSource: FloorChangeSource? = null
+        private set
 
     init {
         val json = Json.encodeToString(FloorDetectionConfig.serializer(), config)
         // Both suffixes are absent unless used, so a default session's CONFIG row reads exactly as before.
         val elevationText = elevations?.let { "; elevations=${it.describe()}" }.orEmpty()
         val overrideText = if (configOverrides.isEmpty()) "" else "; overrides=${FloorDetectionOverrides.describe(configOverrides)}"
-        emit(FloorTrackingEventType.CONFIG, 0L, detail = "barometerPresent=$barometerPresent; config=$json$elevationText$overrideText")
+        val sourceText = if (sources == FloorSources.ALL_ON) "" else "; sources=${sources.describe()}"
+        emit(FloorTrackingEventType.CONFIG, 0L, detail = "barometerPresent=$barometerPresent; config=$json$elevationText$overrideText$sourceText")
     }
 
     /** Barometer health at the newest input time. */
@@ -147,6 +157,7 @@ class FloorTrackingCoordinator(
     /** One barometer sample. Returns the filter's transition result when a settled vertical event was applied or rejected. */
     fun onPressure(tsNanos: Long, hpa: Double, filter: ParticleFilter?): FloorTransitionResult? {
         see(tsNanos)
+        if (!sources.barometer) return null
         val state = barometer.add(tsNanos, hpa) ?: return null
         judgeFilter = filter
         val event = try { detector.onBarometer(state, stepsInWindow(tsNanos)) } finally { judgeFilter = null } ?: return null
@@ -162,7 +173,7 @@ class FloorTrackingCoordinator(
         val result = filter.applyVerticalEvidence(
             VerticalEvidence(event.direction, event.floorCandidates, event.kind, t.barometricShare, t.outOfPortalLikelihood, t.unverifiedFactor),
         )
-        if (result.accepted) applied(tsNanos, filter, event.floorCandidates, event.heightDeltaMetres)
+        if (result.accepted) applied(tsNanos, filter, event.floorCandidates, event.heightDeltaMetres, FloorChangeSource.BAROMETER)
         else reject(tsNanos, "height changed away from a floor link")
         return result
     }
@@ -175,8 +186,9 @@ class FloorTrackingCoordinator(
         see(tsNanos)
         stepTimes.addLast(tsNanos)
         pruneSteps(tsNanos)
+        lift.onStep(tsNanos)
         if (filter == null || filter.isLost) return null
-        if (barometer.health(tsNanos) == BarometerHealth.OK) {
+        if (barometer.health(tsNanos) == BarometerHealth.OK || !sources.stepCues) {
             cues.reset() // the barometer is authoritative; dwell cues start afresh if it goes away
             return null
         }
@@ -186,7 +198,7 @@ class FloorTrackingCoordinator(
         val result = filter.seedFloorHypotheses(cue.kind, cue.portalIndices, share, config.transition.unverifiedFactor)
         if (result.accepted) {
             val floors = cue.portalIndices.mapNotNull { topology.portals.getOrNull(it) }.map { abs(it.levelDelta) }.toSet()
-            applied(tsNanos, filter, floors, null)
+            applied(tsNanos, filter, floors, null, FloorChangeSource.STEP_CUES)
         } else {
             emit(FloorTrackingEventType.REJECTED, tsNanos, detail = "dwell cue found no particle in its links")
         }
@@ -214,8 +226,32 @@ class FloorTrackingCoordinator(
                     detail = "unexplained height anchored away")
             }
         }
-        if (nowNanos >= lastEventFloorsUntil) lastEventFloors = null
-        if (health != BarometerHealth.OK && filter != null && !filter.isLost) cues.onTick(nowNanos, filter.portalWeights())
+        if (nowNanos >= lastEventFloorsUntil) { lastEventFloors = null; pendingSource = null }
+        if (health != BarometerHealth.OK && sources.stepCues && filter != null && !filter.isLost) cues.onTick(nowNanos, filter.portalWeights())
+    }
+
+    /**
+     * One vertical linear-acceleration sample (m/s², up positive, gravity removed) for the Lift motion source. A detected
+     * ride is logged as a DWELL_CUE row. With a healthy barometer it is a check only (the barometer judges the floors);
+     * without one it moves a low-confidence share of the particles in lift links, like a lift dwell cue.
+     */
+    fun onVerticalAcceleration(tsNanos: Long, verticalMps2: Double, filter: ParticleFilter?): FloorTransitionResult? {
+        if (!sources.liftMotion) return null
+        see(tsNanos)
+        val raw = lift.onVerticalAcceleration(tsNanos, verticalMps2) ?: return null
+        val ride = lift.floorsFor(raw, elevations?.smallestStoreyMetres ?: config.vertical.floorHeightMetres)
+        val text = String.format(java.util.Locale.ROOT, "lift motion %s %.1f s ≈ %d floor(s)", ride.direction, ride.rideSeconds, ride.floorsHint)
+        if (barometer.health(tsNanos) == BarometerHealth.OK) {
+            emit(FloorTrackingEventType.DWELL_CUE, tsNanos, detail = "$text; barometer judges the floors")
+            return null
+        }
+        emit(FloorTrackingEventType.DWELL_CUE, tsNanos, detail = text)
+        if (filter == null || filter.isLost) return null
+        val result = filter.applyVerticalEvidence(VerticalEvidence(ride.direction, ride.floorCandidates(), VerticalKindHint.LIFT,
+            config.cues.liftSeedShare, 1.0, config.transition.unverifiedFactor))
+        if (result.accepted) applied(tsNanos, filter, ride.floorCandidates(), null, FloorChangeSource.LIFT_MOTION)
+        else emit(FloorTrackingEventType.REJECTED, tsNanos, detail = "lift motion found no particle in a lift link")
+        return result
     }
 
     /**
@@ -236,6 +272,11 @@ class FloorTrackingCoordinator(
         if (match.freshness != WifiScanFreshness.FRESH || target == null || target == leading) {
             resetWifiCounts()
             return CrossFloorWifi.ALLOW
+        }
+        // Wi-Fi floor detection switched off: it never moves you to another floor, and never marks the floor uncertain.
+        if (!sources.wifi) {
+            resetWifiCounts()
+            return CrossFloorWifi.DEFER
         }
         if (target == from) {
             resetWifiCounts()
@@ -279,7 +320,9 @@ class FloorTrackingCoordinator(
      */
     fun allowWifiInit(match: WifiMatchResult, nowNanos: Long, userRequested: Boolean): Boolean {
         see(nowNanos)
-        if (!hasFix || userRequested || match.estimatedFloorId == decision.floorId) return true
+        if (userRequested || match.estimatedFloorId == decision.floorId) return true
+        if (!sources.wifi) return false // only on the current floor, or when you ask to relocalise
+        if (!hasFix) return true
         return crossFloorWifi(match, null, nowNanos) == CrossFloorWifi.ALLOW
     }
 
@@ -293,6 +336,18 @@ class FloorTrackingCoordinator(
         userRequested: Boolean = false, allowGlobalRelocalization: Boolean = true,
     ): WifiCorrectionResult {
         val prior = filter.summary()
+        if (!sources.wifi && !userRequested) {
+            // Within-floor only: a match on another floor is ignored, and the correction keeps each floor's weight.
+            // Only while the filter agrees with the confirmed floor: around a floor change, Wi-Fi waits.
+            val floor = decision.floorId
+            val sameFloor = match.neighbours.filter { it.floorId == floor }
+            val usable = if (match.estimatedFloorId == floor && (prior == null || prior.floorId == floor) && sameFloor.isNotEmpty())
+                match.copy(neighbours = sameFloor)
+                else WifiMatchResult.noEstimate(match.freshness)
+            val result = filter.correctWithWifi(usable, allowGlobalRelocalization, crossFloorRelocalizationAllowed = false, preserveFloorWeights = true)
+            onWifiCorrection(prior, result, nowNanos)
+            return result
+        }
         val allowed = if (filter.isLost) allowWifiInit(match, nowNanos, userRequested)
             else crossFloorWifi(match, prior, nowNanos) == CrossFloorWifi.ALLOW
         val result = filter.correctWithWifi(match, allowGlobalRelocalization, crossFloorRelocalizationAllowed = allowed)
@@ -310,6 +365,7 @@ class FloorTrackingCoordinator(
         if (result.kind != WifiCorrectionKind.GLOBAL_RELOCALIZATION || floor == decision.floorId) return
         val from = decision.floorId
         absoluteFix(floor, nowNanos)
+        lastChangeSource = FloorChangeSource.WIFI
         emit(FloorTrackingEventType.WIFI_CROSS_FLOOR_RELOCALIZATION, nowNanos, fromFloorId = from, toFloorId = floor,
             detail = "from ${prior?.floorId ?: "no estimate"}")
     }
@@ -320,6 +376,10 @@ class FloorTrackingCoordinator(
         see(nowNanos)
         val from = decision.floorId
         absoluteFix(floorId, nowNanos)
+        if (floorId != from) lastChangeSource = when (source) {
+            FloorFixSource.WIFI_INIT, FloorFixSource.WIFI_CROSS_FLOOR -> FloorChangeSource.WIFI
+            FloorFixSource.MANUAL, FloorFixSource.QR, FloorFixSource.USER_RELOCALIZE -> FloorChangeSource.RELOCALIZE
+        }
         probationUntil = when (source) {
             FloorFixSource.WIFI_INIT, FloorFixSource.USER_RELOCALIZE -> nowNanos + nanos(config.wifi.probationSeconds)
             FloorFixSource.MANUAL, FloorFixSource.QR -> Long.MIN_VALUE
@@ -335,10 +395,14 @@ class FloorTrackingCoordinator(
         val result = decision.update(votes, nowNanos, lastEventFloors, detector.moving)
         if (result.changedFrom != null) {
             lastEventFloors = null
+            val source = pendingSource
+            lastChangeSource = source
             emit(FloorTrackingEventType.CONFIRMED, nowNanos, fromFloorId = result.changedFrom, toFloorId = result.floorId,
                 floorVoteAfter = result.vote,
-                detail = storeyMeasurement(result.changedFrom, result.floorId, lastAppliedHeight))
+                detail = listOf(storeyMeasurement(result.changedFrom, result.floorId, lastAppliedHeight),
+                    source?.let { "source=${it.label}" }.orEmpty()).filter { it.isNotEmpty() }.joinToString("; "))
             lastAppliedHeight = null
+            pendingSource = null
         }
         if (result.state == FloorState.UNCERTAIN && lastState != FloorState.UNCERTAIN) {
             emit(FloorTrackingEventType.UNCERTAIN, nowNanos, toFloorId = result.floorId, floorVoteAfter = result.vote,
@@ -365,8 +429,9 @@ class FloorTrackingCoordinator(
             height, storeys, if (storeys == 1) "" else "s", abs(height) / storeys)
     }
 
-    private fun applied(tsNanos: Long, filter: ParticleFilter, floors: Set<Int>, heightDelta: Double?) {
+    private fun applied(tsNanos: Long, filter: ParticleFilter, floors: Set<Int>, heightDelta: Double?, source: FloorChangeSource) {
         lastAppliedHeight = heightDelta
+        pendingSource = source
         pending = null
         barometer.driftCompensationHeld = false
         if (barometer.latestHpa != null) barometer.anchor(tsNanos.coerceAtLeast(0L))
@@ -405,6 +470,8 @@ class FloorTrackingCoordinator(
         decision.reset(floorId, nowNanos)
         lastEventFloors = null
         lastAppliedHeight = null
+        pendingSource = null
+        lift.reset()
         resetWifiCounts()
     }
 
@@ -476,10 +543,10 @@ class FloorTrackingCoordinator(
         fun createOrNull(
             topology: FloorTopology, config: FloorDetectionConfig, barometerPresent: Boolean, startFloorId: String,
             tracking: FloorTrackingConfig = FloorTrackingConfig(), elevations: FloorElevations? = null,
-            configOverrides: Map<String, Double> = emptyMap(),
+            configOverrides: Map<String, Double> = emptyMap(), sources: FloorSources = FloorSources(),
         ): FloorTrackingCoordinator? =
             if (topology.isEmpty || startFloorId !in topology.levels) null
             else FloorTrackingCoordinator(topology, config, barometerPresent, startFloorId, tracking,
-                elevations?.takeIf { e -> topology.levels.keys.all { it in e.elevationMetres } }, configOverrides)
+                elevations?.takeIf { e -> topology.levels.keys.all { it in e.elevationMetres } }, configOverrides, sources)
     }
 }

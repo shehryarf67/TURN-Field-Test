@@ -52,6 +52,8 @@ class FloorReplayHarness(
     private val detectionConfig: FloorDetectionConfig = FloorDetectionConfig(),
     /** Real floor elevations; null judges vertical events against the nominal storey (the behaviour before schema 8). */
     private val elevations: com.turn.fieldtest.core.FloorElevations? = null,
+    /** Floor detection sources switched on (all by default, as in a live session with untouched settings). */
+    private val sources: com.turn.fieldtest.core.FloorSources = com.turn.fieldtest.core.FloorSources(),
 ) {
     fun replay(
         trace: RawSensorTrace,
@@ -67,7 +69,7 @@ class FloorReplayHarness(
         val t0 = rows.first().timeNanos
         val filter = ParticleFilter(map, filterConfig, seed, topology)
         val coordinator = requireNotNull(FloorTrackingCoordinator.createOrNull(topology, detectionConfig, barometerPresent, start.floorId,
-            elevations = elevations))
+            elevations = elevations, sources = sources))
         val fixSource = when (start.source) {
             FloorFixSource.QR -> AbsoluteFixSource.QR
             FloorFixSource.WIFI_INIT, FloorFixSource.USER_RELOCALIZE, FloorFixSource.WIFI_CROSS_FLOOR -> AbsoluteFixSource.WIFI

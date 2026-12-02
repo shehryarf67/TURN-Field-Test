@@ -584,6 +584,13 @@ class TurnAppState {
      * preferences. Read once when a tracking session starts, so edits apply to the next session.
      */
     var floorDetectionOverrides by mutableStateOf<Map<String, Double>>(emptyMap())
+    /**
+     * Diagnostics "Floor detection sources": which sources may change the floor (testing each on its own). Saved with
+     * the other preferences and snapshotted when a session starts; the switches are locked while one runs.
+     */
+    var floorSources by mutableStateOf(com.turn.fieldtest.core.FloorSources())
+    /** The sources the running multi-floor session snapshotted at start; null when none runs. */
+    var sessionFloorSources by mutableStateOf<com.turn.fieldtest.core.FloorSources?>(null)
     // Directions between floors (phase 3). Null or empty unless a destination lies on another floor.
     /** Option "Step-free routes": routes between floors use only lifts and ramps; saved with the other preferences. */
     var stepFreeRouting by mutableStateOf(false)

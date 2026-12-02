@@ -14,6 +14,8 @@ data class FloorDetectionConfig(
     val transition: TransitionConfig = TransitionConfig(),
     val wifi: WifiFloorConfig = WifiFloorConfig(),
     val decision: DecisionConfig = DecisionConfig(),
+    /** Accelerometer lift-ride detection (the Lift motion floor source). */
+    val lift: LiftMotionConfig = LiftMotionConfig(),
 ) {
     init {
         require(barometer.rateWindowSeconds == vertical.rateWindowSeconds) {

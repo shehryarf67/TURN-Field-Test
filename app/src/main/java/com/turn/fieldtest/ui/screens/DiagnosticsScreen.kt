@@ -140,6 +140,7 @@ fun DiagnosticsScreen(
             )
         }
 
+        if (!simulated) FloorSourcesCard(state)
         if (!simulated) FloorThresholdsCard(state)
 
         DiagnosticsGroup("Wi-Fi details")

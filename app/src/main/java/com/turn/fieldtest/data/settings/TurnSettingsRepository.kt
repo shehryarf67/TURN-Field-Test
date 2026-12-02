@@ -35,12 +35,19 @@ data class TurnSettings(
     val stepFreeRouting: Boolean = false,
     /** Diagnostics overrides of floor-detection thresholds (key -> value); empty = FloorDetectionConfig() defaults. */
     val floorDetectionOverrides: Map<String, Double> = emptyMap(),
+    /** Floor detection sources switched on for testing (Diagnostics); all on by default. */
+    val floorSources: com.turn.fieldtest.core.FloorSources = com.turn.fieldtest.core.FloorSources(),
+    /** Magnetic map matching (was session-only before). */
+    val magneticCorrectionsEnabled: Boolean = true,
+    /** Wi-Fi survey scans per spot (1-20). */
+    val surveyScanTarget: Int = 4,
 ) {
     fun normalized(): TurnSettings = copy(
         wifiK = wifiK.coerceIn(1, 20),
         missingRssiDbm = missingRssiDbm.coerceIn(-120, -30),
         defaultStrideMetres = defaultStrideMetres.coerceIn(0.25, 1.5),
         particleCount = particleCount.coerceIn(100, 5_000),
+        surveyScanTarget = surveyScanTarget.coerceIn(1, 20),
         floorDetectionOverrides = FloorDetectionOverrides.sanitize(floorDetectionOverrides),
     )
 }
@@ -97,6 +104,11 @@ class DataStoreTurnSettingsRepository(context: Context) : TurnSettingsRepository
         useUncheckedFloorLinks = preferences[Keys.UNCHECKED_FLOOR_LINKS] ?: false,
         stepFreeRouting = preferences[Keys.STEP_FREE_ROUTING] ?: false,
         floorDetectionOverrides = FloorDetectionOverrides.decode(preferences[Keys.FLOOR_DETECTION_OVERRIDES]),
+        floorSources = com.turn.fieldtest.core.FloorSources(
+            barometer = preferences[Keys.SOURCE_BAROMETER] ?: true, wifi = preferences[Keys.SOURCE_WIFI] ?: true,
+            stepCues = preferences[Keys.SOURCE_STEP_CUES] ?: true, liftMotion = preferences[Keys.SOURCE_LIFT_MOTION] ?: true),
+        magneticCorrectionsEnabled = preferences[Keys.MAGNETIC_CORRECTIONS] ?: true,
+        surveyScanTarget = preferences[Keys.SURVEY_SCAN_TARGET] ?: 4,
     ).normalized()
 
     /** Writes [value] into DataStore preferences (internal for the round-trip test). */
@@ -118,6 +130,12 @@ class DataStoreTurnSettingsRepository(context: Context) : TurnSettingsRepository
         preferences[Keys.STEP_FREE_ROUTING] = value.stepFreeRouting
         FloorDetectionOverrides.encode(value.floorDetectionOverrides).takeIf { it.isNotEmpty() }
             ?.let { preferences[Keys.FLOOR_DETECTION_OVERRIDES] = it } ?: preferences.remove(Keys.FLOOR_DETECTION_OVERRIDES)
+        preferences[Keys.SOURCE_BAROMETER] = value.floorSources.barometer
+        preferences[Keys.SOURCE_WIFI] = value.floorSources.wifi
+        preferences[Keys.SOURCE_STEP_CUES] = value.floorSources.stepCues
+        preferences[Keys.SOURCE_LIFT_MOTION] = value.floorSources.liftMotion
+        preferences[Keys.MAGNETIC_CORRECTIONS] = value.magneticCorrectionsEnabled
+        preferences[Keys.SURVEY_SCAN_TARGET] = value.surveyScanTarget
     }
 
     private object Keys {
@@ -137,6 +155,12 @@ class DataStoreTurnSettingsRepository(context: Context) : TurnSettingsRepository
         val UNCHECKED_FLOOR_LINKS = booleanPreferencesKey("use_unchecked_floor_links")
         val STEP_FREE_ROUTING = booleanPreferencesKey("step_free_routing")
         val FLOOR_DETECTION_OVERRIDES = stringPreferencesKey("floor_detection_overrides")
+        val SOURCE_BAROMETER = booleanPreferencesKey("floor_source_barometer")
+        val SOURCE_WIFI = booleanPreferencesKey("floor_source_wifi")
+        val SOURCE_STEP_CUES = booleanPreferencesKey("floor_source_step_cues")
+        val SOURCE_LIFT_MOTION = booleanPreferencesKey("floor_source_lift_motion")
+        val MAGNETIC_CORRECTIONS = booleanPreferencesKey("magnetic_corrections")
+        val SURVEY_SCAN_TARGET = intPreferencesKey("survey_scan_target")
     }
 }
 }

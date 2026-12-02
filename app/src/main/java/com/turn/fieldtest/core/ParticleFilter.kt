@@ -361,6 +361,11 @@ class ParticleFilter(
         match: WifiMatchResult,
         allowGlobalRelocalization: Boolean = true,
         crossFloorRelocalizationAllowed: Boolean = true,
+        /**
+         * Multi-floor only: keep each floor's total weight, so Wi-Fi corrects the position within floors but never
+         * shifts belief between them (the Wi-Fi floor source switched off). False is today's behaviour.
+         */
+        preserveFloorWeights: Boolean = false,
     ): WifiCorrectionResult {
         if (match.freshness != WifiScanFreshness.FRESH) {
             addEvent(
@@ -436,7 +441,14 @@ class ParticleFilter(
             return WifiCorrectionResult(WifiCorrectionKind.FILTER_LOST, false, 0.0, null)
         }
 
-        mutableParticles = normalizeWeights(corrected)
+        mutableParticles = if (multiFloor && preserveFloorWeights) {
+            val before = normalizeWeights(beforeCorrection).groupBy { it.floorId }.mapValues { (_, ps) -> ps.sumOf { it.weight } }
+            val after = corrected.groupBy { it.floorId }.mapValues { (_, ps) -> ps.sumOf { it.weight } }
+            normalizeWeights(corrected.map { p ->
+                val a = after.getValue(p.floorId); val b = before[p.floorId]
+                if (b == null || a <= 0.0) p else p.copy(weight = p.weight * b / a)
+            })
+        } else normalizeWeights(corrected)
         val effectiveCount = effectiveParticleCount()
         val shouldResample = effectiveCount < config.resampleEffectiveSizeRatio * config.particleCount
         if (shouldResample) mutableParticles = resample(mutableParticles, config.particleCount)

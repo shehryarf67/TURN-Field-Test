@@ -592,6 +592,7 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
                         Switch(state.magneticCorrectionsEnabled, { state.magneticCorrectionsEnabled = it }, enabled = !live)
                     }
                     FloorTrackingOptions(state, live)
+                    FloorSourcesCard(state)
                     TextButton(onClick = { sheet = null; details = true }) { Text("All controls and research details") }
                     TextButton(onClick = { sheet = null; state.openTools() }) { Text("Open Tools (Map setup, Record Wi-Fi…)") }
                 }
