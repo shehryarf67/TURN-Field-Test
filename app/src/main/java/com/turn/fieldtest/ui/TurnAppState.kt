@@ -232,12 +232,19 @@ class TurnAppState {
         !liveStarting && !liveRunning && !surveyStarting && !surveyRunning && !diagnosticWalkRunning
     val keepScreenAwake get() = mode == DataMode.REAL_DEVICE &&
         (liveStarting || liveRunning || surveyStarting || surveyRunning || diagnosticWalkRunning || magneticWalkRunning)
-    private var savedDraft by mutableStateOf<List<Any?>?>(null)
-    private fun draftSnapshot(): List<Any?> = listOf(venueName, floorName, floorLevel,
+    private data class DraftSnapshot(val map: List<Any?>, val surveyPoints: List<MapPointUi>)
+    private var savedDraft by mutableStateOf<DraftSnapshot?>(null)
+    private fun draftSnapshot() = DraftSnapshot(listOf(venueName, floorName, floorLevel,
         floorWidthMetres, floorHeightMetres, floorPlanContentUri, floorPlanMimeType,
         floorPlanPixelWidth, floorPlanPixelHeight, floorPlanMetresPerPixel,
         calibrationPoints.toList(), (listOf((editedRegionId ?: "PRIMARY") to draftWalkablePolygon.toList())+otherWalkableRegions.map { it.id to com.turn.fieldtest.data.repository.decodePolygon(it.polygonJson).vertices.map { p->Offset(p.x.toFloat(),p.y.toFloat()) } }).sortedBy { it.first }, draftWalls.toList(),
-        referencePoints.toList(), qrAnchors.toList(), navigationNodes.toList(), navigationEdges.toList(), destinations.toList())
+        qrAnchors.toList(), navigationNodes.toList(), navigationEdges.toList(), destinations.toList()),
+        referencePoints.toList())
+    internal fun hasOnlySurveyPointChanges(): Boolean {
+        val saved = savedDraft ?: return false
+        val draft = draftSnapshot()
+        return saved.map == draft.map && saved.surveyPoints != draft.surveyPoints
+    }
     val hasUnsavedMapChanges get() = mode == DataMode.REAL_DEVICE && realMapReady &&
         savedDraft != null && savedDraft != draftSnapshot()
     fun markMapSaved() { savedDraft = draftSnapshot() }
@@ -692,7 +699,8 @@ class TurnAppState {
         suggestedSurveyPoints.addAll(proposals.map { Offset(it.position.x.toFloat(), it.position.y.toFloat()) })
         editorStatus = when {
             count == 0 -> "This floor already has $QUICK_SURVEY_SPOTS or more Wi-Fi spots"
-            proposals.isEmpty() -> "No more walkable spots at the quick survey spacing. Add a spot manually."
+            proposals.isEmpty() -> "No suitable spots with room to stand. Add a spot manually if needed."
+            proposals.size < count -> "${proposals.size} suitable spots found. Preview them before adding."
             else -> "${proposals.size} quick-survey spots · review, then Add all"
         }
     }

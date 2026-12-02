@@ -1065,9 +1065,10 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                 // Save only a changed draft: re-saving an unchanged map would also reject floors the editor
                 // cannot modify (e.g. a non-zero origin from a backup), so surveys could never start there.
                 if (appState.hasUnsavedMapChanges) {
-                    persistActiveMap(now)
+                    val surveyPointsOnly = appState.hasOnlySurveyPointChanges()
+                    persistActiveMap(now, surveyPointsOnly)
                     appState.markMapSaved()
-                    savedNavigationGraph = runCatching { appState.draftNavigationGraph() }.getOrNull()
+                    if (!surveyPointsOnly) savedNavigationGraph = runCatching { appState.draftNavigationGraph() }.getOrNull()
                 }
                 requireSavedMapContext(metadata.referencePointId)
                 val selectedPoint = repositories.floorPlans.referencePoint(metadata.referencePointId)
@@ -1860,9 +1861,10 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         appState.projectBusy = true
         viewModelScope.launch {
             try {
-                persistActiveMap(System.currentTimeMillis())
+                val surveyPointsOnly = appState.hasOnlySurveyPointChanges()
+                persistActiveMap(System.currentTimeMillis(), surveyPointsOnly)
                 appState.markMapSaved()
-                savedNavigationGraph = runCatching { appState.draftNavigationGraph() }.getOrNull()
+                if (!surveyPointsOnly) savedNavigationGraph = runCatching { appState.draftNavigationGraph() }.getOrNull()
                 appState.editorStatus = "Map saved on this device"
                 appState.projectStatus = "Map saved · ready to reopen"
             } catch (error: Exception) { appState.editorStatus = "Map save rejected: ${error.message}" }
@@ -1991,41 +1993,30 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    private suspend fun persistActiveMap(now: Long) = app.database.withTransaction {
+    private suspend fun persistActiveMap(now: Long, surveyPointsOnly: Boolean) = app.database.withTransaction {
         val context = activeContext
         require(appState.mapEditorSupported) { "This saved map uses geometry the editor cannot safely modify" }
-        val allPolygons = appState.draftWalkableRegions()
-        allPolygons.forEach { com.turn.fieldtest.core.validateSimpleWalkablePolygon(it) }
-        val existingPoints = repositories.floorPlans.observeReferencePoints(context.floorId).first()
-        val pointsById = existingPoints.associateBy { it.id }
-        val coordinates = appState.referencePoints.associate { point ->
-            val previous = pointsById[point.id]
-            val position = if (previous != null && previous.xMetres.toFloat() == point.metres.x &&
-                previous.yMetres.toFloat() == point.metres.y) MetricPoint(previous.xMetres, previous.yMetres)
-            else MetricPoint(point.metres.x.toDouble(), point.metres.y.toDouble())
-            point.id to position
-        }
-        require(appState.referencePoints.map { it.id }.distinct().size == appState.referencePoints.size) {
-            "Duplicate reference-point IDs"
-        }
-        appState.referencePoints.forEach { point ->
-            require(allPolygons.any { it.contains(coordinates.getValue(point.id)) }) {
-                "${point.label} is outside walkable space. Check its location in Wi-Fi spots."
-            }
-        }
+        val previousFloor = requireNotNull(repositories.floorPlans.floor(context.floorId))
+        require(previousFloor.venueId == context.venueId)
+        val regions = if (surveyPointsOnly) {
+            repositories.floorPlans.observeWalkableRegions(context.floorId).first()
+                .filter { it.enabled }.map { decodePolygon(it.polygonJson) }
+        } else appState.draftWalkableRegions()
+        regions.forEach { com.turn.fieldtest.core.validateSimpleWalkablePolygon(it) }
+        persistSurveyPoints(context, regions, now, validateUnchanged = !surveyPointsOnly)
+        // Saving survey spots never rewrites or validates unrelated, unchanged route geometry.
+        if (surveyPointsOnly) return@withTransaction
         require(appState.venueName.isNotBlank()) { "Enter a venue name" }
         require(appState.floorName.isNotBlank()) { "Enter a floor name" }
         require(appState.floorWidthMetres > 0f && appState.floorHeightMetres > 0f) { "Enter valid floor dimensions" }
         if (appState.navigationNodes.isNotEmpty() || appState.navigationEdges.isNotEmpty()) {
-            require(allPolygons.isNotEmpty()) { "Draw a walkable area before saving navigation nodes" }
+            require(regions.isNotEmpty()) { "Draw a walkable area before saving navigation nodes" }
             val errors = appState.draftNavigationGraph().validationErrors()
             require(errors.isEmpty()) { errors.joinToString("; ") }
         }
         require(appState.navigationNodes.all { it.floorId == context.floorId } && appState.navigationEdges.all { it.floorId == context.floorId } && appState.destinations.all { it.floorId == context.floorId }) { "Navigation data belongs to a different floor" }
         require(appState.navigationNodes.all { node -> node.poiId == null || appState.destinations.any { it.id == node.poiId && it.xMetres == node.xMetres && it.yMetres == node.yMetres } }) { "Each destination must match its navigation node" }
         val previousVenue = requireNotNull(repositories.venues.venue(context.venueId))
-        val previousFloor = requireNotNull(repositories.floorPlans.floor(context.floorId))
-        require(previousFloor.venueId == context.venueId)
         if (app.database.floorPlanDao().hasMeasurements(context.floorId, context.venueId)) {
             require(previousFloor.widthMetres.toFloat() == appState.floorWidthMetres &&
                 previousFloor.heightMetres.toFloat() == appState.floorHeightMetres) { "Cannot rescale a floor with recorded measurements" }
@@ -2062,38 +2053,6 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                 importedAtEpochMillis = previousAsset?.takeIf { it.contentUri == imageUri }?.importedAtEpochMillis ?: now,
             ))
         }
-        val draftIds = coordinates.keys
-        val surveySessions = repositories.surveys.observeSessions(context.venueId).first()
-        val removedPoints = existingPoints.filter { it.id !in draftIds }
-        // Only finished recordings protect a spot; partial or failed ones are dropped with it (cascade).
-        val protectedIds = removedPoints.map { it.id }.filter { id -> surveySessions.any { it.referencePointId == id && it.completionStatus in setOf("COMPLETED", "LEGACY") } }
-        require(protectedIds.isEmpty()) {
-            "Cannot remove fingerprinted point(s) ${protectedIds.joinToString()}; export first, then use Delete saved map"
-        }
-        removedPoints.forEach { repositories.floorPlans.delete(it) }
-        appState.referencePoints.forEach { point ->
-            val previous = repositories.floorPlans.referencePoint(point.id)
-            require(previous == null || previous.floorId == context.floorId) { "Reference point belongs to another floor" }
-            val coordinateChanged = previous != null &&
-                (previous.xMetres.toFloat() != point.metres.x || previous.yMetres.toFloat() != point.metres.y)
-            val hasTrainingData = coordinateChanged && repositories.surveys.observeSessions(context.venueId).first()
-                .any { it.referencePointId == point.id }
-            require(!hasTrainingData) {
-                "${point.id} already has fingerprints; use a new ID instead of moving its training coordinate"
-            }
-            repositories.floorPlans.save(
-                ReferencePointEntity(
-                    id = point.id,
-                    floorId = context.floorId,
-                    name = point.label,
-                    xMetres = coordinates.getValue(point.id).x,
-                    yMetres = coordinates.getValue(point.id).y,
-                    isInsideWalkableSpace = true,
-                    notes = previous?.notes,
-                    updatedAtEpochMillis = now,
-                ),
-            )
-        }
         val anchorIds = appState.qrAnchors.map { it.id }.toSet()
         val savedAnchors = repositories.floorPlans.observeQrAnchors(context.floorId).first()
         savedAnchors.filter { it.enabled && it.anchorId !in anchorIds }.forEach { repositories.floorPlans.delete(it) }
@@ -2106,15 +2065,15 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                 xMetres = if (anchor.xMetres.toFloat() == point.metres.x) anchor.xMetres else point.metres.x.toDouble(),
                 yMetres = if (anchor.yMetres.toFloat() == point.metres.y) anchor.yMetres else point.metres.y.toDouble()))
         }
-        val regions = repositories.floorPlans.observeWalkableRegions(context.floorId).first().filter { it.enabled }
+        val savedRegions = repositories.floorPlans.observeWalkableRegions(context.floorId).first().filter { it.enabled }
         val editedId=appState.editedRegionId ?: "REGION-${context.floorId}"
         val retainedRegionIds=appState.otherWalkableRegions.map {it.id}.toSet()+if(appState.draftWalkablePolygon.isNotEmpty()) setOf(editedId) else emptySet()
-        regions.filter {it.id !in retainedRegionIds}.forEach {repositories.floorPlans.delete(it)}
-        if (appState.draftWalkablePolygon.isEmpty()) regions.filter { it.id==editedId }.forEach { repositories.floorPlans.delete(it) }
+        savedRegions.filter {it.id !in retainedRegionIds}.forEach {repositories.floorPlans.delete(it)}
+        if (appState.draftWalkablePolygon.isEmpty()) savedRegions.filter { it.id==editedId }.forEach { repositories.floorPlans.delete(it) }
         else repositories.floorPlans.save(WalkableRegionEntity(
             id = editedId, floorId = context.floorId,
             name = appState.editedRegionName,
-            polygonJson = regions.firstOrNull { it.id==editedId }?.takeIf { previous ->
+            polygonJson = savedRegions.firstOrNull { it.id==editedId }?.takeIf { previous ->
                 decodePolygon(previous.polygonJson).vertices.map { Offset(it.x.toFloat(), it.y.toFloat()) } == appState.draftWalkablePolygon.toList()
             }?.polygonJson ?: JsonArray(appState.draftWalkablePolygon.map {
                 JsonObject(mapOf("x" to JsonPrimitive(it.x.toDouble()), "y" to JsonPrimitive(it.y.toDouble())))
@@ -2144,6 +2103,44 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         navigation.saveDestinations(appState.destinations.toList())
         navigation.saveNodes(appState.navigationNodes.toList())
         navigation.saveEdges(appState.navigationEdges.toList())
+    }
+
+    private suspend fun persistSurveyPoints(
+        context: ProjectContext,
+        regions: List<com.turn.fieldtest.core.MetricPolygon>,
+        now: Long,
+        validateUnchanged: Boolean,
+    ) {
+        val points = appState.referencePoints.toList()
+        val draftIds = points.map { it.id }.toSet()
+        require(draftIds.size == points.size) { "Duplicate reference-point IDs" }
+        val existing = repositories.floorPlans.observeReferencePoints(context.floorId).first().associateBy { it.id }
+        val sessions = repositories.surveys.observeSessions(context.venueId).first().groupBy { it.referencePointId }
+        val removed = existing.values.filter { it.id !in draftIds }
+        require(removed.none { point -> sessions[point.id].orEmpty().any { it.completionStatus in setOf("COMPLETED", "LEGACY") } }) {
+            "Cannot remove a spot with a completed Wi-Fi recording"
+        }
+        points.forEach { point ->
+            val saved = existing[point.id]
+            val samePosition = saved != null && saved.xMetres.toFloat() == point.metres.x && saved.yMetres.toFloat() == point.metres.y
+            val position = if (samePosition && saved != null) MetricPoint(saved.xMetres, saved.yMetres)
+                else MetricPoint(point.metres.x.toDouble(), point.metres.y.toDouble())
+            val unchanged = samePosition && saved?.name == point.label
+            if (validateUnchanged || !unchanged) require(regions.any { it.contains(position) }) {
+                "${point.label} is outside walkable space. Check its location in Wi-Fi spots."
+            }
+            if (!unchanged) {
+                require(saved != null || repositories.floorPlans.referencePoint(point.id) == null) {
+                    "Reference point belongs to another floor"
+                }
+                require(saved == null || samePosition || sessions[point.id].isNullOrEmpty()) {
+                    "${point.label} has Wi-Fi recordings. Add a new spot to use a different location."
+                }
+                repositories.floorPlans.save(ReferencePointEntity(point.id, context.floorId, point.label,
+                    position.x, position.y, true, notes = saved?.notes, updatedAtEpochMillis = now))
+            }
+        }
+        removed.forEach { repositories.floorPlans.delete(it) }
     }
 
     private suspend fun processLiveWifiBatch(batch: WifiScanBatch) {

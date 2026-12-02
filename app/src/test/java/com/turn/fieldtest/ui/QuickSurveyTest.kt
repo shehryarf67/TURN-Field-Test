@@ -6,6 +6,10 @@ import com.turn.fieldtest.core.CBlockLinkTable
 import com.turn.fieldtest.core.CBlockLinks
 import com.turn.fieldtest.core.MapFloor
 import com.turn.fieldtest.core.MetricPoint
+import com.turn.fieldtest.core.MetricPolygon
+import com.turn.fieldtest.core.NavigationEdge
+import com.turn.fieldtest.core.NavigationNode
+import com.turn.fieldtest.core.WallSegment
 import com.turn.fieldtest.core.QuickSurveyPlanner
 import com.turn.fieldtest.data.local.NavigationNodeEntity
 import com.turn.fieldtest.data.local.NavigationEdgeEntity
@@ -86,6 +90,36 @@ class QuickSurveyTest {
             }, "$name new spots must pass the map-save check")
         }
     }
+
+    @Test
+    fun quickSurveyPrefersTheCorridorInteriorEvenWithPathNodesOnAWall() {
+        val floor = MapFloor("generic", listOf(rectangle(0.0, 30.0, 0.0, 4.0)),
+            listOf(WallSegment("wall", MetricPoint(12.0, 0.0), MetricPoint(12.0, 1.4))))
+        val nodes = listOf(NavigationNode("a", floor.id, MetricPoint(0.0, 0.0)),
+            NavigationNode("b", floor.id, MetricPoint(30.0, 0.0)))
+        val result = QuickSurveyPlanner.plan(floor, nodes, listOf(NavigationEdge("edge", "a", "b", 30.0)), emptyList())
+        assertEquals(5, result.size)
+        assertTrue(result.all { it.position.y in 1.0..3.0 && it.position.x in 0.85..29.15 }, result.toString())
+    }
+
+    @Test
+    fun quickSurveyFindsMiddleOfNarrowConnectedRegionsWithoutAGraph() {
+        val floor = MapFloor("generic", listOf(rectangle(0.0, 30.0, 0.0, 0.5),
+            rectangle(0.0, 30.0, 0.5, 1.0)))
+        val result = QuickSurveyPlanner.plan(floor, emptyList(), emptyList(), emptyList())
+        assertEquals(5, result.size)
+        assertTrue(result.all { it.position.y in 0.4..0.6 }, result.toString())
+    }
+
+    @Test
+    fun quickSurveyReturnsFewerSpotsWhenOnlyOneFits() {
+        val floor = MapFloor("small", listOf(rectangle(0.0, 2.0, 0.0, 2.0)))
+        assertEquals(1, QuickSurveyPlanner.plan(floor, emptyList(), emptyList(), emptyList()).size)
+    }
+
+    private fun rectangle(left: Double, right: Double, bottom: Double, top: Double) =
+        MetricPolygon(listOf(MetricPoint(left, bottom), MetricPoint(right, bottom),
+            MetricPoint(right, top), MetricPoint(left, top)))
 
     @Test
     fun quickSurveyRespectsExistingSpotsAndTheCount() {

@@ -93,50 +93,60 @@ class MapperImportPersistenceTest {
   } finally {db.close();context.deleteDatabase(name);image?.delete()}
  }
 
- @Test fun quickSurveySavesAndReopensOnAnImportedCBlockFloor() = runBlocking {
+ @Test fun quickSurveySavesAndReopensOnAllCBlockFloorsWithExistingMaps() = runBlocking {
     val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as TurnApplication
     val db = app.database
     val prefs = app.settings.settings.first()
-    val source = app.assets.open("mapper/C-F4.json").bufferedReader().use { it.readText() }
-    val project = MapperImporter(db, app).install(MapperPackage.parse(source), source, false)
     val repo = ProjectRepository(db)
+    val importer = MapperImporter(db, app)
     val store = ViewModelStore()
-    val original = repo.load(project)
-    val image = original.asset?.let { android.net.Uri.parse(it.contentUri).path }?.let(::File)
+    val projects = mutableListOf<ProjectContext>()
+    val images = mutableListOf<File>()
     try {
-        withContext(Dispatchers.Main) {
-            val vm = TurnRuntimeViewModel(app)
-            store.put("quick-survey", vm)
-            val state = vm.appState
-            withTimeout(20_000) { while (state.startupLoading) delay(50) }
-            vm.openProject(project, discardDraft = true)
-            withTimeout(20_000) { while (state.projectBusy) delay(50) }
-            assertEquals(project, state.activeProject)
-            state.suggestQuickSurvey()
-            assertEquals(state.editorStatus, 5, state.suggestedSurveyPoints.size)
-            state.acceptAllSuggestedSurveyPoints()
-            vm.savePilotMap()
-            withTimeout(20_000) { while (state.projectBusy) delay(50) }
-            assertEquals("Map saved on this device", state.editorStatus)
-            assertFalse(state.hasUnsavedMapChanges)
-            vm.openProject(project, discardDraft = true)
-            withTimeout(20_000) { while (state.projectBusy) delay(50) }
-            assertEquals(original.points.size + 5, state.referencePoints.size)
+        val vm = withContext(Dispatchers.Main) {
+            TurnRuntimeViewModel(app).also {
+                store.put("quick-survey", it)
+                withTimeout(20_000) { while (it.appState.startupLoading) delay(50) }
+            }
         }
-        val saved = repo.load(project)
-        assertEquals(original.points.size + 5, saved.points.size)
-        original.points.forEach { landing ->
-            val restored = saved.points.single { it.id == landing.id }
-            assertEquals(landing.xMetres, restored.xMetres, 0.0)
-            assertEquals(landing.yMetres, restored.yMetres, 0.0)
+        for (name in listOf("C-B1", "C-GF", "C-F1", "C-F2", "C-F3", "C-F4", "C-F5")) {
+            val source = app.assets.open("mapper/$name.json").bufferedReader().use { it.readText() }
+            val project = importer.install(MapperPackage.parse(source), source, false)
+            projects.add(project)
+            if (name == "C-F3") {
+                // Reproduce a legacy path node outside the outline that would block a full map save.
+                db.navigationDao().saveNodes(listOf(NavigationNodeEntity("legacy-node", project.floorId, -1.0, -1.0)))
+            }
+            val original = repo.load(project)
+            original.asset?.let { android.net.Uri.parse(it.contentUri).path }?.let { images.add(File(it)) }
+            withContext(Dispatchers.Main) {
+                val state = vm.appState
+                vm.openProject(project, discardDraft = true)
+                withTimeout(20_000) { while (state.projectBusy) delay(50) }
+                assertEquals(project, state.activeProject)
+                state.suggestQuickSurvey()
+                assertEquals("$name: ${state.editorStatus}", 5, state.suggestedSurveyPoints.size)
+                state.acceptAllSuggestedSurveyPoints()
+                vm.savePilotMap()
+                withTimeout(20_000) { while (state.projectBusy) delay(50) }
+                assertEquals(name, "Map saved on this device", state.editorStatus)
+                assertFalse(state.hasUnsavedMapChanges)
+                vm.openProject(project, discardDraft = true)
+                withTimeout(20_000) { while (state.projectBusy) delay(50) }
+                assertEquals(original.points.size + 5, state.referencePoints.size)
+            }
+            val saved = repo.load(project)
+            assertEquals(original.points.size + 5, saved.points.size)
+            assertTrue(saved.points.containsAll(original.points))
+            assertEquals(original.regions, saved.regions)
+            assertEquals(original.nodes, saved.nodes)
+            assertEquals(original.edges, saved.edges)
         }
-        assertEquals(original.nodes, saved.nodes)
-        assertEquals(original.edges, saved.edges)
     } finally {
         withContext(Dispatchers.Main) { store.clear() }
         app.settings.update { prefs }
-        db.venueDao().get(project.venueId)?.let { db.venueDao().delete(it) }
-        image?.delete()
+        projects.forEach { project -> db.venueDao().get(project.venueId)?.let { db.venueDao().delete(it) } }
+        images.forEach { it.delete() }
     }
  }
 }
