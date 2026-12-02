@@ -33,7 +33,7 @@ fun MapSetupScreen(state: TurnAppState, actions: TurnAppActions) {
     }
     BoxWithConstraints(Modifier.fillMaxSize()) {
     val shortWindow = maxHeight < 420.dp
-    val panelHeight = (maxHeight * 0.42f).coerceAtMost(280.dp)
+    val panelHeight = (maxHeight * 0.36f).coerceAtMost(260.dp)
     Column(Modifier.fillMaxSize().then(if (shortWindow) Modifier.verticalScroll(rememberScrollState()) else Modifier)
         .padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -60,7 +60,7 @@ fun MapSetupScreen(state: TurnAppState, actions: TurnAppActions) {
                 if (section == "Paths") state.graphTap(point, tolerance)
                 // Arriving here from the survey screen skips the chip that normally selects the point tool.
                 else if (section == "Points") { state.editorTool = EditorTool.REFERENCE_POINT; state.addMapPoint(point) }
-                else if (section == "Points" || section == "Layout" || state.editorTool == EditorTool.CALIBRATION) state.addMapPoint(point)
+                else if (section == "Layout" || state.editorTool == EditorTool.CALIBRATION) state.addMapPoint(point)
             })
         Text(state.editorStatus, style = MaterialTheme.typography.bodySmall, maxLines = 3)
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -77,10 +77,8 @@ fun MapSetupScreen(state: TurnAppState, actions: TurnAppActions) {
             .padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             when (section) {
                 "Scale" -> {
-                    Text("Have a picture of the floor plan? Import it. Otherwise map the floor with your phone's camera.", style = MaterialTheme.typography.bodySmall)
                     OutlinedButton(onClick=actions.onWalkMapperRequested,enabled=state.canEditMap && state.mode==com.turn.fieldtest.ui.model.DataMode.REAL_DEVICE && state.activeProject!=null && !state.hasUnsavedMapChanges) { Text(MAP_WITH_PHONE) }
                     OutlinedButton(onClick = actions.onFloorPlanImportRequested, enabled = state.canEditMap) { Text(if (state.floorPlanContentUri == null) "Import floor plan picture" else "Replace floor plan picture") }
-                    Text("The phone mapper walks you through it step by step and saves a new floor. Save any changes here first.",style=MaterialTheme.typography.bodySmall)
                     Text("Real size of the plan", style = MaterialTheme.typography.labelLarge)
                     HelpTip("Type the real width and height the whole plan covers, or set the scale from one measurement below.",
                         "The size tells TURN how many metres the plan covers, so distances and directions are right. " +

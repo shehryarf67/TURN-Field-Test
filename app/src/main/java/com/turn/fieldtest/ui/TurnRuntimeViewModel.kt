@@ -64,7 +64,6 @@ import com.turn.fieldtest.core.MetricMap
 import com.turn.fieldtest.core.MetricPoint
 import com.turn.fieldtest.core.MultiFloorRouteResult
 import com.turn.fieldtest.core.RouteFailure
-import com.turn.fieldtest.core.MetricPolygon
 import com.turn.fieldtest.core.ParticleFilter
 import com.turn.fieldtest.core.ParticleFilterConfig
 import com.turn.fieldtest.core.PdrTracker
@@ -1994,23 +1993,31 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
 
     private suspend fun persistActiveMap(now: Long) = app.database.withTransaction {
         val context = activeContext
-        val polygon = appState.draftWalkablePolygon.takeIf { it.isNotEmpty() }?.let { vertices -> MetricPolygon(vertices.map { MetricPoint(it.x.toDouble(), it.y.toDouble()) }) }
         require(appState.mapEditorSupported) { "This saved map uses geometry the editor cannot safely modify" }
-        polygon?.let { com.turn.fieldtest.core.validateSimpleWalkablePolygon(it) }
-        val allPolygons=listOfNotNull(polygon)+appState.otherWalkableRegions.map { decodePolygon(it.polygonJson).also { p->com.turn.fieldtest.core.validateSimpleWalkablePolygon(p) } }
+        val allPolygons = appState.draftWalkableRegions()
+        allPolygons.forEach { com.turn.fieldtest.core.validateSimpleWalkablePolygon(it) }
+        val existingPoints = repositories.floorPlans.observeReferencePoints(context.floorId).first()
+        val pointsById = existingPoints.associateBy { it.id }
+        val coordinates = appState.referencePoints.associate { point ->
+            val previous = pointsById[point.id]
+            val position = if (previous != null && previous.xMetres.toFloat() == point.metres.x &&
+                previous.yMetres.toFloat() == point.metres.y) MetricPoint(previous.xMetres, previous.yMetres)
+            else MetricPoint(point.metres.x.toDouble(), point.metres.y.toDouble())
+            point.id to position
+        }
         require(appState.referencePoints.map { it.id }.distinct().size == appState.referencePoints.size) {
             "Duplicate reference-point IDs"
         }
         appState.referencePoints.forEach { point ->
-            require(allPolygons.any { it.contains(MetricPoint(point.metres.x.toDouble(), point.metres.y.toDouble())) }) {
-                "${point.id} is outside walkable space"
+            require(allPolygons.any { it.contains(coordinates.getValue(point.id)) }) {
+                "${point.label} is outside walkable space. Check its location in Wi-Fi spots."
             }
         }
         require(appState.venueName.isNotBlank()) { "Enter a venue name" }
         require(appState.floorName.isNotBlank()) { "Enter a floor name" }
         require(appState.floorWidthMetres > 0f && appState.floorHeightMetres > 0f) { "Enter valid floor dimensions" }
         if (appState.navigationNodes.isNotEmpty() || appState.navigationEdges.isNotEmpty()) {
-            requireNotNull(polygon) { "Draw a walkable area before saving navigation nodes" }
+            require(allPolygons.isNotEmpty()) { "Draw a walkable area before saving navigation nodes" }
             val errors = appState.draftNavigationGraph().validationErrors()
             require(errors.isEmpty()) { errors.joinToString("; ") }
         }
@@ -2055,8 +2062,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                 importedAtEpochMillis = previousAsset?.takeIf { it.contentUri == imageUri }?.importedAtEpochMillis ?: now,
             ))
         }
-        val draftIds = appState.referencePoints.map { it.id }.toSet()
-        val existingPoints = repositories.floorPlans.observeReferencePoints(context.floorId).first()
+        val draftIds = coordinates.keys
         val surveySessions = repositories.surveys.observeSessions(context.venueId).first()
         val removedPoints = existingPoints.filter { it.id !in draftIds }
         // Only finished recordings protect a spot; partial or failed ones are dropped with it (cascade).
@@ -2080,8 +2086,8 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                     id = point.id,
                     floorId = context.floorId,
                     name = point.label,
-                    xMetres = previous?.takeUnless { coordinateChanged }?.xMetres ?: point.metres.x.toDouble(),
-                    yMetres = previous?.takeUnless { coordinateChanged }?.yMetres ?: point.metres.y.toDouble(),
+                    xMetres = coordinates.getValue(point.id).x,
+                    yMetres = coordinates.getValue(point.id).y,
                     isInsideWalkableSpace = true,
                     notes = previous?.notes,
                     updatedAtEpochMillis = now,

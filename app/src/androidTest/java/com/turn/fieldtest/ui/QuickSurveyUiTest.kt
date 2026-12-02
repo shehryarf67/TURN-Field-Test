@@ -1,6 +1,8 @@
 package com.turn.fieldtest.ui
 
+import androidx.compose.foundation.layout.size
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -57,7 +59,7 @@ class QuickSurveyUiTest {
         compose.onNodeWithText("RP-01 saved").performScrollTo().assertExists()
         compose.onNodeWithText("Next spot: RP-02, walk there").assertExists()
         compose.onNodeWithText("C-F3: 1/2 spots recorded").assertExists()
-        compose.onNodeWithText("I'm at RP-02 · Start").performScrollTo().performClick()
+        compose.onNodeWithText("I'm at RP-02 · Start").assertIsDisplayed().performClick()
         compose.runOnIdle { assertEquals("b", started?.referencePointId) }
     }
 
@@ -71,6 +73,26 @@ class QuickSurveyUiTest {
         s.destination = TurnDestination.SURVEY; s.selectedSurveyReferencePointId = "a"
         compose.setContent { TurnTheme { com.turn.fieldtest.ui.screens.FieldSurveyScreen(s, TurnAppActions()) } }
         compose.onNodeWithText("Partly recorded (2 of 4)", substring = true).performScrollTo().assertExists()
-        compose.onNodeWithText("Start · finish this spot").performScrollTo().assertExists()
+        compose.onNodeWithText("Start · finish this spot").assertIsDisplayed()
+    }
+
+    @Test fun compactSurveyKeepsCollectionVisibleAndLetsTheMapExpand() {
+        val state = corridor().apply {
+            referencePoints.add(MapPointUi("a", floorName, Offset(2f, 3f), "RP-01"))
+            selectedSurveyReferencePointId = "a"
+            destination = TurnDestination.SURVEY
+        }
+        compose.setContent { TurnTheme {
+            androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.size(320.dp, 340.dp)) {
+                com.turn.fieldtest.ui.screens.FieldSurveyScreen(state, TurnAppActions())
+            }
+        } }
+        compose.onNodeWithText("Begin collection").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Floor map").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Expand survey map").performClick()
+        compose.onNodeWithContentDescription("Floor map").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Exit expanded map").performClick()
+        compose.onNodeWithText("Begin collection").assertIsDisplayed()
+        compose.runOnIdle { assertEquals("a", state.selectedSurveyReferencePointId) }
     }
 }

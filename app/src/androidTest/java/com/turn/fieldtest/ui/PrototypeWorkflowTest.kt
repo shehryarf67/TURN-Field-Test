@@ -78,7 +78,8 @@ class PrototypeWorkflowTest {
         }
         compose.setContent { TurnTheme { Surface(Modifier.fillMaxSize()) { FieldSurveyScreen(state, TurnAppActions()) } } }
         compose.onNodeWithText("8 / 8 scans · 6 Wi-Fi networks seen").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("RP-02 · Not recorded", useUnmergedTree = true).performClick()
+        compose.onNodeWithText("Choose spot").performScrollTo().performClick()
+        compose.onNodeWithText("RP-02 · Not recorded").performClick()
         compose.onNodeWithText("0 / 8 scans · 0 Wi-Fi networks seen").performScrollTo().assertIsDisplayed()
     }
     @Test fun destinationAndDeclaredStartCanBeChosenWithoutInventingAPosition() {
@@ -113,7 +114,7 @@ class PrototypeWorkflowTest {
             com.turn.fieldtest.ui.screens.FieldSurveyScreen(state, TurnAppActions(onRealSurveyStarted = { metadata = it }))
         } } }
         compose.onNodeWithText("North-facing").assertDoesNotExist()
-        compose.onNodeWithText("Begin collection").performScrollTo().performClick()
+        compose.onNodeWithText("Begin collection").assertIsDisplayed().performClick()
         compose.runOnIdle {
             assertEquals("a", metadata!!.referencePointId)
             assertNull(metadata!!.orientationLabel)

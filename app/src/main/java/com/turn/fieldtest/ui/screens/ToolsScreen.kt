@@ -34,11 +34,7 @@ fun ToolsScreen(state: TurnAppState, actions: TurnAppActions) {
     val c = TurnColors.current
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp)) {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("Set up a floor, then explore it", style = MaterialTheme.typography.titleLarge)
-            Text("Work through the numbered steps in order. Each floor of a building is set up on its own.",
-                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
+
         if (!state.realMapReady || state.activeProject == null) {
             ToolCard("Choose a building", "Open a saved floor, or add a building to begin.", Icons.Outlined.Apartment,
                 onClick = { state.selectDestination(TurnDestination.VENUES) })
@@ -59,7 +55,7 @@ fun ToolsScreen(state: TurnAppState, actions: TurnAppActions) {
                 }
             }
             GroupedList {
-                ListRow(MAP_WITH_PHONE, subtitle = "Step by step: walk around with the camera and tap room corners. Saves a new floor plan.",
+                ListRow(MAP_WITH_PHONE, subtitle = "Create a floor plan from room corners",
                     icon = Icons.Outlined.ViewInAr, iconColor = Color(0xFF5E5CE6),
                     enabled = state.canEditMap && !state.hasUnsavedMapChanges && state.mode == DataMode.REAL_DEVICE,
                     onClick = actions.onWalkMapperRequested)
@@ -67,18 +63,18 @@ fun ToolsScreen(state: TurnAppState, actions: TurnAppActions) {
                     color = c.warning, modifier = Modifier.padding(start = 58.dp, end = 16.dp, bottom = 8.dp))
                 ListDivider()
                 ListRow("1 · Map setup", subtitle = if (state.hasUnsavedMapChanges) "You have unsaved changes · save them before recording Wi-Fi"
-                    else "Check the floor plan and its size, add rooms and places, and draw walking paths", icon = Icons.Outlined.DesignServices,
+                    else "Set the scale, draw paths and add places", icon = Icons.Outlined.DesignServices,
                     iconColor = Color(0xFFFF9500), onClick = { state.selectDestination(TurnDestination.FLOOR_EDITOR) })
                 ListDivider()
-                ListRow("2 · Record Wi-Fi", subtitle = "Stand at each survey point and record the Wi-Fi there · " +
+                ListRow("2 · Record Wi-Fi", subtitle = "" +
                     "${state.surveyPointProgress.values.count { it.status == "COMPLETED" }} of ${state.referencePoints.size} points done",
                     icon = Icons.Outlined.Wifi, iconColor = Color(0xFF32ADE6), onClick = { state.selectDestination(TurnDestination.SURVEY) })
                 ListDivider()
-                ListRow("3 · Explore & navigate", subtitle = "Choose where you are and where to go, then follow the directions",
+                ListRow("3 · Explore & navigate", subtitle = "Find rooms and follow a route",
                     icon = Icons.Outlined.NearMe, iconColor = c.accent, onClick = { state.selectDestination(TurnDestination.LIVE_LOCATE) })
                 if (state.projects.count { it.venueId == state.activeProject?.venueId } > 1) {
                     ListDivider()
-                    ListRow("Link floors", subtitle = "Stairs and lifts between floors, floor heights and lining floors up · ${state.floorConnectors.size} " +
+                    ListRow("Link floors", subtitle = "Stairs, lifts and floor heights · ${state.floorConnectors.size} " +
                         if (state.floorConnectors.size == 1) "link" else "links", icon = Icons.Outlined.Stairs, iconColor = Color(0xFF34C759),
                         enabled = !state.sessionLocked, onClick = { state.selectDestination(TurnDestination.FLOOR_LINKS) })
                 }

@@ -112,6 +112,7 @@ class CanvasWorkflowTest {
         compose.setContent { TurnTheme { androidx.compose.material3.Surface(Modifier.fillMaxSize()) {
             com.turn.fieldtest.ui.screens.FieldSurveyScreen(state, TurnAppActions(onMagneticWalkStarted = { a, b -> walk = a to b }))
         } } }
+        compose.onNodeWithContentDescription("Survey options").performClick()
         compose.onNodeWithText("Magnetic paths").performClick()
         compose.onNodeWithText("12.0 m straight line · about 17 steps").assertExists()
         compose.onNodeWithText("I'm at RP-01 · Start walk").performScrollTo().performClick()

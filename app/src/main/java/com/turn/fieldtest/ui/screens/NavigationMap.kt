@@ -57,6 +57,7 @@ internal fun NavigationMap(
     rotateToFit: Boolean = false,
     roomLabels: Boolean = false,
     showMagneticCoverage: Boolean = false,
+    surveyView: Boolean = false,
 ) {
     var zoom by remember(state.activeProject) { mutableFloatStateOf(1f) }
     var pan by remember(state.activeProject) { mutableStateOf(Offset.Zero) }
@@ -108,7 +109,7 @@ internal fun NavigationMap(
         // A long floor drawn across a tall screen wastes most of it; turn it a quarter clockwise instead.
         // Decided from the whole map box, not the padded area, so opening a card never flips the map mid-route.
         val turns = if (rotateToFit && state.floorWidthMetres > state.floorHeightMetres * 1.2f && height > width * 1.1f) 1 else 0
-        if (rotateToFit) SideEffect { state.mapQuarterTurns = turns }
+        if (rotateToFit && !surveyView) SideEffect { state.mapQuarterTurns = turns }
         val drawnWidthMetres = if (turns == 1) state.floorHeightMetres else state.floorWidthMetres
         val drawnHeightMetres = if (turns == 1) state.floorWidthMetres else state.floorHeightMetres
         val scale = min(availableWidth / drawnWidthMetres, availableHeight / drawnHeightMetres) * 0.92f
@@ -180,7 +181,7 @@ internal fun NavigationMap(
                 scaleX = zoom; scaleY = zoom; translationX = cameraPan.x; translationY = cameraPan.y
                 alpha = floorFade.value
             }) {
-                val planImage = state.floorPlanContentUri?.takeIf { state.mapLayerVisible && !vectorRooms }
+                val planImage = state.floorPlanContentUri?.takeIf { state.mapLayerVisible && (!vectorRooms || surveyView) }
                 // Light floor fill under everything (only when no plan picture is shown, which it would hide).
                 if (planImage == null && state.geometryLayerVisible && state.draftWalkablePolygon.size >= 3) Canvas(Modifier.fillMaxSize()) {
                     val path = Path().apply { val first = project(state.draftWalkablePolygon.first()); moveTo(first.x, first.y)
@@ -195,7 +196,7 @@ internal fun NavigationMap(
                         .graphicsLayer { rotationZ = 90f * turns }, alpha = 1f)
                 }
                 Canvas(Modifier.fillMaxSize()) {
-                    if (vectorRooms) state.destinationAreas.forEach { area ->
+                    if (vectorRooms && planImage == null) state.destinationAreas.forEach { area ->
                         val path = Path().apply { area.polygon.vertices.forEachIndexed { i, v ->
                             val p = project(Offset(v.x.toFloat(), v.y.toFloat()))
                             if (i == 0) moveTo(p.x, p.y) else lineTo(p.x, p.y)
@@ -203,7 +204,7 @@ internal fun NavigationMap(
                         drawPath(path, palette.surfaceContainerLow.copy(alpha = 0.7f))
                         drawPath(path, tokens.mapWall.copy(alpha = 0.45f), style = Stroke(1.2f / zoom, join = StrokeJoin.Round))
                     }
-                    state.destinationAreas.filter { it.destinationId == state.selectedDestinationId }.forEach { area ->
+                    if (!surveyView) state.destinationAreas.filter { it.destinationId == state.selectedDestinationId }.forEach { area ->
                         val path = Path().apply { area.polygon.vertices.forEachIndexed { i,v ->
                             val p = project(Offset(v.x.toFloat(),v.y.toFloat()))
                             if(i==0) moveTo(p.x,p.y) else lineTo(p.x,p.y)
@@ -248,7 +249,7 @@ internal fun NavigationMap(
                                 project(Offset(node.xMetres.toFloat(), node.yMetres.toFloat())))
                         }
                     }
-                    val displayedRoute = previewRoute ?: state.routePoints
+                    val displayedRoute = if (surveyView) emptyList() else previewRoute ?: state.routePoints
                     val routeWidth = with(density) { (if (state.liveRunning) 8.dp else 5.dp).toPx() }
                     // Route: a soft glow, a white casing, the accent line with rounded caps, then direction chevrons.
                     line(displayedRoute, accent.copy(alpha = 0.18f), routeWidth + with(density) { 10.dp.toPx() })
@@ -313,7 +314,7 @@ internal fun NavigationMap(
                         drawContext.canvas.nativeCanvas.drawRoundRect(rect, pad, pad, background)
                         drawContext.canvas.nativeCanvas.drawText(displayed, x, y, paint)
                     }
-                    val labelledRooms = if (vectorRooms && state.labelsLayerVisible) state.destinationAreas.mapNotNull { area ->
+                    val labelledRooms = if (vectorRooms && planImage == null && state.labelsLayerVisible) state.destinationAreas.mapNotNull { area ->
                         val name = state.destinations.firstOrNull { it.id == area.destinationId }?.name ?: return@mapNotNull null
                         val corners = area.polygon.vertices.map { project(Offset(it.x.toFloat(), it.y.toFloat())) }
                         val c = area.polygon.centroid().let { project(Offset(it.x.toFloat(), it.y.toFloat())) }
@@ -329,7 +330,7 @@ internal fun NavigationMap(
                         shown?.let { drawContext.canvas.nativeCanvas.drawText(it, c.x, c.y - (paint.fontMetrics.ascent + paint.fontMetrics.descent) / 2, paint) }
                         area.destinationId
                     }.toSet() else emptySet()
-                    state.destinations.sortedByDescending { it.id == state.selectedDestinationId }.forEach { poi ->
+                    if (!surveyView) state.destinations.sortedByDescending { it.id == state.selectedDestinationId }.forEach { poi ->
                         val p = project(Offset(poi.xMetres.toFloat(), poi.yMetres.toFloat()))
                         val selected = poi.id == state.selectedDestinationId
                         // Entrance dots: sized in dp on the vector map, in pixels on the older research maps.
@@ -343,7 +344,7 @@ internal fun NavigationMap(
                     val floorId = state.activeProject?.floorId
                     // Phase 3: the link the route between floors takes from here gets a blue ring.
                     val routeLinkId = state.routeConnectorLinkId()
-                    if (floorId != null) state.floorConnectors.forEach { c ->
+                    if (!surveyView && floorId != null) state.floorConnectors.forEach { c ->
                         val e = c.entity
                         val (here, otherName, otherLevel) = when (floorId) {
                             e.fromFloorId -> Triple(Offset(e.fromXMetres.toFloat(), e.fromYMetres.toFloat()), c.toFloorName, c.toLevel)
@@ -381,7 +382,7 @@ internal fun NavigationMap(
                     if (showReferences) {
                       // Suggestions are hollow, dashed and unlabelled so they never read as surveyed points.
                       val dash = PathEffect.dashPathEffect(floatArrayOf(4f * density.density / zoom, 3f * density.density / zoom))
-                      state.suggestedSurveyPoints.forEach {
+                      if (!surveyView) state.suggestedSurveyPoints.forEach {
                           val p = project(it)
                           drawCircle(Color.White.copy(alpha = 0.85f), 7f * density.density / zoom, p)
                           drawCircle(TurnAmber, 7f * density.density / zoom, p, style = Stroke(1.6f * density.density / zoom, pathEffect = dash))
@@ -390,13 +391,17 @@ internal fun NavigationMap(
                         val p = project(point.metres)
                         val color = when {
                             point.id == state.selectedSurveyReferencePointId && state.surveyRunning -> TurnAmber
-                            state.surveyPointProgress[point.id]?.status == "COMPLETED" -> TurnMint
+                            surveyView && point.id == state.selectedSurveyReferencePointId -> palette.primary
+                            state.surveyPointProgress[point.id]?.status in setOf("COMPLETED", "LEGACY") -> TurnMint
                             else -> TurnCyan
                         }
                         val radius = (if (point.id == state.selectedSurveyReferencePointId) 8f else 5.5f) * density.density * 0.8f / zoom
                         drawCircle(Color.White, radius + 1.5f * density.density / zoom, p)
                         drawCircle(color, radius, p)
-                        label(point.label, p, Color.White)
+                        val selected = point.id == state.selectedSurveyReferencePointId
+                        if (!surveyView || selected || point.id == state.magneticWalkFromId || point.id == state.magneticWalkToId) {
+                            label(point.label, p, Color.White, priority = surveyView && selected)
+                        }
                       }
                     }
                     if (showPosition && state.debugOverlays) {
@@ -431,7 +436,7 @@ internal fun NavigationMap(
                 }
                 // Overlay: destination pin and position dot, in its own graphics layer. The pulse and glide are read only in
                 // this draw phase, so each frame re-records just this small layer, never the floor canvas (no recomposition or relayout).
-                val selectedPoi = state.destinations.firstOrNull { it.id == state.selectedDestinationId }
+                val selectedPoi = if (surveyView) null else state.destinations.firstOrNull { it.id == state.selectedDestinationId }
                 val dotPosition = state.realLivePosition?.takeIf { showPosition && positionHere }
                 Canvas(Modifier.fillMaxSize().graphicsLayer()) {
                     val dp = density.density / zoom

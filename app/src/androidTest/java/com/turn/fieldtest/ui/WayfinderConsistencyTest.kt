@@ -52,6 +52,15 @@ class WayfinderConsistencyTest {
         destinations.addAll(saved.missingMapperRooms());destinationAreas.addAll(saved.copy(destinations=destinations.toList()).destinationAreas())
         p.anchors.forEachIndexed {i,a->referencePoints.add(MapPointUi("visual-rp-$i",floorName,Offset(a.x.toFloat(),a.y.toFloat()),"Stair landing ${i+1}"))}
         selectedSurveyReferencePointId=referencePoints.first().id
+        if (page == "survey") {
+            referencePoints.clear()
+            (1..5).forEach { index ->
+                referencePoints.add(MapPointUi("survey-$index", floorName, Offset(index * 10f - 2f, 12f), "RP-0$index"))
+            }
+            surveyPointProgress = (1..2).associate { "survey-$it" to SurveyPointProgress("COMPLETED", 4, 4, 12) }
+            selectedSurveyReferencePointId = "survey-3"
+            surveyAdvancedFrom = "RP-02"
+        }
         projects=listOf(ProjectSummary("visual-venue",p.floorId,"University",p.floorId,referencePoints.size,0,0,0))
         markMapSaved();editorStatus="Saved floor map loaded";projectStatus="Opened C-F4"
         navigationPreviewGraph=com.turn.fieldtest.core.NavigationGraph(p.graph.floor,navigationNodes.map {it.core()},navigationEdges.map {it.core()})
@@ -153,7 +162,7 @@ class WayfinderConsistencyTest {
                 // UTP may uninstall the test target at teardown; copy only this audit's images to shared storage.
                 shell("cp ${file.absolutePath} $shared/${file.name}")
                 when(name) {
-                    "survey"->compose.onNodeWithText("Begin collection").performScrollTo().assertIsDisplayed()
+                    "survey"->compose.onNodeWithText("I'm at RP-03 · Start").assertIsDisplayed()
                     "export"->compose.onNodeWithText("Save complete database JSON").performScrollTo().assertIsDisplayed()
                     "settings"->compose.onNodeWithText("Dark mode").performScrollTo().assertExists()
                     "ar"->compose.onNodeWithText("Start camera").performScrollTo().assertIsDisplayed()

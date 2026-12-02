@@ -20,10 +20,13 @@ object QuickSurveyPlanner {
         count: Int = 5,
         minSpacingMetres: Double = 6.0,
         landingOffsetMetres: Double = 2.0,
+        // The map editor stores proposed coordinates as floats until Save map.
+        representPosition: (MetricPoint) -> MetricPoint = { it },
     ): List<SuggestedSurveyPoint> {
         require(count in 1..50 && minSpacingMetres >= 1.0 && landingOffsetMetres >= 0.0)
         // Never the landing itself: stand about [landingOffsetMetres] into the corridor.
-        val candidates = candidates(floor, nodes, edges).filter { c -> landings.none { it.distanceTo(c) < 1.0 } }
+        val candidates = candidates(floor, nodes, edges).map(representPosition)
+            .filter { c -> floor.isWalkable(c) && landings.none { it.distanceTo(c) < 1.0 } }
         if (candidates.isEmpty()) return emptyList()
         val taken = existing.toMutableList()
         val result = mutableListOf<SuggestedSurveyPoint>()

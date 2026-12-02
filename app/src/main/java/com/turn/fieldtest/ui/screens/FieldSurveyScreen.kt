@@ -1,170 +1,268 @@
 package com.turn.fieldtest.ui.screens
 
-import androidx.compose.foundation.horizontalScroll
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Fullscreen
+import androidx.compose.material.icons.outlined.FullscreenExit
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
 import com.turn.fieldtest.ui.*
 import com.turn.fieldtest.ui.model.TurnDestination
-import com.turn.fieldtest.ui.components.EmptyState
-import androidx.compose.ui.text.font.FontWeight
+
+private enum class SurveyDialog { SPOTS, OPTIONS, PROGRESS }
 
 @Composable
 fun FieldSurveyScreen(state: TurnAppState, actions: TurnAppActions) {
-    var details by remember { mutableStateOf(false) }
-    var magneticMode by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var details by rememberSaveable { mutableStateOf(false) }
+    var magneticMode by rememberSaveable { mutableStateOf(false) }
+    var expandedMap by rememberSaveable { mutableStateOf(false) }
+    var dialog by remember { mutableStateOf<SurveyDialog?>(null) }
+    var notes by rememberSaveable(state.activeProject?.floorId) { mutableStateOf("") }
     LaunchedEffect(state.magneticWalkRunning) { if (state.magneticWalkRunning) magneticMode = true }
-    var target by remember(state.surveyTargetSnapshots) { mutableStateOf(state.surveyTargetSnapshots.toString()) }
-    var notes by remember { mutableStateOf("") }
+
     val selected = state.referencePoints.firstOrNull { it.id == state.selectedSurveyReferencePointId }
-    val savedProgress = selected?.let { state.surveyPointProgress[it.id] }
+    val saved = selected?.let { state.surveyPointProgress[it.id] }
     val collecting = state.surveyRunning || state.surveyCloseFailed
-    val freshCount = if (collecting) state.surveyAcceptedSnapshots else savedProgress?.freshCount ?: 0
-    val targetCount = if (collecting) state.surveyTargetSnapshots else savedProgress?.target ?: state.surveyTargetSnapshots
-    val apCount = if (collecting) state.surveyDistinctBssidCount else savedProgress?.accessPointCount ?: 0
-    val surveyed = state.referencePoints.filter { state.surveyPointProgress[it.id]?.status in setOf("COMPLETED", "LEGACY") }.map { it.id }.toSet()
-    // Nearest point still to survey, so the walk between points stays short.
-    val next = state.referencePoints.filter { it.id !in surveyed && it.id != selected?.id }
-        .minByOrNull { p -> selected?.let { (it.metres - p.metres).getDistance() } ?: 0f }
+    val locked = state.sessionLocked || state.surveyStarting || collecting || state.projectBusy
+    val surveyed = state.referencePoints.filter { state.surveyPointProgress[it.id]?.status in setOf("COMPLETED", "LEGACY") }.toSet()
+    val next = nextSurveySpot(state.referencePoints, surveyed, selected) { a, b -> (a.metres - b.metres).getDistance() }
+    val advancedFrom = state.surveyAdvancedFrom
+    val advancing = advancedFrom != null && selected != null && !collecting && selected !in surveyed
+    val openMapSetup = {
+        state.mapSetupSection = "Points"
+        state.selectDestination(TurnDestination.FLOOR_EDITOR)
+    }
+
+    BackHandler(details || expandedMap || magneticMode) {
+        when {
+            details -> details = false
+            expandedMap -> expandedMap = false
+            else -> magneticMode = false
+        }
+    }
     if (details) {
-        Column {
+        Column(Modifier.fillMaxSize()) {
             TextButton(onClick = { details = false }) { Text("Back to Record Wi-Fi") }
-            SurveyScreen(state, true, actions.onRealSurveyStarted, actions.onRealSurveyFinished)
-        }; return
-    }
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-    val shortWindow = maxHeight < 420.dp
-    val panelHeight = (maxHeight * 0.43f).coerceAtMost(300.dp)
-    Column(Modifier.fillMaxSize().then(if (shortWindow) Modifier.verticalScroll(rememberScrollState()) else Modifier)
-        .padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(!magneticMode, { magneticMode = false }, enabled = !state.sessionLocked, label = { Text("Wi-Fi points") })
-            FilterChip(magneticMode, { magneticMode = true }, enabled = !state.sessionLocked, label = { Text("Magnetic paths") })
-        }
-        Text(if (magneticMode) "Record magnetic paths (optional)" else "Record Wi-Fi", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        Text(if (magneticMode) "Walking a straight path records the magnetic field along it, which helps tracking in hallways. Wi-Fi spots come first."
-            else "TURN learns what the Wi-Fi looks like at each spot, so it can recognise where you are later.",
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(if (magneticMode) "Pick two spots on one hallway · stand at the first · walk straight · finish at the second"
-            else "Pick a spot · stand on it and hold still · Begin collection · wait until it's saved", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            // Bounded so a long building name can never squeeze the floor switcher out of the row.
-            Text(state.venueName, style = MaterialTheme.typography.bodySmall, maxLines = 1,
-                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-            FloorSwitcher(state, actions)
-        }
-        if (!magneticMode && state.referencePoints.isNotEmpty()) {
-            Text("${state.floorName}: ${surveyed.size}/${state.referencePoints.size} spots recorded", style = MaterialTheme.typography.labelLarge)
-            LinearProgressIndicator(progress = { surveyed.size / state.referencePoints.size.toFloat() }, modifier = Modifier.fillMaxWidth())
-        }
-        if (!magneticMode && state.buildingSurveyProgress.size > 1) buildingSurveySummary(state.buildingSurveyProgress)?.let { summary ->
-            Text(summary + " · " + state.buildingSurveyProgress.filter { it.floorId != state.activeProject?.floorId && it.spots > 0 }
-                .joinToString(" · ") { "${it.floorName} ${it.recorded}/${it.spots}" }, style = MaterialTheme.typography.bodySmall,
-                color = if (state.buildingSurveyProgress.all { it.done }) com.turn.fieldtest.ui.theme.TurnMint else MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-        }
-        NavigationMap(state, Modifier.fillMaxWidth().then(if (shortWindow) Modifier.height(220.dp) else Modifier.weight(1f).heightIn(min = 100.dp)), showReferences = true, roomLabels = true, showMagneticCoverage = magneticMode, onTap = { p, tolerance ->
-            val point = if (state.sessionLocked) null else state.referencePoints.minByOrNull { (it.metres - p).getDistance() }
-                ?.takeIf { (it.metres - p).getDistance() < tolerance * 2 }
-            if (point != null) {
-                if (!magneticMode) state.selectedSurveyReferencePointId = point.id
-                // Magnetic mode: first tap picks the start, second the end; a third starts a new pair.
-                else if (state.magneticWalkFromId == null || state.magneticWalkToId != null) {
-                    state.magneticWalkFromId = point.id; state.magneticWalkToId = null
-                } else if (point.id != state.magneticWalkFromId) state.magneticWalkToId = point.id
+            Box(Modifier.weight(1f)) {
+                SurveyScreen(state, true, actions.onRealSurveyStarted, actions.onRealSurveyFinished)
             }
-        })
+        }
+        return
+    }
+
+    val map: @Composable (Modifier) -> Unit = { modifier ->
+        Box(modifier.clip(RoundedCornerShape(20.dp))) {
+            NavigationMap(state, Modifier.fillMaxSize(), showReferences = true, roomLabels = true,
+                showMagneticCoverage = magneticMode, compactControls = !expandedMap, surveyView = true,
+                rotateToFit = true, onTap = { p, tolerance ->
+                    val point = if (locked) null else state.referencePoints.minByOrNull { (it.metres - p).getDistance() }
+                        ?.takeIf { (it.metres - p).getDistance() < tolerance * 2 }
+                    if (point != null) {
+                        if (!magneticMode) state.selectedSurveyReferencePointId = point.id
+                        else if (state.magneticWalkFromId == null || state.magneticWalkToId != null) {
+                            state.magneticWalkFromId = point.id
+                            state.magneticWalkToId = null
+                        } else if (point.id != state.magneticWalkFromId) state.magneticWalkToId = point.id
+                    }
+                })
+            Surface(Modifier.align(Alignment.TopEnd).padding(8.dp), shape = CircleShape,
+                color = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.primary) {
+                IconButton(onClick = { expandedMap = !expandedMap }) {
+                    Icon(if (expandedMap) Icons.Outlined.FullscreenExit else Icons.Outlined.Fullscreen,
+                        if (expandedMap) "Exit expanded map" else "Expand survey map")
+                }
+            }
+        }
+    }
+    val panel: @Composable () -> Unit = {
         if (magneticMode) MagneticPathPanel(state, actions)
-        else {
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            state.referencePoints.forEach { point ->
-                val progress = state.surveyPointProgress[point.id]
-                val label = when {
-                    state.surveyRunning && point.id == selected?.id -> "Recording"
-                    progress?.status == "COMPLETED" -> "Recorded"
-                    progress?.status == "LEGACY" -> "Recorded (older)"
-                    progress != null -> "Partly done (${progress.freshCount})"
-                    else -> "Not recorded"
+        else Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            val fresh = if (collecting) state.surveyAcceptedSnapshots else saved?.freshCount ?: 0
+            val target = if (collecting) state.surveyTargetSnapshots else saved?.target ?: state.surveyTargetSnapshots
+            val aps = if (collecting) state.surveyDistinctBssidCount else saved?.accessPointCount ?: 0
+            if (advancing) Text("$advancedFrom saved", color = MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.labelLarge)
+            Text(when {
+                advancing -> "Next spot: ${selected?.label}, walk there"
+                selected != null -> selected.label
+                state.referencePoints.isEmpty() -> "No Wi-Fi spots yet"
+                else -> "Choose a Wi-Fi spot"
+            }, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            val summary = when {
+                state.referencePoints.isEmpty() -> "Add survey spots in Map setup."
+                selected == null -> "Tap a dot on the map or open the spot list."
+                collecting -> state.surveyRuntimeStatus
+                state.surveyStarting -> "Getting ready to record…"
+                state.surveyRuntimeStatus.startsWith("Collection not started") -> state.surveyRuntimeStatus
+                saved?.status == "PARTIAL" -> "Partly recorded ($fresh of $target). Continue here to finish."
+                saved?.status == "LEGACY" -> "Saved with an earlier version of TURN."
+                selected in surveyed -> "Recorded and saved on this phone."
+                else -> "Stand at the selected spot and hold the phone normally."
+            }
+            Text(summary, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            state.realWifiIssue?.takeUnless { it in summary }?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
+            if (selected != null) {
+                if (collecting) LinearProgressIndicator(
+                    progress = { (fresh.toFloat() / target.coerceAtLeast(1)).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth())
+                Text("$fresh / $target scans · $aps Wi-Fi networks seen", style = MaterialTheme.typography.labelMedium)
+            }
+            if (state.referencePoints.isNotEmpty() && !locked) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { dialog = SurveyDialog.SPOTS }, modifier = Modifier.weight(1f)) { Text("Choose spot") }
+                if (next != null && selected in surveyed) {
+                    TextButton(onClick = { state.selectedSurveyReferencePointId = next.id },
+                        modifier = Modifier.weight(1f)) { Text("Go to ${next.label}") }
                 }
-                FilterChip(point.id == selected?.id, { state.selectedSurveyReferencePointId = point.id }, enabled = !state.sessionLocked,
-                    label = { Text("${point.label} · $label") })
             }
         }
-        Column(Modifier.fillMaxWidth().then(if(shortWindow) Modifier else Modifier.height(panelHeight).verticalScroll(rememberScrollState())).padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (selected == null) {
-                if (state.referencePoints.isEmpty()) EmptyState("No Wi-Fi spots yet", "Add the spots where you'll record Wi-Fi in Map setup (step 4: Wi-Fi spots).")
-                else Text("Tap a spot on the map or in the list above.")
-                TextButton(onClick = { state.mapSetupSection = "Points"; state.selectDestination(TurnDestination.FLOOR_EDITOR) }) { Text("Add Wi-Fi spots") }
-            }
-            else Text("${selected.label} · x %.1f m, y %.1f m".format(selected.metres.x, selected.metres.y), style = MaterialTheme.typography.titleMedium)
-            if (!state.sessionLocked) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(target, { value -> target = value.filter(Char::isDigit).take(2); target.toIntOrNull()?.let { state.surveyTargetSnapshots = it.coerceIn(1, 20) } },
-                    label = { Text("Scans per spot") }, modifier = Modifier.weight(0.4f), singleLine = true)
-                OutlinedTextField(notes, { notes = it }, label = { Text("Notes (optional)") }, modifier = Modifier.weight(0.6f), singleLine = true)
-            }
-            LinearProgressIndicator(progress = { (freshCount.toFloat() / targetCount.coerceAtLeast(1)).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
-            Text("${freshCount} / ${targetCount} scans · ${apCount} Wi-Fi networks seen", style = MaterialTheme.typography.labelLarge)
-            Text(state.surveyRuntimeStatus, style = MaterialTheme.typography.bodySmall)
-            state.realWifiIssue?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
-            Text(if (collecting) state.surveySaveStatus else when (savedProgress?.status) {
-                "COMPLETED" -> "Recorded and saved on this phone"
-                "LEGACY" -> "Recorded with an older version of TURN (number of scans unknown)"
-                null -> "Not recorded yet"
-                else -> "Partly recorded (${savedProgress.freshCount} of ${savedProgress.target ?: targetCount}). Tap Start to finish this spot · the scans so far are kept."
-            }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-            // Auto-advance: the next spot is already selected (and highlighted on the map) after one is saved.
-            val advancedFrom = state.surveyAdvancedFrom
-            if (!collecting && advancedFrom != null && selected != null && selected.id !in surveyed) {
-                com.turn.fieldtest.ui.components.PremiumCard(Modifier.fillMaxWidth()) {
-                    Text("$advancedFrom saved", style = MaterialTheme.typography.labelLarge, color = com.turn.fieldtest.ui.theme.TurnMint, fontWeight = FontWeight.Bold)
-                    Text("Next spot: ${selected.label}, walk there", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Text("Stand on the spot and hold the phone normally, then tap Start.", style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+
+    BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        val sideBySide = maxWidth >= 580.dp && maxWidth > maxHeight
+        // Reserve room for the selection and scan summary on normal phones. The page can scroll on shorter windows.
+        val mapHeight = (maxHeight * 0.52f).coerceAtLeast(208.dp)
+        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FloorSwitcher(state, actions)
+                Text(if (magneticMode) "Magnetic paths" else "${state.floorName}: ${surveyed.size}/${state.referencePoints.size} spots recorded",
+                    modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+                var menuOpen by remember { mutableStateOf(false) }
+                Box {
+                    IconButton(onClick = { menuOpen = true }) { Icon(Icons.Outlined.MoreVert, "Survey options") }
+                    DropdownMenu(menuOpen, { menuOpen = false }) {
+                        if (!magneticMode) DropdownMenuItem(text = { Text("Recording options") }, enabled = !locked,
+                            onClick = { menuOpen = false; dialog = SurveyDialog.OPTIONS })
+                        if (state.buildingSurveyProgress.size > 1) DropdownMenuItem(text = { Text("Building progress") },
+                            onClick = { menuOpen = false; dialog = SurveyDialog.PROGRESS })
+                        DropdownMenuItem(text = { Text(if (magneticMode) "Wi-Fi points" else "Magnetic paths") }, enabled = !locked,
+                            onClick = { menuOpen = false; magneticMode = !magneticMode })
+                        DropdownMenuItem(text = { Text("Signal and recording details") },
+                            onClick = { menuOpen = false; details = true })
+                        DropdownMenuItem(text = { Text("Add or suggest more spots") }, enabled = !locked,
+                            onClick = { menuOpen = false; openMapSetup() })
+                        if (surveyed.isNotEmpty()) DropdownMenuItem(text = { Text("Continue to Explore") }, enabled = !locked,
+                            onClick = { menuOpen = false; state.selectDestination(TurnDestination.LIVE_LOCATE) })
+                    }
                 }
             }
-            Button(modifier = Modifier.fillMaxWidth().heightIn(min=52.dp), shape=CircleShape, enabled = !state.surveyStarting && !state.projectBusy && !state.liveRunning && selected != null,
+            when {
+                expandedMap -> map(Modifier.weight(1f).fillMaxWidth().padding(bottom = 6.dp))
+                sideBySide -> Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    map(Modifier.weight(1.4f).fillMaxHeight())
+                    Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState())) { panel() }
+                }
+                else -> Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    map(Modifier.fillMaxWidth().height(mapHeight))
+                    panel()
+                }
+            }
+            if (!magneticMode && !expandedMap) Button(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp).heightIn(min = 48.dp), shape = CircleShape,
+                enabled = !state.surveyStarting && !state.projectBusy && !state.liveRunning &&
+                    (collecting || !locked && (selected != null || state.referencePoints.isEmpty())),
                 onClick = {
-                    if (state.surveyRunning || state.surveyCloseFailed) actions.onRealSurveyFinished()
-                    else selected?.let { actions.onRealSurveyStarted(SurveyCaptureMetadata(it.id, null, null, notes)) }
-                }) { Text(if (state.surveyStarting) "Starting…" else if (state.surveyCloseFailed) "Retry saving" else if (state.surveyRunning) "Finish and save"
-                    else if (advancedFrom != null && selected != null && selected.id !in surveyed) "I'm at ${selected.label} · Start"
-                    else if (savedProgress != null && savedProgress.status == "PARTIAL") "Start · finish this spot" else "Begin collection") }
-            if (!collecting && next != null && (selected == null || selected.id in surveyed)) {
-                val away = selected?.let { (it.metres - next.metres).getDistance() }
-                Text(if (selected != null) "${selected.label} done. Next: ${next.label}" + (away?.let { " · %.1f m away".format(it) } ?: "")
-                    else "Start with ${next.label}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                FilledTonalButton(onClick = { state.selectedSurveyReferencePointId = next.id }, enabled = !state.sessionLocked,
-                    modifier = Modifier.fillMaxWidth()) { Text("Go to ${next.label}") }
-            } else if (!collecting && next != null) TextButton(onClick = { state.selectedSurveyReferencePointId = next.id },
-                enabled = !state.sessionLocked) { Text("Skip to the nearest spot not recorded yet (${next.label})") }
-            if (!collecting && state.referencePoints.isNotEmpty() && next == null && selected?.id in surveyed)
-                Text("All ${state.referencePoints.size} spots recorded. Add more spots for better accuracy, or continue to Explore.",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-            TextButton(onClick = { state.mapSetupSection = "Points"; state.selectDestination(TurnDestination.FLOOR_EDITOR) },
-                enabled = !collecting) { Text("Add or suggest more spots") }
-            TextButton(onClick = { details = true }) { Text("Advanced: recording details and signal strengths") }
-            if (!collecting && state.surveyPointProgress.values.any { it.status == "COMPLETED" || it.status == "LEGACY" }) {
-                OutlinedButton(onClick = { state.selectDestination(TurnDestination.LIVE_LOCATE) }, enabled = !state.sessionLocked,
-                    modifier = Modifier.fillMaxWidth()) { Text("Continue to Explore") }
+                    when {
+                        collecting -> actions.onRealSurveyFinished()
+                        selected != null -> actions.onRealSurveyStarted(SurveyCaptureMetadata(selected.id, null, null, notes))
+                        else -> openMapSetup()
+                    }
+                },
+            ) {
+                Text(when {
+                    state.surveyStarting -> "Starting…"
+                    state.surveyCloseFailed -> "Retry saving"
+                    state.surveyRunning -> "Finish and save"
+                    state.referencePoints.isEmpty() -> "Add Wi-Fi spots"
+                    selected == null -> "Begin collection"
+                    advancing -> "I'm at ${selected.label} · Start"
+                    saved?.status == "PARTIAL" -> "Start · finish this spot"
+                    selected in surveyed -> "Record again"
+                    else -> "Begin collection"
+                })
             }
         }
+    }
+
+    when (dialog) {
+        SurveyDialog.SPOTS -> AlertDialog(onDismissRequest = { dialog = null }, title = { Text("Choose a spot") }, text = {
+            LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                items(state.referencePoints, key = { it.id }) { point ->
+                    val progress = state.surveyPointProgress[point.id]
+                    val status = when (progress?.status) {
+                        "COMPLETED" -> "Recorded"
+                        "LEGACY" -> "Recorded (older)"
+                        null -> "Not recorded"
+                        else -> "Partly recorded (${progress.freshCount})"
+                    }
+                    TextButton(onClick = { state.selectedSurveyReferencePointId = point.id; dialog = null },
+                        modifier = Modifier.fillMaxWidth(), enabled = !locked) {
+                        Text("${point.label} · $status", modifier = Modifier.fillMaxWidth(),
+                            fontWeight = if (point.id == selected?.id) FontWeight.Bold else FontWeight.Normal)
+                    }
+                }
+            }
+        }, confirmButton = { TextButton(onClick = { dialog = null }) { Text("Close") } })
+        SurveyDialog.OPTIONS -> RecordingOptions(state.surveyTargetSnapshots, notes, onDismiss = { dialog = null },
+            onSave = { target, newNotes ->
+                if (!locked) {
+                    state.surveyTargetSnapshots = target
+                    notes = newNotes
+                }
+                dialog = null
+            })
+        SurveyDialog.PROGRESS -> AlertDialog(onDismissRequest = { dialog = null }, title = { Text("Building progress") },
+            text = {
+                LazyColumn(Modifier.heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    buildingSurveySummary(state.buildingSurveyProgress)?.let { summary -> item { Text(summary, fontWeight = FontWeight.Bold) } }
+                    items(state.buildingSurveyProgress) { floor -> Text(floor.text()) }
+                }
+            }, confirmButton = { TextButton(onClick = { dialog = null }) { Text("Close") } })
+        null -> Unit
+    }
+}
+
+@Composable
+private fun RecordingOptions(target: Int, notes: String, onDismiss: () -> Unit, onSave: (Int, String) -> Unit) {
+    var scans by rememberSaveable { mutableStateOf(target.toString()) }
+    var draftNotes by rememberSaveable { mutableStateOf(notes) }
+    val scanCount = scans.toIntOrNull()?.takeIf { it in 1..20 }
+    AlertDialog(onDismissRequest = onDismiss, title = { Text("Recording options") }, text = {
+        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            OutlinedTextField(scans, { scans = it.filter(Char::isDigit).take(2) }, label = { Text("Scans per spot") },
+                supportingText = { Text("1–20 fresh scans") }, isError = scanCount == null,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
+            OutlinedTextField(draftNotes, { draftNotes = it }, label = { Text("Notes (optional)") }, singleLine = true)
         }
-    }
-    }
+    }, confirmButton = {
+        TextButton(onClick = { scanCount?.let { onSave(it, draftNotes) } }, enabled = scanCount != null) { Text("Done") }
+    }, dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } })
 }
 
 @Composable
 private fun MagneticPathPanel(state: TurnAppState, actions: TurnAppActions) {
     val from = state.referencePoints.firstOrNull { it.id == state.magneticWalkFromId }
     val to = state.referencePoints.firstOrNull { it.id == state.magneticWalkToId }
-    // Bounded height: on short windows the whole survey page scrolls, and nested unbounded scrolling would crash.
-    Column(Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState()).padding(bottom = 16.dp),
+    Column(Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(state.magneticSensorStatus, style = MaterialTheme.typography.bodySmall,
             color = if (state.magneticSensorStatus.startsWith("Magnetometer ready")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)

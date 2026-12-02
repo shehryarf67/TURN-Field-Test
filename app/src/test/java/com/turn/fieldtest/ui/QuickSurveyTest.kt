@@ -1,14 +1,21 @@
 package com.turn.fieldtest.ui
 
+import androidx.compose.ui.geometry.Offset
 import com.turn.fieldtest.core.CBlockConnector
 import com.turn.fieldtest.core.CBlockLinkTable
 import com.turn.fieldtest.core.CBlockLinks
 import com.turn.fieldtest.core.MapFloor
 import com.turn.fieldtest.core.MetricPoint
 import com.turn.fieldtest.core.QuickSurveyPlanner
+import com.turn.fieldtest.data.local.NavigationNodeEntity
+import com.turn.fieldtest.data.local.NavigationEdgeEntity
+import com.turn.fieldtest.data.local.WalkableRegionEntity
 import com.turn.fieldtest.data.local.ReferencePointEntity
 import com.turn.fieldtest.data.local.SurveySessionEntity
 import com.turn.fieldtest.data.repository.MapperPackage
+import com.turn.fieldtest.data.repository.ProjectContext
+import com.turn.fieldtest.ui.model.MapPointUi
+import com.turn.fieldtest.ui.model.DataMode
 import com.turn.fieldtest.platform.wifi.WifiScanThrottlePolicy
 import java.io.File
 import kotlin.test.Test
@@ -35,6 +42,48 @@ class QuickSurveyTest {
             assertTrue(spots.any { it.distanceTo(east) <= 5.0 }, "$name: a spot near the east stairs")
             assertTrue(spots.any { it.distanceTo(west) <= 5.0 || it.distanceTo(lift) <= 5.0 }, "$name: a spot near the west stairs or lift")
             listOf(east, west, lift).forEach { l -> assertTrue(spots.none { it.distanceTo(l) < 1.0 }, "$name: not on the landing itself") }
+        }
+    }
+
+    @Test
+    fun importedCBlockDraftValidatesAndAcceptsFiveSavableSpotsOnEveryFloor() {
+        listOf("C-B1", "C-GF", "C-F1", "C-F2", "C-F3", "C-F4", "C-F5").forEach { name ->
+            val p = MapperPackage.parse(File("src/main/assets/mapper/$name.json").readText())
+            val state = TurnAppState().apply {
+                mode = DataMode.REAL_DEVICE
+                realMapReady = true
+                activeProject = ProjectContext("building", p.floorId)
+                floorName = name
+                clearMapDraft(force = true)
+                val regions = p.regions.mapIndexed { index, polygon ->
+                    WalkableRegionEntity("r$index", p.floorId, "Walkable",
+                        polygon.vertices.joinToString(",", "[", "]") { "{\"x\":${it.x},\"y\":${it.y}}" },
+                        updatedAtEpochMillis = 1)
+                }
+                editedRegionId = regions.first().id
+                editedRegionOriginal = regions.first()
+                otherWalkableRegions.addAll(regions.drop(1))
+                draftWalkablePolygon.addAll(p.regions.first().vertices.map { Offset(it.x.toFloat(), it.y.toFloat()) })
+                draftWalls.addAll(p.walls.map { Offset(it.start.x.toFloat(), it.start.y.toFloat()) to
+                    Offset(it.end.x.toFloat(), it.end.y.toFloat()) })
+                referencePoints.addAll(p.anchors.mapIndexed { index, point ->
+                    MapPointUi("landing-$index", name, Offset(point.x.toFloat(), point.y.toFloat()), "Stairs landing $index")
+                })
+                navigationNodes.addAll(p.nodes.map { NavigationNodeEntity(it.id, p.floorId, it.point.x, it.point.y) })
+                navigationEdges.addAll(p.edges.map { NavigationEdgeEntity(it.id, p.floorId, it.from, it.to,
+                    it.distanceMetres, bidirectional = it.bidirectional, accessible = it.accessible) })
+                navigationPreviewGraph = p.graph
+                markMapSaved()
+                suggestQuickSurvey()
+                acceptAllSuggestedSurveyPoints()
+            }
+            val graph = state.draftNavigationGraph()
+            assertEquals(emptyList(), graph.validationErrors(), "$name graph must pass the map-save check")
+            val newSpots = state.referencePoints.filterNot { isLandingName(it.label) }
+            assertEquals(5, newSpots.size, name)
+            assertTrue(newSpots.all {
+                graph.floor.isWalkable(MetricPoint(it.metres.x.toDouble(), it.metres.y.toDouble()))
+            }, "$name new spots must pass the map-save check")
         }
     }
 

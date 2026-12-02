@@ -101,14 +101,29 @@ class TurnAppState {
     /** The spot just saved when the survey moved on to the next one ("RP-03 saved · Next spot: RP-04"); null otherwise. */
     var surveyAdvancedFrom by mutableStateOf<String?>(null)
 
+    /** Use the same precision for imported outlines that Save map retains. */
+    internal fun draftWalkableRegions(): List<MetricPolygon> {
+        val primary = draftWalkablePolygon.takeIf { it.isNotEmpty() }?.let { points ->
+            val original = editedRegionOriginal?.let { com.turn.fieldtest.data.repository.decodePolygon(it.polygonJson) }
+            original?.takeIf { polygon ->
+                polygon.vertices.map { Offset(it.x.toFloat(), it.y.toFloat()) } == points
+            } ?: MetricPolygon(points.map { MetricPoint(it.x.toDouble(), it.y.toDouble()) })
+        }
+        return listOfNotNull(primary) + otherWalkableRegions.map { com.turn.fieldtest.data.repository.decodePolygon(it.polygonJson) }
+    }
+
     fun draftNavigationGraph(): NavigationGraph {
         val context = requireNotNull(activeProject)
-        val polygon = MetricPolygon(draftWalkablePolygon.map { MetricPoint(it.x.toDouble(), it.y.toDouble()) })
-        validateSimpleWalkablePolygon(polygon)
-        val floor = MapFloor(context.floorId, listOf(polygon)+otherWalkableRegions.map { com.turn.fieldtest.data.repository.decodePolygon(it.polygonJson) }, draftWalls.mapIndexed { index, pair ->
-            WallSegment("draft-$index", MetricPoint(pair.first.x.toDouble(), pair.first.y.toDouble()), MetricPoint(pair.second.x.toDouble(), pair.second.y.toDouble()))
-        })
-        return NavigationGraph(floor, navigationNodes.map { it.core() }, navigationEdges.map { it.core() })
+        val regions = draftWalkableRegions()
+        require(regions.isNotEmpty()) { "Draw a walkable area first" }
+        regions.forEach(::validateSimpleWalkablePolygon)
+        val savedWalls = navigationPreviewGraph?.floor?.takeIf { it.id == context.floorId }?.walls.orEmpty()
+            .associateBy { Offset(it.start.x.toFloat(), it.start.y.toFloat()) to Offset(it.end.x.toFloat(), it.end.y.toFloat()) }
+        val walls = draftWalls.mapIndexed { index, (start, end) ->
+            savedWalls[start to end] ?: WallSegment("draft-$index",
+                MetricPoint(start.x.toDouble(), start.y.toDouble()), MetricPoint(end.x.toDouble(), end.y.toDouble()))
+        }
+        return NavigationGraph(MapFloor(context.floorId, regions, walls), navigationNodes.map { it.core() }, navigationEdges.map { it.core() })
     }
 
     fun graphTap(point: Offset, hitRadiusMetres: Float = 1f) {
@@ -426,10 +441,8 @@ class TurnAppState {
                     ?.takeIf { (it - metricPoint).getDistance() <= 1.2f }
                 if (suggestion != null) { acceptSuggestedSurveyPoint(suggestion); return }
                 // Saving rejects points outside walkable space, so refuse them here rather than block the save later.
-                val walkable = allWalkablePolygons().filter { it.size >= 3 }.any { polygon ->
-                    MetricPolygon(polygon.map { MetricPoint(it.x.toDouble(), it.y.toDouble()) })
-                        .contains(MetricPoint(metricPoint.x.toDouble(), metricPoint.y.toDouble()))
-                }
+                val walkable = runCatching { draftWalkableRegions() }.getOrDefault(emptyList())
+                    .any { it.contains(MetricPoint(metricPoint.x.toDouble(), metricPoint.y.toDouble())) }
                 if (!walkable) { editorStatus = "Wi-Fi spots must be inside walkable space · tap a hallway or room"; return }
                 val label = addReferencePointAt(metricPoint)
                 editorStatus = "$label placed at ${formatPoint(metricPoint)}"
@@ -651,9 +664,10 @@ class TurnAppState {
         val proposals = SurveyPointPlanner.suggest(graph.floor, graph.nodes, graph.edges,
             referencePoints.map { MetricPoint(it.metres.x.toDouble(), it.metres.y.toDouble()) }, spacingMetres)
         suggestedSurveyPoints.clear()
-        suggestedSurveyPoints.addAll(proposals.map { Offset(it.position.x.toFloat(), it.position.y.toFloat()) })
-        editorStatus = if (proposals.isEmpty()) "No gaps left at %.0f m spacing · existing points already cover the paths".format(spacingMetres)
-            else "${proposals.size} suggested points · tap one to add it, or add all"
+        suggestedSurveyPoints.addAll(proposals.map { Offset(it.position.x.toFloat(), it.position.y.toFloat()) }
+            .filter { graph.floor.isWalkable(MetricPoint(it.x.toDouble(), it.y.toDouble())) })
+        editorStatus = if (suggestedSurveyPoints.isEmpty()) "No gaps left at %.0f m spacing · existing points already cover the paths".format(spacingMetres)
+            else "${suggestedSurveyPoints.size} suggested points · tap one to add it, or add all"
     }
 
     /**
@@ -670,11 +684,17 @@ class TurnAppState {
         val landings = quickSurveyLandings(context.floorId, floorConnectors, spots.filter { isLandingName(it.first.label) }.map { it.second })
         val existing = spots.filterNot { isLandingName(it.first.label) }.map { it.second }
         val count = (QUICK_SURVEY_SPOTS - existing.size).coerceAtLeast(0)
-        val proposals = if (count == 0) emptyList() else QuickSurveyPlanner.plan(graph.floor, graph.nodes, graph.edges, landings, existing, count)
+        val proposals = if (count == 0) emptyList() else QuickSurveyPlanner.plan(
+            graph.floor, graph.nodes, graph.edges, landings, existing, count,
+            representPosition = { MetricPoint(it.x.toFloat().toDouble(), it.y.toFloat().toDouble()) },
+        )
         suggestedSurveyPoints.clear()
         suggestedSurveyPoints.addAll(proposals.map { Offset(it.position.x.toFloat(), it.position.y.toFloat()) })
-        editorStatus = if (proposals.isEmpty()) "This floor already has $QUICK_SURVEY_SPOTS or more Wi-Fi spots"
-            else "${proposals.size} quick-survey spots · near the stairs and lift, then spread out · review, then Add all"
+        editorStatus = when {
+            count == 0 -> "This floor already has $QUICK_SURVEY_SPOTS or more Wi-Fi spots"
+            proposals.isEmpty() -> "No more walkable spots at the quick survey spacing. Add a spot manually."
+            else -> "${proposals.size} quick-survey spots · review, then Add all"
+        }
     }
 
     fun acceptSuggestedSurveyPoint(point: Offset) {
