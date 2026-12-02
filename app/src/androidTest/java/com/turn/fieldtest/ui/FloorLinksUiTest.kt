@@ -136,6 +136,8 @@ class FloorLinksUiTest {
         compose.setContent { TurnApp(s, TurnAppActions(onCBlockLinkRequested = { linked++ })) }
         compose.onNodeWithText("Link C block automatically").performScrollTo().performClick()
         compose.onNodeWithText("1 link is estimated", substring = true).assertExists()
+        compose.onNodeWithText("C BLOCK TEST CHECKLIST").performScrollTo().assertExists()
+        compose.onNodeWithText("1. Import all 7 floors (2 of 7)").assertExists()
         compose.runOnIdle { assertEquals(1, linked) }
     }
 

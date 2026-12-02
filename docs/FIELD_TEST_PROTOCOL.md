@@ -4,6 +4,58 @@ A short guide to collecting floor-tracking and routing data on C block, and to r
 to measure the phase 2 and 3 work on real stairs and lifts (MULTI_FLOOR_NAVIGATION.md §2.7) before any threshold is
 tuned.
 
+## 0. C block test checklist (B1–F5)
+
+The same list is on *Tools → Link floors* (C block test checklist card).
+
+1. **Import all 7 floors.** *Buildings → Add floor* with C-B1, C-GF, C-F1 … C-F5 into one building. Adding the last one
+   links the block automatically.
+2. **Link C block automatically.** *Link floors → Link C block automatically* (safe to tap again: it never doubles a
+   link). It adds east and west stairs between neighbouring floors (12) and the lift between every pair of floors (21),
+   and sets the floor heights to 3.81 m ± 0.15 m per storey (25 steps × 6 in). Links at an **estimated** landing are
+   named "… (estimated position — check on site)" and saved unchecked: west stairs on B1, GF, F2, F5 and the lift on
+   GF–F4. On B1 and GF there are two east landings; the one at about 0.85 of the floor width (B1 (2), GF (2)) lines up
+   with the east stairs on F1–F5 and is used. The other one (B1 (1), GF (1)) looks like a separate B1–GF stair and is
+   not linked; if the east stairs you take start there, move the link end in *Edit*.
+3. **Quick Wi-Fi survey.** *Map setup → Wi-Fi spots → Apply to all C block floors* (or *Suggest 5 spots on this floor*,
+   then *Add all*). Then *Record Wi-Fi*: 5 spots × 4 scans per floor, about 4 minutes per floor. After each spot the next
+   one is selected; walk there and tap *I'm at … · Start*.
+4. **Check the estimated landings on site.** Walk to each, adjust with *Edit* if needed, then *Mark checked on site*.
+   To test before checking, turn on *Map options → Use unchecked floor links*.
+5. **Test each source alone** (matrix below), with raw recording and markers on.
+
+### Per-source test matrix
+
+*Diagnostics → Floor detection sources* (also in *Map options*). The switches are saved, read when Live locate starts and
+locked during the session; the session's CONFIG row lists them (`sources=…`) when not all on, and raw recordings get a
+"Session floor sources" marker. The floor banner says what changed the floor ("You're on C-F3 · detected by Barometer"),
+and each CONFIRMED row has `source=…`.
+
+| Run | Barometer | Wi-Fi | Step cues | Lift motion | Walk | Expect |
+|---|---|---|---|---|---|---|
+| A | on | off | off | off | stairs up 2, down 2; lift 3 floors | every change by Barometer; heights logged per storey |
+| B | off | on | off | off | same | changes only after 3 strong scans on the new floor (slower) |
+| C | off | off | on | off | same | stairs/lift dwell cues seed the far floor; may need Wi-Fi or Relocalise |
+| D | off | off | off | on | lift rides only | "lift motion UP/DOWN … s ≈ n floor(s)" rows; a weak hint |
+| E | on | on | on | on | everything | the real configuration |
+| F | off | off | off | off | one staircase | floor never changes until Relocalise |
+
+With all sources off the floor changes only when you relocalise. With Wi-Fi off, Wi-Fi still corrects your position on
+the current floor.
+
+### Wi-Fi survey notes
+
+- **4 scans per spot** is a good working minimum (it averages scan-to-scan noise). Hold the phone normally and turn a
+  quarter turn between scans: your body blocks signals. The default is 4 (editable 1–20, saved).
+- **5 spots per floor** is enough to tell which floor you are on. It is not enough for accurate position within a floor
+  (expect 5–10 m error); for that use *Detailed* spacing, about every 5 m along corridors (15–25 spots per C floor).
+- Recording uses Android's whole foreground budget: a scan every ~6.5 s until 4 scans fall within 2 minutes, then it
+  waits (the screen counts down). With scan throttling off in Developer options it scans every 5 s. About 20–40 s per
+  spot at 4 scans, against 2+ minutes before. Navigation keeps the even 30 s pacing (10 s with throttling off).
+- A partly recorded spot resumes its own session (its scans are kept). A spot with only partial or failed recordings
+  can be removed in Map setup.
+- *Record Wi-Fi* shows "C-F3: 5/5 spots recorded" and a building summary, so you can see when the whole block is done.
+
 ## 1. Before you go (once per building)
 
 1. **Link floors.** In *Tools → Link floors*, every stair and lift you will use should have a link between the floors it

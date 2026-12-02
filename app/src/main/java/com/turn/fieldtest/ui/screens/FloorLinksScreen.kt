@@ -103,6 +103,7 @@ fun FloorLinksScreen(state: TurnAppState, actions: TurnAppActions) {
         }
         val cBlockFloors = floors.count { CBlockLinks.isCBlockFloor(it.floorName, null) }
         if (cBlockFloors >= 2) CBlockLinkCard(state, cBlockFloors, !locked, actions.onCBlockLinkRequested)
+        if (cBlockFloors >= 2) CBlockChecklistCard(state, cBlockFloors)
         if (state.connectorSuggestions.isNotEmpty()) {
             Text("Suggested from stair landings", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Text("Landing numbers come from automatic labels and may not be the same staircase on every floor. Review each one, then check it on site.",
@@ -150,6 +151,32 @@ private fun CBlockLinkCard(state: TurnAppState, cBlockFloors: Int, enabled: Bool
             if (estimated > 0) Text("$estimated link${if (estimated == 1) " is" else "s are"} estimated. Walk to each, then tap Mark checked on site. " +
                 "To test before checking, turn on Use unchecked floor links in Map options.",
                 style = MaterialTheme.typography.bodySmall, color = TurnAmber, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+/** The C block test-day steps, each ticked when the app can see it is done (FIELD_TEST_PROTOCOL.md §0). */
+internal fun cBlockChecklist(cBlockFloors: Int, links: List<FloorConnector>, survey: List<com.turn.fieldtest.ui.FloorSurveyProgress>): List<Pair<String, Boolean>> {
+    val cLinks = links.count { l -> listOf("East stairs", "West stairs", "Lift").any { l.entity.label.startsWith(it) } }
+    val linked = cLinks >= 2 * (cBlockFloors - 1) + cBlockFloors * (cBlockFloors - 1) / 2
+    return listOf(
+        "Import all 7 floors ($cBlockFloors of 7)" to (cBlockFloors >= 7),
+        "Link C block automatically" to linked,
+        "Quick Wi-Fi survey: 5 spots × 4 scans per floor, about 4 min per floor" to (survey.isNotEmpty() && survey.all { it.done }),
+        "Check the estimated landings on site" to (linked && estimatedUncheckedLinks(links) == 0),
+        "Test with each source alone (Diagnostics → Floor detection sources), raw recording and markers on" to false,
+    )
+}
+
+@Composable
+private fun CBlockChecklistCard(state: TurnAppState, cBlockFloors: Int) {
+    val steps = cBlockChecklist(cBlockFloors, state.floorConnectors, state.buildingSurveyProgress)
+    com.turn.fieldtest.ui.components.GroupedList(header = "C BLOCK TEST CHECKLIST",
+        footer = "The full test plan, with a run per floor source, is in FIELD_TEST_PROTOCOL.md.") {
+        steps.forEachIndexed { i, (text, done) ->
+            if (i > 0) com.turn.fieldtest.ui.components.ListDivider()
+            com.turn.fieldtest.ui.components.ListRow("${i + 1}. $text", icon = if (done) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+                iconColor = if (done) TurnMint else MaterialTheme.colorScheme.outline, value = if (done) "Done" else null)
         }
     }
 }
