@@ -18,6 +18,20 @@ data class FloorConnector(
         entity.toFloorId, MetricPoint(entity.toXMetres, entity.toYMetres), entity.label, entity.travelTimeSeconds, entity.activationRadiusMetres)
 }
 
+/** What "Link C block automatically" did: [created] new links ([estimated] of them at estimated landings). */
+data class CBlockLinkResult(val cBlockFloors: Int, val created: Int, val estimated: Int, val problems: List<String>, val heightsSet: Boolean, val storeyMetres: Double = 3.81) {
+    fun message(): String = buildString {
+        append(when {
+            cBlockFloors < 2 -> "Add at least two C block floors first"
+            created == 0 && problems.isEmpty() -> "C block is already linked · nothing new to add"
+            else -> "Linked C block: $created new link${if (created == 1) "" else "s"}"
+        })
+        if (estimated > 0) append(" · $estimated at estimated spots, check them on site")
+        if (heightsSet) append(String.format(java.util.Locale.ROOT, " · floor heights set to %.2f m per storey", storeyMetres))
+        if (problems.isNotEmpty()) append(" · ${problems.size} skipped: ${problems.first()}")
+    }
+}
+
 /** Stores links between floors of one building, validated against both floors' saved maps. */
 class ConnectorRepository(private val database: TurnDatabase, private val projects: ProjectRepository = ProjectRepository(database)) {
     private val floors get() = database.floorPlanDao()
@@ -75,6 +89,35 @@ class ConnectorRepository(private val database: TurnDatabase, private val projec
         }
         return StairLandingMatcher.suggest(landings, connectors(venueId).map { it.draft() })
     }
+
+    /**
+     * Saves every missing C block link (east and west stairs between adjacent levels, the lift between every pair of
+     * floors) from [table], validated like [save]; existing links are never duplicated. When every floor of the
+     * building is a C block floor and no heights are set yet, it also sets the storey heights from the table.
+     */
+    suspend fun linkCBlock(venueId: String, table: CBlockLinkTable, now: Long): CBlockLinkResult = database.withTransaction {
+        val entities = floors.observeFloors(venueId).first()
+        val building = entities.map { CBlockFloor(it.id, it.name, it.levelNumber, CBlockLinks.mapperVenueId(it.mapperSourceJson)) }
+        val cBlock = CBlockLinks.cBlockFloors(building, table)
+        val levels = entities.associate { it.id to it.levelNumber }
+        val maps = cBlock.values.associate { it.floorId to floorMap(venueId, it.floorId) }
+        val before = connectors(venueId).map { it.draft() }
+        val planned = CBlockLinks.plan(building, table, before)
+        val problems = mutableListOf<String>(); var created = 0; var estimated = 0
+        planned.forEach { p ->
+            val d = p.draft
+            val issues = ConnectorRules.problems(d, maps[d.fromFloorId], maps[d.toFloorId], levels[d.fromFloorId], levels[d.toFloorId])
+            if (issues.isNotEmpty()) { problems += "${d.label} (${levelName(entities, d.fromFloorId)}–${levelName(entities, d.toFloorId)}): ${issues.first()}"; return@forEach }
+            floors.upsertTransition(VerticalTransitionEntity("LINK-${UUID.randomUUID()}", d.fromFloorId, d.toFloorId, d.kind.name,
+                d.from.x, d.from.y, d.to.x, d.to.y, d.activationRadiusMetres, true, true, d.label, d.travelTimeSeconds, p.accessible, p.verifiedOnSite))
+            created++; if (p.estimated) estimated++
+        }
+        val heightsSet = entities.size >= 2 && cBlock.size == entities.size && entities.all { it.elevationMetres == null }
+        if (heightsSet) projects.setFloorElevations(venueId, CBlockLinks.elevations(building, table), now)
+        CBlockLinkResult(cBlock.size, created, estimated, problems, heightsSet, table.storeyMetres)
+    }
+
+    private fun levelName(floors: List<com.turn.fieldtest.data.local.FloorEntity>, id: String) = floors.firstOrNull { it.id == id }?.name ?: id
 
     private suspend fun connectorById(id: String): VerticalTransitionEntity? =
         floors.transition(id)

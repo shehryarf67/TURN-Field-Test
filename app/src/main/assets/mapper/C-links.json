@@ -1,0 +1,49 @@
+{
+ "schemaVersion": 1,
+ "building": "FAST-NUCES Islamabad - C block",
+ "storeyMetres": 3.81,
+ "storeySigmaMetres": 0.15,
+ "notes": [
+  "Landing table for linking the bundled C block floors (C-B1 .. C-F5). Each floor is in its own frame (plan-derived scales differ), so every point is in that floor's own metres.",
+  "Facts from site: stairs at both ends on every floor; the lift stops on every floor; one storey = 25 steps x 6 in = 3.81 m (+/- 0.15 m per storey).",
+  "Real landings come from the mapper anchors. Estimated landings are snapped to a walkable navigation node near the west end of that floor and must be checked on site.",
+  "East staircase on B1 and GF: each floor has two east landings. The pair at about 0.85-0.87 of the floor width (C-B1 (2) 52.2,12.5 and C-GF (2) 41.0,4.7) lines up with the east landing on F1-F5 (0.87-0.91 of the width), so it is used. The pair at about 0.95 of the width (C-B1 (1) 56.9,15.0 and C-GF (1) 46.4,8.0) looks like a separate B1-GF stair and is not linked."
+ ],
+ "floors": [
+  {"floor": "C-B1", "level": -1, "landings": [
+   {"connector": "east", "x": 52.221, "y": 12.481, "estimated": false, "basis": "Stairs landing, C-B1 (2)"},
+   {"connector": "west", "x": 4.843, "y": 4.036, "estimated": true, "basis": "Node n32, south of the lift at the west end"},
+   {"connector": "lift", "x": 5.402, "y": 7.265, "estimated": false, "basis": "Lift landing, C-B1 (3)"}
+  ]},
+  {"floor": "C-GF", "level": 0, "landings": [
+   {"connector": "east", "x": 40.998, "y": 4.728, "estimated": false, "basis": "Stairs landing, C-GF (2)"},
+   {"connector": "west", "x": 11.285, "y": 12.307, "estimated": true, "basis": "Node n2, west end of the corridor"},
+   {"connector": "lift", "x": 6.389, "y": 7.495, "estimated": true, "basis": "Node n29, nearest walkable node to the Elevator room"}
+  ]},
+  {"floor": "C-F1", "level": 1, "landings": [
+   {"connector": "east", "x": 44.52, "y": 10.472, "estimated": false, "basis": "Stairs landing, C-F1 (2)"},
+   {"connector": "west", "x": 5.746, "y": 10.633, "estimated": false, "basis": "Stairs landing, C-F1 (1)"},
+   {"connector": "lift", "x": 3.92, "y": 7.142, "estimated": true, "basis": "Node n40, beside the west stairs in line with the B1/F5 lift"}
+  ]},
+  {"floor": "C-F2", "level": 2, "landings": [
+   {"connector": "east", "x": 50.575, "y": 8.284, "estimated": false, "basis": "Stairs landing, C-F2 (1)"},
+   {"connector": "west", "x": 10.769, "y": 10.894, "estimated": true, "basis": "Node n36, west end of the corridor"},
+   {"connector": "lift", "x": 10.852, "y": 5.26, "estimated": true, "basis": "Node n72, nearest walkable node to the Elevator room"}
+  ]},
+  {"floor": "C-F3", "level": 3, "landings": [
+   {"connector": "east", "x": 52.055, "y": 5.298, "estimated": false, "basis": "Stairs landing, C-F3 (2)"},
+   {"connector": "west", "x": 5.182, "y": 5.298, "estimated": false, "basis": "Stairs landing, C-F3 (1)"},
+   {"connector": "lift", "x": 5.413, "y": 7.947, "estimated": true, "basis": "Node n49, by the doorway at x 5.3 in line with the B1/F5 lift"}
+  ]},
+  {"floor": "C-F4", "level": 4, "landings": [
+   {"connector": "east", "x": 51.068, "y": 5.375, "estimated": false, "basis": "Stairs landing, C-F4 (2)"},
+   {"connector": "west", "x": 5.376, "y": 5.547, "estimated": false, "basis": "Stairs landing, C-F4 (1)"},
+   {"connector": "lift", "x": 7.663, "y": 8.349, "estimated": true, "basis": "Node n54, nearest node to the doorway in line with the B1/F5 lift"}
+  ]},
+  {"floor": "C-F5", "level": 5, "landings": [
+   {"connector": "east", "x": 50.761, "y": 8.507, "estimated": false, "basis": "Stairs landing, C-F5 (1)"},
+   {"connector": "west", "x": 3.486, "y": 11.192, "estimated": true, "basis": "Node n41, west end beside the lift"},
+   {"connector": "lift", "x": 5.369, "y": 8.403, "estimated": false, "basis": "Lift landing, C-F5 (2)"}
+  ]}
+ ]
+}

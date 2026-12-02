@@ -611,6 +611,20 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             if (alignment == null) "Alignment removed" else "Floors aligned · use it to place and check link ends"
         }
 
+    private suspend fun cBlockTable(): com.turn.fieldtest.core.CBlockLinkTable = withContext(Dispatchers.IO) {
+        com.turn.fieldtest.core.CBlockLinkTable.parse(app.assets.open(com.turn.fieldtest.core.CBlockLinks.ASSET).bufferedReader().use { it.readText() })
+    }
+
+    /** Links the open building's C block floors (both staircases and the lift) from the bundled landing table. */
+    fun linkCBlock() {
+        val venueId = appState.activeProject?.venueId ?: return
+        connectorAction("Linking C block…") {
+            val result = connectorRepository.linkCBlock(venueId, cBlockTable(), System.currentTimeMillis())
+            refreshFloorLinks(withFloorMaps = true)
+            result.message()
+        }
+    }
+
     fun suggestConnectors() {
         val venueId = appState.activeProject?.venueId ?: return
         appState.floorLinksStatus = "Looking for numbered stair landings on each floor…"
@@ -633,6 +647,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         appState.projectBusy=true
         viewModelScope.launch {
             var committed=false
+            var cBlockSource=""
             try {
                 val context=withContext(Dispatchers.IO) {
                     val stream=if(asset!=null) app.assets.open(asset) else app.contentResolver.openInputStream(requireNotNull(uri))!!
@@ -643,11 +658,22 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                     }
                     val text=bytes.toString(Charsets.UTF_8)
                     val parsed=MapperPackage.parse(text)
+                    cBlockSource=parsed.source
                     MapperImporter(app.database,app).install(parsed,text,replace,intoVenueId).also {committed=true}
                 }
+                // The last C block floor added to a building links the whole block (stairs at both ends, the lift).
+                val cBlockLinked = if (intoVenueId != null && cBlockSource.startsWith("fast-isb-C-")) runCatching {
+                    val table = cBlockTable()
+                    val building = app.database.floorPlanDao().observeFloors(intoVenueId).first().map {
+                        com.turn.fieldtest.core.CBlockFloor(it.id, it.name, it.levelNumber, com.turn.fieldtest.core.CBlockLinks.mapperVenueId(it.mapperSourceJson))
+                    }
+                    if (com.turn.fieldtest.core.CBlockLinks.complete(building, table))
+                        connectorRepository.linkCBlock(intoVenueId, table, System.currentTimeMillis()).message() else null
+                }.getOrElse { "C block links not added: ${it.message}" } else null
                 loadProject(context)
                 appState.selectDestination(com.turn.fieldtest.ui.model.TurnDestination.LIVE_LOCATE)
                 appState.projectStatus=if(intoVenueId!=null) "Floor added to the building · collect Wi-Fi fingerprints on it" else "Mapper floor imported · supplied metric scale · collect new Wi-Fi fingerprints"
+                cBlockLinked?.let { appState.projectStatus = "Floor added · $it"; appState.floorLinksStatus = it }
             } catch(e: Exception) {
                 if(e is kotlinx.coroutines.CancellationException) throw e
                 appState.projectStatus=if(committed) "Mapper floor saved, but opening failed: ${e.message}. Reopen it from Buildings."

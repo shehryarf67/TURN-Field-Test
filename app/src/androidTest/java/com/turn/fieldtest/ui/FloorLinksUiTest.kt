@@ -129,6 +129,22 @@ class FloorLinksUiTest {
         }
     }
 
+    @Test fun cBlockFloorsOfferOneTapLinkingAndCountEstimatedLinks() {
+        val estimated = link(verified = false).let { l -> l.copy(entity = l.entity.copy(label = "Lift" + com.turn.fieldtest.core.CBlockLinks.ESTIMATED_SUFFIX)) }
+        val s = state().apply { floorConnectors = listOf(estimated) }
+        var linked = 0
+        compose.setContent { TurnApp(s, TurnAppActions(onCBlockLinkRequested = { linked++ })) }
+        compose.onNodeWithText("Link C block automatically").performScrollTo().performClick()
+        compose.onNodeWithText("1 link is estimated", substring = true).assertExists()
+        compose.runOnIdle { assertEquals(1, linked) }
+    }
+
+    @Test fun otherBuildingsDoNotShowTheCBlockCard() {
+        val s = state().apply { projects = listOf(summary("Ground", 0), summary("First", 1)) }
+        compose.setContent { TurnApp(s) }
+        compose.onNodeWithText("Link C block automatically").assertDoesNotExist()
+    }
+
     @Test fun aSingleFloorBuildingExplainsHowToAddAnother() {
         compose.setContent { TurnApp(state(floors = 1)) }
         compose.onNodeWithText("This building has one floor").assertExists()

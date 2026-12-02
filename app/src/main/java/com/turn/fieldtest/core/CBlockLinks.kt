@@ -1,0 +1,123 @@
+package com.turn.fieldtest.core
+
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.double
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlin.math.abs
+import kotlin.math.sqrt
+
+/** Which C block connector a landing belongs to. */
+enum class CBlockConnector(val key: String, val label: String, val kind: ConnectorKind) {
+    EAST_STAIRS("east", "East stairs", ConnectorKind.STAIRS),
+    WEST_STAIRS("west", "West stairs", ConnectorKind.STAIRS),
+    LIFT("lift", "Lift", ConnectorKind.LIFT);
+
+    companion object { fun parse(key: String) = entries.first { it.key == key } }
+}
+
+/** One landing of a C block connector on one floor, in that floor's own metres. */
+data class CBlockLanding(val connector: CBlockConnector, val point: MetricPoint, val estimated: Boolean, val basis: String)
+
+/** The bundled landing table (assets/mapper/C-links.json): floor name ("C-F3") -> level and landings. */
+data class CBlockLinkTable(
+    val storeyMetres: Double,
+    val storeySigmaMetres: Double,
+    val levels: Map<String, Int>,
+    val landings: Map<String, List<CBlockLanding>>,
+) {
+    fun landing(floorName: String, connector: CBlockConnector): CBlockLanding? = landings[floorName]?.firstOrNull { it.connector == connector }
+
+    companion object {
+        fun parse(text: String): CBlockLinkTable {
+            val d = Json.parseToJsonElement(text).jsonObject
+            require(d.getValue("schemaVersion").jsonPrimitive.int == 1) { "Unknown C block link table" }
+            val levels = mutableMapOf<String, Int>(); val landings = mutableMapOf<String, List<CBlockLanding>>()
+            d.getValue("floors").jsonArray.forEach { f ->
+                val o = f.jsonObject; val name = o.getValue("floor").jsonPrimitive.content
+                levels[name] = o.getValue("level").jsonPrimitive.int
+                landings[name] = o.getValue("landings").jsonArray.map { l -> l.jsonObject.let {
+                    CBlockLanding(CBlockConnector.parse(it.getValue("connector").jsonPrimitive.content),
+                        MetricPoint(it.getValue("x").jsonPrimitive.double, it.getValue("y").jsonPrimitive.double),
+                        it.getValue("estimated").jsonPrimitive.boolean, it["basis"]?.jsonPrimitive?.content.orEmpty())
+                } }
+            }
+            return CBlockLinkTable(d.getValue("storeyMetres").jsonPrimitive.double, d.getValue("storeySigmaMetres").jsonPrimitive.double, levels, landings)
+        }
+    }
+}
+
+/** A floor of the open building as the C block linker sees it. */
+data class CBlockFloor(val floorId: String, val name: String, val level: Int, val mapperVenueId: String? = null)
+
+/** A link the C block linker wants saved. */
+data class CBlockPlannedLink(val draft: ConnectorDraft, val accessible: Boolean, val verifiedOnSite: Boolean, val estimated: Boolean)
+
+/**
+ * Links the bundled C block floors (FAST-NUCES Islamabad, C-B1 .. C-F5): east and west stairs between adjacent levels,
+ * and the lift between every pair of floors (riders can skip floors). Landing numbers are not the same staircase on
+ * every floor, so this uses the explicit table in assets/mapper/C-links.json instead of [StairLandingMatcher].
+ */
+object CBlockLinks {
+    const val ASSET = "mapper/C-links.json"
+    const val ESTIMATED_SUFFIX = " (estimated position — check on site)"
+    const val STAIR_RADIUS_METRES = 2.0
+    private val floorName = Regex("""^C-(B1|GF|F[1-5])$""", RegexOption.IGNORE_CASE)
+
+    /** True for a floor imported from a bundled C block package (by its package venue id or its floor name). */
+    fun isCBlockFloor(name: String, mapperVenueId: String?): Boolean =
+        mapperVenueId?.startsWith("fast-isb-C-") == true || floorName.matches(name.trim())
+
+    /** The package venue id ("fast-isb-C-F3") recorded in a floor's saved mapper JSON, or null. */
+    fun mapperVenueId(mapperSourceJson: String?): String? = mapperSourceJson?.let {
+        Regex(""""venueId"\s*:\s*"([^"]+)"""").find(it.take(4000))?.groupValues?.get(1)
+    }
+
+    /** Table floor name for [f]: the package floor ("C-F3") when it is in the table and its level matches, else null. */
+    fun tableName(f: CBlockFloor, table: CBlockLinkTable): String? {
+        val candidates = listOfNotNull(f.mapperVenueId?.removePrefix("fast-isb-"), f.name.trim().uppercase())
+        return candidates.map { it.uppercase() }.firstOrNull { table.levels[it] == f.level }
+    }
+
+    /** The C block floors of a building (those with a matching table entry), keyed by table floor name. */
+    fun cBlockFloors(floors: List<CBlockFloor>, table: CBlockLinkTable): Map<String, CBlockFloor> =
+        floors.filter { isCBlockFloor(it.name, it.mapperVenueId) }.mapNotNull { f -> tableName(f, table)?.let { it to f } }
+            .distinctBy { it.first }.toMap()
+
+    /** True when the building holds every floor of the table, i.e. the last C block floor has just been added. */
+    fun complete(floors: List<CBlockFloor>, table: CBlockLinkTable) = cBlockFloors(floors, table).keys == table.levels.keys
+
+    /**
+     * Every C block link for [floors] that [existing] does not already hold (same kind, same ends within 2 m, either
+     * direction), so running it twice never duplicates a link. Links touching an estimated landing are labelled and
+     * left unverified.
+     */
+    fun plan(floors: List<CBlockFloor>, table: CBlockLinkTable, existing: List<ConnectorDraft>): List<CBlockPlannedLink> {
+        val byLevel = cBlockFloors(floors, table).entries.sortedBy { it.value.level }
+        fun link(connector: CBlockConnector, a: Map.Entry<String, CBlockFloor>, b: Map.Entry<String, CBlockFloor>): CBlockPlannedLink? {
+            val from = table.landing(a.key, connector) ?: return null
+            val to = table.landing(b.key, connector) ?: return null
+            val estimated = from.estimated || to.estimated
+            val draft = ConnectorDraft(connector.kind, a.value.floorId, from.point, b.value.floorId, to.point,
+                connector.label + if (estimated) ESTIMATED_SUFFIX else "",
+                ConnectorRules.defaultTravelSeconds(connector.kind, a.value.level, b.value.level), STAIR_RADIUS_METRES)
+            return CBlockPlannedLink(draft, connector.kind.stepFree, !estimated, estimated)
+        }
+        val stairs = byLevel.zipWithNext().filter { (a, b) -> b.value.level - a.value.level == 1 }.flatMap { (a, b) ->
+            listOfNotNull(link(CBlockConnector.EAST_STAIRS, a, b), link(CBlockConnector.WEST_STAIRS, a, b))
+        }
+        val lift = byLevel.indices.flatMap { i -> (i + 1 until byLevel.size).mapNotNull { j -> link(CBlockConnector.LIFT, byLevel[i], byLevel[j]) } }
+        return (stairs + lift).filter { p -> existing.none { e -> e.kind == p.draft.kind && e.sameEndsAs(p.draft) } }
+    }
+
+    /** Elevations (level × storey; GF = 0) of the C block floors, keyed by floor id. */
+    fun elevations(floors: List<CBlockFloor>, table: CBlockLinkTable): Map<String, Double> =
+        cBlockFloors(floors, table).values.associate { it.floorId to it.level * table.storeyMetres }
+
+    /** Height uncertainty per floor: σ grows with the storeys from the ground floor, σₙ = √n · σ_storey. */
+    fun elevationSigmas(floors: List<CBlockFloor>, table: CBlockLinkTable): Map<String, Double> =
+        cBlockFloors(floors, table).values.associate { it.floorId to sqrt(abs(it.level).toDouble()) * table.storeySigmaMetres }
+}

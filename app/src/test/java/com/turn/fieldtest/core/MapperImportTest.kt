@@ -11,7 +11,7 @@ import org.junit.jupiter.api.Assertions.*
 import java.io.File
 class MapperImportTest {
     @Test fun everySuppliedFloorRetainsEveryLabelIncludingRoomsWithoutPois() {
-        val files=File("src/main/assets/mapper").listFiles()!!.filter {it.extension=="json"}
+        val files=File("src/main/assets/mapper").listFiles()!!.filter {it.extension=="json" && !it.name.endsWith("-links.json")}
         assertEquals(14,files.size)
         var roomsWithoutEntrances=0
         files.forEach {file ->

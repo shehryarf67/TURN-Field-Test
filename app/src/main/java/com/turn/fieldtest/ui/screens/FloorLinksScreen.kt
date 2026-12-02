@@ -101,6 +101,8 @@ fun FloorLinksScreen(state: TurnAppState, actions: TurnAppActions) {
             OutlinedButton(onClick = actions.onConnectorSuggestionsRequested, enabled = !locked, modifier = Modifier.weight(1f),
                 shape = CircleShape) { Text("Suggest stair links") }
         }
+        val cBlockFloors = floors.count { CBlockLinks.isCBlockFloor(it.floorName, null) }
+        if (cBlockFloors >= 2) CBlockLinkCard(state, cBlockFloors, !locked, actions.onCBlockLinkRequested)
         if (state.connectorSuggestions.isNotEmpty()) {
             Text("Suggested from stair landings", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Text("Landing numbers come from automatic labels and may not be the same staircase on every floor. Review each one, then check it on site.",
@@ -125,6 +127,30 @@ fun FloorLinksScreen(state: TurnAppState, actions: TurnAppActions) {
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         FloorHeightsCard(state, floors, !locked, actions.onFloorElevationsSaved)
         AlignFloorsCard(floors, alignments, !locked) { aligning = true }
+    }
+}
+
+/** Links saved by the C block linker at an estimated landing that nobody has checked on site yet. */
+internal fun estimatedUncheckedLinks(links: List<FloorConnector>) =
+    links.count { it.entity.label.endsWith(CBlockLinks.ESTIMATED_SUFFIX) && !it.entity.verifiedOnSite }
+
+/** One tap links the bundled C block floors: east and west stairs between neighbouring floors and the lift to every floor. */
+@Composable
+private fun CBlockLinkCard(state: TurnAppState, cBlockFloors: Int, enabled: Boolean, onLink: () -> Unit) {
+    val estimated = estimatedUncheckedLinks(state.floorConnectors)
+    PremiumCard(Modifier.fillMaxWidth()) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("C block", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text("This building has $cBlockFloors C block floors. TURN knows where both staircases and the lift are on each one, " +
+                "and links them for you. Links already saved are kept, never doubled.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            com.turn.fieldtest.ui.components.PrimaryButton(onClick = onLink, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Outlined.Link, null); Spacer(Modifier.width(6.dp)); Text("Link C block automatically")
+            }
+            if (estimated > 0) Text("$estimated link${if (estimated == 1) " is" else "s are"} estimated. Walk to each, then tap Mark checked on site. " +
+                "To test before checking, turn on Use unchecked floor links in Map options.",
+                style = MaterialTheme.typography.bodySmall, color = TurnAmber, fontWeight = FontWeight.Bold)
+        }
     }
 }
 

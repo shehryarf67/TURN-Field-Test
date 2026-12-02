@@ -37,6 +37,8 @@ data class TurnAppActions(
     val onConnectorDeleted: (id: String) -> Unit = {},
     val onConnectorVerified: (id: String, verified: Boolean) -> Unit = { _, _ -> },
     val onConnectorSuggestionsRequested: () -> Unit = {},
+    /** Links the open building's C block floors (both staircases and the lift) from the bundled landing table. */
+    val onCBlockLinkRequested: () -> Unit = {},
     /** Saves the open building's floor elevations (floor id -> metres; all null clears them). */
     val onFloorElevationsSaved: (Map<String, Double?>) -> Unit = {},
     /** Saves (or with null removes) a floor's alignment onto another floor (floor id, alignment). */

@@ -127,6 +127,7 @@ class MainActivity : ComponentActivity() {
                     onConnectorDeleted = runtimeViewModel::deleteConnector,
                     onConnectorVerified = runtimeViewModel::setConnectorVerified,
                     onConnectorSuggestionsRequested = runtimeViewModel::suggestConnectors,
+                    onCBlockLinkRequested = runtimeViewModel::linkCBlock,
                     onFloorElevationsSaved = runtimeViewModel::saveFloorElevations,
                     onFloorAlignmentSaved = runtimeViewModel::saveFloorAlignment,
                     onModeChanged = { mode ->
