@@ -19,7 +19,7 @@ data class FloorConnector(
 }
 
 /** What "Link C block automatically" did: [created] new links ([estimated] of them at estimated landings). */
-data class CBlockLinkResult(val cBlockFloors: Int, val created: Int, val estimated: Int, val problems: List<String>, val heightsSet: Boolean, val storeyMetres: Double = 3.81) {
+data class CBlockLinkResult(val cBlockFloors: Int, val created: Int, val estimated: Int, val problems: List<String>, val heightsSet: Boolean, val storeyMetres: Double = 3.81, val storeySigmaMetres: Double = 0.15) {
     fun message(): String = buildString {
         append(when {
             cBlockFloors < 2 -> "Add at least two C block floors first"
@@ -27,7 +27,7 @@ data class CBlockLinkResult(val cBlockFloors: Int, val created: Int, val estimat
             else -> "Linked C block: $created new link${if (created == 1) "" else "s"}"
         })
         if (estimated > 0) append(" · $estimated at estimated spots, check them on site")
-        if (heightsSet) append(String.format(java.util.Locale.ROOT, " · floor heights set to %.2f m per storey", storeyMetres))
+        if (heightsSet) append(String.format(java.util.Locale.ROOT, " · floor heights set to %.2f ± %.2f m per storey", storeyMetres, storeySigmaMetres))
         if (problems.isNotEmpty()) append(" · ${problems.size} skipped: ${problems.first()}")
     }
 }
@@ -113,8 +113,8 @@ class ConnectorRepository(private val database: TurnDatabase, private val projec
             created++; if (p.estimated) estimated++
         }
         val heightsSet = entities.size >= 2 && cBlock.size == entities.size && entities.all { it.elevationMetres == null }
-        if (heightsSet) projects.setFloorElevations(venueId, CBlockLinks.elevations(building, table), now)
-        CBlockLinkResult(cBlock.size, created, estimated, problems, heightsSet, table.storeyMetres)
+        if (heightsSet) projects.setFloorElevations(venueId, CBlockLinks.elevations(building, table), now, CBlockLinks.elevationSigmas(building, table))
+        CBlockLinkResult(cBlock.size, created, estimated, problems, heightsSet, table.storeyMetres, table.storeySigmaMetres)
     }
 
     private fun levelName(floors: List<com.turn.fieldtest.data.local.FloorEntity>, id: String) = floors.firstOrNull { it.id == id }?.name ?: id

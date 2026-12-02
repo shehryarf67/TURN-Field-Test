@@ -119,5 +119,5 @@ object CBlockLinks {
 
     /** Height uncertainty per floor: σ grows with the storeys from the ground floor, σₙ = √n · σ_storey. */
     fun elevationSigmas(floors: List<CBlockFloor>, table: CBlockLinkTable): Map<String, Double> =
-        cBlockFloors(floors, table).values.associate { it.floorId to sqrt(abs(it.level).toDouble()) * table.storeySigmaMetres }
+        cBlockFloors(floors, table).values.associate { it.floorId to Math.round(sqrt(abs(it.level).toDouble()) * table.storeySigmaMetres * 1000.0) / 1000.0 }
 }

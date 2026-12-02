@@ -36,7 +36,7 @@ class SchemaEightMigrationTest {
 
     @Test
     fun schemaEightOnlyAddsNullableFloorColumns() {
-        assertEquals(8, TurnDatabase.SCHEMA_VERSION)
+        assertTrue(TurnDatabase.SCHEMA_VERSION >= 8)
         val seven = entities(7); val eight = entities(8)
         assertEquals(seven.keys, eight.keys, "no table added or removed")
         seven.keys.filter { it != "floors" }.forEach { table ->
@@ -61,7 +61,7 @@ class SchemaEightMigrationTest {
         assertTrue(statements.none { it.contains("NOT NULL") || it.contains("DROP") || it.contains("UPDATE") })
         assertEquals(7, TurnDatabaseMigrations.FROM_7_TO_8.startVersion)
         assertEquals(8, TurnDatabaseMigrations.FROM_7_TO_8.endVersion)
-        assertTrue(TurnDatabaseMigrations.ALL.last() === TurnDatabaseMigrations.FROM_7_TO_8)
-        assertEquals((1..7).toList(), TurnDatabaseMigrations.ALL.map { it.startVersion }, "a migration from every older version")
+        assertTrue(TurnDatabaseMigrations.ALL.any { it === TurnDatabaseMigrations.FROM_7_TO_8 })
+        assertEquals((1 until TurnDatabase.SCHEMA_VERSION).toList(), TurnDatabaseMigrations.ALL.map { it.startVersion }, "a migration from every older version")
     }
 }

@@ -51,6 +51,33 @@ class HomeTestingToolsUiTest {
         compose.runOnIdle { assertEquals(mapOf("f-Ground" to 0.0, "f-Upstairs" to 2.7), heights) }
     }
 
+    @Test fun cBlockHeightsDefaultTo381WithAnUncertaintyThatGrowsPerStorey() {
+        val s = house().apply {
+            projects = listOf(summary("C-GF", 0), summary("C-F1", 1), summary("C-F2", 2))
+            buildingFloorMaps = mapOf("f-C-GF" to saved("C-GF", 0), "f-C-F1" to saved("C-F1", 1), "f-C-F2" to saved("C-F2", 2))
+            activeProject = ProjectContext("home", "f-C-GF")
+        }
+        var heights: Map<String, Double?>? = null; var sigmas: Map<String, Double?>? = null
+        compose.setContent { TurnApp(s, TurnAppActions(onFloorHeightsSaved = { h, sd -> heights = h; sigmas = sd })) }
+        compose.onNodeWithText("Fill all floors").performScrollTo().performClick() // C block default 3.81 m
+        compose.onNodeWithText("Save heights").performScrollTo().assertIsEnabled().performClick()
+        compose.runOnIdle {
+            assertEquals(7.62, heights!!.getValue("f-C-F2")!!, 1e-9)
+            assertEquals(0.0, sigmas!!.getValue("f-C-GF")!!, 1e-9)
+            assertEquals(0.15, sigmas!!.getValue("f-C-F1")!!, 1e-9)
+            assertEquals(0.212, sigmas!!.getValue("f-C-F2")!!, 1e-9)
+        }
+    }
+
+    @Test fun anEmptyUncertaintySavesHeightsOnly() {
+        var sigmas: Map<String, Double?>? = null
+        compose.setContent { TurnApp(house(), TurnAppActions(onFloorHeightsSaved = { _, sd -> sigmas = sd })) }
+        compose.onNodeWithText("± uncertainty (m)").assertExists()
+        compose.onNodeWithText("Fill all floors").performScrollTo().performClick()
+        compose.onNodeWithText("Save heights").performScrollTo().performClick()
+        compose.runOnIdle { assertTrue(sigmas!!.values.all { it == null }) }
+    }
+
     @Test fun twoPointsOnEachFloorAlignThem() {
         var saved: Pair<String, FloorAlignment?>? = null
         compose.setContent { TurnApp(house(), TurnAppActions(onFloorAlignmentSaved = { id, a -> saved = id to a })) }

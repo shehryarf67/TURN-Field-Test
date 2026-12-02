@@ -57,6 +57,8 @@ object FloorDetectionOverrides {
             { it.vertical.minimumFloorFraction }) { c, v -> c.copy(vertical = c.vertical.copy(minimumFloorFraction = v)) },
         spec("vertical.integerTolerance", "Vertical events", "Ambiguous beyond this share of a storey", "", 0.1, 0.5,
             { it.vertical.integerTolerance }) { c, v -> c.copy(vertical = c.vertical.copy(integerTolerance = v)) },
+        spec("vertical.heightSigmaMetres", "Vertical events", "Barometer error per ride (when floor heights have ± uncertainty)", "m", 0.1, 1.5,
+            { it.vertical.heightSigmaMetres }) { c, v -> c.copy(vertical = c.vertical.copy(heightSigmaMetres = v)) },
         spec("vertical.enterRateMps", "Vertical events", "Start moving at vertical speed", "m/s", 0.05, 0.5,
             { it.vertical.enterRateMps }) { c, v -> c.copy(vertical = c.vertical.copy(enterRateMps = v)) },
         spec("vertical.exitRateMps", "Vertical events", "Settle below vertical speed", "m/s", 0.01, 0.3,

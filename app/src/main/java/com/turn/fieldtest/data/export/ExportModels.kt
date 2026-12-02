@@ -123,8 +123,8 @@ data class TurnDatabaseExport(
     }
 
     companion object {
-        /** 5: floors carry elevationMetres and frameAlignmentJson (schema 8); older exports import with both null. */
-        const val CURRENT_EXPORT_SCHEMA = 5
+        /** 5: floors carry elevationMetres and frameAlignmentJson (schema 8); 6: elevationSigmaMetres (schema 9). Older exports import with them null. */
+        const val CURRENT_EXPORT_SCHEMA = 6
     }
 }
 

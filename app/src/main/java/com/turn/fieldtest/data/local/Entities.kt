@@ -23,6 +23,11 @@ data class VenueEntity(
     val notes: String? = null,
     val createdAtEpochMillis: Long,
     val updatedAtEpochMillis: Long,
+    /** Schema 9: the building's location for the optional "not in this building" GPS check; null = not set. */
+    val latitude: Double? = null,
+    val longitude: Double? = null,
+    /** Schema 9: how far from [latitude]/[longitude] still counts as in the building (metres); null = 300 m default. */
+    val locationRadiusMetres: Double? = null,
 )
 
 @Entity(
@@ -57,6 +62,11 @@ data class FloorEntity(
      * endpoints; tracking and routing never read it.
      */
     val frameAlignmentJson: String? = null,
+    /**
+     * Schema 9: uncertainty (1 σ, metres) of [elevationMetres], e.g. 0.15 m per storey accumulated from the ground
+     * floor. When every floor of a session has one, floor changes are judged by likelihood; null keeps today's rule.
+     */
+    val elevationSigmaMetres: Double? = null,
 )
 
 @Entity(

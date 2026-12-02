@@ -125,7 +125,7 @@ fun FloorLinksScreen(state: TurnAppState, actions: TurnAppActions) {
         Text("Optional extras", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         Text("Both help a home where floors are lower than an office building, or were mapped separately with the phone. Navigation works without them.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        FloorHeightsCard(state, floors, !locked, actions.onFloorElevationsSaved)
+        FloorHeightsCard(state, floors, !locked, actions.onFloorHeightsSaved)
         AlignFloorsCard(floors, alignments, !locked) { aligning = true }
     }
 }
@@ -164,6 +164,14 @@ private fun linkAlignmentNote(c: FloorConnector, alignments: Map<String, FloorAl
     return FloorLinkAlignment.check(c.kind, MetricPoint(c.entity.fromXMetres, c.entity.fromYMetres), MetricPoint(c.entity.toXMetres, c.entity.toYMetres), t)
 }
 
+/** The per-storey σ behind saved per-floor uncertainties (σₙ = √n · σ from the floor nearest 0 m), or null when unset. */
+internal fun storeySigmaOf(levels: Map<String, Int>, elevations: Map<String, Double?>, sigmas: Map<String, Double?>): Double? {
+    if (levels.isEmpty() || levels.keys.any { sigmas[it] == null || elevations[it] == null }) return null
+    val ref = levels.keys.minBy { kotlin.math.abs(elevations.getValue(it)!!) }.let { levels.getValue(it) }
+    return levels.entries.filter { it.value != ref }.map { sigmas.getValue(it.key)!! / kotlin.math.sqrt(kotlin.math.abs(it.value - ref).toDouble()) }
+        .maxOrNull() ?: 0.0
+}
+
 /** Fixed-format metres for text fields: locale-independent, no trailing zeros beyond two decimals. */
 private fun metres(value: Double) = String.format(java.util.Locale.ROOT, "%.2f", value)
 
@@ -172,30 +180,48 @@ private fun metres(value: Double) = String.format(java.util.Locale.ROOT, "%.2f",
  * the building's real storeys (a 2.7 m house storey is one floor, not 0.77 of a standard 3.5 m one).
  */
 @Composable
-private fun FloorHeightsCard(state: TurnAppState, floors: List<ProjectSummary>, enabled: Boolean, onSave: (Map<String, Double?>) -> Unit) {
+private fun FloorHeightsCard(state: TurnAppState, floors: List<ProjectSummary>, enabled: Boolean,
+    onSave: (Map<String, Double?>, Map<String, Double?>) -> Unit) {
     val saved = floors.associate { it.floorId to state.buildingFloorMaps[it.floorId]?.floor?.elevationMetres }
-    var storey by remember { mutableStateOf("2.7") }
-    var inputs by remember(saved) { mutableStateOf(saved.mapValues { (_, v) -> v?.let(::metres).orEmpty() }) }
+    val savedSigma = floors.associate { it.floorId to state.buildingFloorMaps[it.floorId]?.floor?.elevationSigmaMetres }
     val levels = floors.associate { it.floorId to it.floorLevel }
+    val cBlock = floors.count { CBlockLinks.isCBlockFloor(it.floorName, null) } >= 2
+    var storey by remember { mutableStateOf(if (cBlock) "3.81" else "2.7") }
+    // The per-storey uncertainty behind the saved per-floor values (σₙ = √n · σ), or the C block default.
+    var spread by remember(savedSigma) { mutableStateOf(storeySigmaOf(levels, saved, savedSigma)?.let(::metres) ?: if (cBlock) "0.15" else "") }
+    var inputs by remember(saved) { mutableStateOf(saved.mapValues { (_, v) -> v?.let(::metres).orEmpty() }) }
     val names = floors.associate { it.floorId to it.floorName }
     val parsed = inputs.mapValues { (_, v) -> v.trim().toDoubleOrNull() }
     val anyTyped = inputs.values.any { it.isNotBlank() }
+    val spreadValue = spread.trim().toDoubleOrNull()
     val error = when {
         !anyTyped -> null
         inputs.any { (_, v) -> v.isNotBlank() && v.trim().toDoubleOrNull() == null } -> "Enter heights as numbers in metres, e.g. 2.7"
+        spread.isNotBlank() && (spreadValue == null || FloorElevations.sigmaError(spreadValue) != null) -> "Enter the ± uncertainty in metres (0-3), e.g. 0.15, or leave it empty"
         else -> FloorElevations.validationError(levels, parsed, names)
     }
+    val sigmas: Map<String, Double?> = if (spreadValue == null || error != null || !anyTyped) levels.mapValues { null }
+        else FloorElevations.sigmasFromStorey(levels, parsed, spreadValue).mapValues { (_, v) -> Math.round(v * 1000.0) / 1000.0 }
     PremiumCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(0.dp)) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Floor heights", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Text("How high each floor is above the ground floor (a typical house storey is about 2.7 m). TURN uses it to recognise when you've gone up or down a floor; if unset it assumes 3.5 m per floor.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("± uncertainty: how far each storey could be off, e.g. 0.15 m for steps counted by hand. It adds up over several floors, " +
+                "and close calls stay open until the stairs, lift or Wi-Fi settle them. Leave it empty to judge as before.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(if (saved.values.all { it == null }) "Not set · standard 3.5 m storeys"
-                else "Set · " + floors.sortedBy { it.floorLevel }.joinToString(" · ") { "${levelBadge(it.floorLevel)} ${saved[it.floorId]?.let(::metres) ?: "?"} m" },
+                else "Set · " + floors.sortedBy { it.floorLevel }.joinToString(" · ") { "${levelBadge(it.floorLevel)} ${saved[it.floorId]?.let(::metres) ?: "?"} m" } +
+                    (storeySigmaOf(levels, saved, savedSigma)?.let { " · ± ${metres(it)} m per storey" } ?: ""),
                 style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(storey, { storey = it.filter { c -> c.isDigit() || c == '.' }.take(5) }, label = { Text("Storey height (m)") },
                     singleLine = true, modifier = Modifier.weight(1f))
+                OutlinedTextField(spread, { spread = it.filter { c -> c.isDigit() || c == '.' }.take(5) }, label = { Text("± uncertainty (m)") },
+                    singleLine = true, modifier = Modifier.weight(1f))
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Spacer(Modifier.weight(1f))
                 OutlinedButton(onClick = {
                     storey.toDoubleOrNull()?.let { h -> runCatching { FloorElevations.fromStoreyHeight(levels, h) }.getOrNull() }
                         ?.let { e -> inputs = e.mapValues { (_, v) -> metres(v) } }
@@ -209,9 +235,9 @@ private fun FloorHeightsCard(state: TurnAppState, floors: List<ProjectSummary>, 
             }
             error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { onSave(parsed) }, enabled = enabled && anyTyped && error == null && parsed != saved,
+                Button(onClick = { onSave(parsed, sigmas) }, enabled = enabled && anyTyped && error == null && (parsed != saved || sigmas != savedSigma),
                     modifier = Modifier.weight(1f), shape = CircleShape) { Text("Save heights") }
-                OutlinedButton(onClick = { onSave(saved.mapValues { null }) }, enabled = enabled && saved.values.any { it != null },
+                OutlinedButton(onClick = { onSave(saved.mapValues { null }, saved.mapValues { null }) }, enabled = enabled && saved.values.any { it != null },
                     modifier = Modifier.weight(1f), shape = CircleShape) { Text("Clear heights") }
             }
         }

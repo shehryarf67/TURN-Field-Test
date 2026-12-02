@@ -60,7 +60,7 @@ abstract class TurnDatabase : RoomDatabase() {
     abstract fun floorTransitionEventDao(): FloorTransitionEventDao
 
     companion object {
-        const val SCHEMA_VERSION = 8
+        const val SCHEMA_VERSION = 9
         const val DATABASE_NAME = "turn-field-test.db"
 
         fun build(context: Context, databaseName: String = DATABASE_NAME): TurnDatabase =
@@ -146,5 +146,17 @@ object TurnDatabaseMigrations {
             db.execSQL("ALTER TABLE `floors` ADD COLUMN `frameAlignmentJson` TEXT")
         }
     }
-    val ALL: Array<Migration> = arrayOf(FROM_1_TO_2,FROM_2_TO_3,FROM_3_TO_4,FROM_4_TO_5,FROM_5_TO_6,FROM_6_TO_7,FROM_7_TO_8)
+    /**
+     * Additive: the uncertainty of each floor's elevation, and an optional building location for the "not in this
+     * building" GPS check. Existing rows keep NULL (today's floor judging, no GPS check).
+     */
+    val FROM_8_TO_9 = object : Migration(8, 9) {
+        override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `floors` ADD COLUMN `elevationSigmaMetres` REAL")
+            db.execSQL("ALTER TABLE `venues` ADD COLUMN `latitude` REAL")
+            db.execSQL("ALTER TABLE `venues` ADD COLUMN `longitude` REAL")
+            db.execSQL("ALTER TABLE `venues` ADD COLUMN `locationRadiusMetres` REAL")
+        }
+    }
+    val ALL: Array<Migration> = arrayOf(FROM_1_TO_2,FROM_2_TO_3,FROM_3_TO_4,FROM_4_TO_5,FROM_5_TO_6,FROM_6_TO_7,FROM_7_TO_8,FROM_8_TO_9)
 }

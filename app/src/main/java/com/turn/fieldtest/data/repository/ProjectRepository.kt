@@ -168,7 +168,8 @@ class ProjectRepository(private val database: TurnDatabase) {
                 }
                 floors.deleteFloor(slot)
             }
-            floors.moveFloor(source.floorId, targetVenue, name, level, slot?.elevationMetres ?: floor.elevationMetres, now)
+            val heightFrom = if (slot?.elevationMetres != null) slot else floor
+            floors.moveFloor(source.floorId, targetVenue, name, level, heightFrom.elevationMetres, heightFrom.elevationSigmaMetres, now)
             records.surveys(source.venueId, targetVenue)
             records.positioning(source.venueId, targetVenue)
             records.testRuns(source.venueId, targetVenue)
@@ -190,7 +191,7 @@ class ProjectRepository(private val database: TurnDatabase) {
      * Saves every floor's elevation in one building (schema 8). Either all are null (cleared: nominal storey height)
      * or every floor of the building gets a valid elevation ([FloorElevations.validationError]).
      */
-    suspend fun setFloorElevations(venueId: String, elevations: Map<String, Double?>, now: Long) = database.withTransaction {
+    suspend fun setFloorElevations(venueId: String, elevations: Map<String, Double?>, now: Long, sigmas: Map<String, Double?> = emptyMap()) = database.withTransaction {
         val floors = database.floorPlanDao().observeFloors(venueId).first()
         require(elevations.keys.all { id -> floors.any { it.id == id } }) { "A floor is not part of this building" }
         val values = floors.associate { it.id to elevations[it.id] }
@@ -198,8 +199,11 @@ class ProjectRepository(private val database: TurnDatabase) {
             FloorElevations.validationError(floors.associate { it.id to it.levelNumber }, values, floors.associate { it.id to it.name })
                 ?.let { throw IllegalArgumentException(it) }
         }
-        floors.filter { it.elevationMetres != values[it.id] }
-            .forEach { repositories.floorPlans.save(it.copy(elevationMetres = values[it.id], updatedAtEpochMillis = now)) }
+        // Schema 9: an uncertainty belongs to a height; cleared heights clear it too.
+        val sigma = floors.associate { f -> f.id to sigmas[f.id]?.takeIf { values[f.id] != null } }
+        sigma.values.filterNotNull().forEach { s -> FloorElevations.sigmaError(s)?.let { throw IllegalArgumentException(it) } }
+        floors.filter { it.elevationMetres != values[it.id] || it.elevationSigmaMetres != sigma[it.id] }
+            .forEach { repositories.floorPlans.save(it.copy(elevationMetres = values[it.id], elevationSigmaMetres = sigma[it.id], updatedAtEpochMillis = now)) }
     }
 
     /**

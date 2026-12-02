@@ -128,7 +128,8 @@ class MainActivity : ComponentActivity() {
                     onConnectorVerified = runtimeViewModel::setConnectorVerified,
                     onConnectorSuggestionsRequested = runtimeViewModel::suggestConnectors,
                     onCBlockLinkRequested = runtimeViewModel::linkCBlock,
-                    onFloorElevationsSaved = runtimeViewModel::saveFloorElevations,
+                    onFloorElevationsSaved = { runtimeViewModel.saveFloorElevations(it) },
+                    onFloorHeightsSaved = runtimeViewModel::saveFloorElevations,
                     onFloorAlignmentSaved = runtimeViewModel::saveFloorAlignment,
                     onModeChanged = { mode ->
                         runtimeViewModel.setMode(mode)

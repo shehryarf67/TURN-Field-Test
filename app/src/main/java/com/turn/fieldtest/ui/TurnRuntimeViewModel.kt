@@ -593,10 +593,10 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     /** Saves the open building's floor elevations (all null clears them); the next session start uses them. */
-    fun saveFloorElevations(elevations: Map<String, Double?>) {
+    fun saveFloorElevations(elevations: Map<String, Double?>, sigmas: Map<String, Double?> = emptyMap()) {
         val venueId = appState.activeProject?.venueId ?: return
         connectorAction("Saving floor heights…") {
-            projects.setFloorElevations(venueId, elevations, System.currentTimeMillis())
+            projects.setFloorElevations(venueId, elevations, System.currentTimeMillis(), sigmas)
             refreshFloorLinks(withFloorMaps = true)
             if (elevations.values.all { it == null }) "Floor heights cleared · standard 3.5 m storeys"
             else "Floor heights saved · used from the next tracking session"

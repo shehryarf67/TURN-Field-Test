@@ -114,6 +114,8 @@ class FloorTrackingCoordinator(
     private var vetoFloor: String? = null
     private var vetoCount = 0
     private var lastState: FloorState? = null
+    /** Height of the last applied barometric event, for the per-storey measurement on the next CONFIRMED row. */
+    private var lastAppliedHeight: Double? = null
 
     init {
         val json = Json.encodeToString(FloorDetectionConfig.serializer(), config)
@@ -334,7 +336,9 @@ class FloorTrackingCoordinator(
         if (result.changedFrom != null) {
             lastEventFloors = null
             emit(FloorTrackingEventType.CONFIRMED, nowNanos, fromFloorId = result.changedFrom, toFloorId = result.floorId,
-                floorVoteAfter = result.vote)
+                floorVoteAfter = result.vote,
+                detail = storeyMeasurement(result.changedFrom, result.floorId, lastAppliedHeight))
+            lastAppliedHeight = null
         }
         if (result.state == FloorState.UNCERTAIN && lastState != FloorState.UNCERTAIN) {
             emit(FloorTrackingEventType.UNCERTAIN, nowNanos, toFloorId = result.floorId, floorVoteAfter = result.vote,
@@ -349,7 +353,20 @@ class FloorTrackingCoordinator(
 
     // ----- internals ---------------------------------------------------------------------------------------
 
+    /**
+     * Barometer self-calibration data: the measured height per storey of a confirmed barometric floor change, e.g.
+     * "measured 7.58 m over 2 storeys = 3.79 m per storey", so replays can refine the storey height and its ±. Empty
+     * without a barometric height (dwell cues, Wi-Fi), so those rows read as before.
+     */
+    private fun storeyMeasurement(from: String, to: String, height: Double?): String {
+        val storeys = abs((topology.levels[to] ?: return "") - (topology.levels[from] ?: return ""))
+        if (height == null || storeys == 0) return ""
+        return String.format(java.util.Locale.ROOT, "measured %.2f m over %d storey%s = %.2f m per storey",
+            height, storeys, if (storeys == 1) "" else "s", abs(height) / storeys)
+    }
+
     private fun applied(tsNanos: Long, filter: ParticleFilter, floors: Set<Int>, heightDelta: Double?) {
+        lastAppliedHeight = heightDelta
         pending = null
         barometer.driftCompensationHeld = false
         if (barometer.latestHpa != null) barometer.anchor(tsNanos.coerceAtLeast(0L))
@@ -387,6 +404,7 @@ class FloorTrackingCoordinator(
         cues.reset()
         decision.reset(floorId, nowNanos)
         lastEventFloors = null
+        lastAppliedHeight = null
         resetWifiCounts()
     }
 

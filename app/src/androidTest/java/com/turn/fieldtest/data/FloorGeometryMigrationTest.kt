@@ -46,6 +46,40 @@ class FloorGeometryMigrationTest {
         migrated.close()
     }
 
+    @Test fun versionEightMigratesAdditivelyToNineWithNoUncertainty() {
+        helper.createDatabase(name, 8).apply {
+            execSQL("INSERT INTO venues (id,name,createdAtEpochMillis,updatedAtEpochMillis) VALUES ('v','Home',1,1)")
+            listOf("g" to 0, "f1" to 1).forEach { (id, level) ->
+                execSQL("INSERT INTO floors (id,venueId,name,levelNumber,widthMetres,heightMetres,originXMetres,originYMetres,imageYAxisPointsDown,createdAtEpochMillis,updatedAtEpochMillis,elevationMetres) VALUES ('$id','v','$id',$level,10,8,0,0,1,1,1,${level * 3.81})")
+            }
+            close()
+        }
+        val migrated = helper.runMigrationsAndValidate(name, 9, true, TurnDatabaseMigrations.FROM_8_TO_9)
+        migrated.query("SELECT elevationMetres, elevationSigmaMetres FROM floors ORDER BY levelNumber").use {
+            assertEquals(2, it.count)
+            assertTrue(it.moveToFirst()); assertEquals(0.0, it.getDouble(0), 1e-9); assertTrue(it.isNull(1))
+            assertTrue(it.moveToNext()); assertEquals(3.81, it.getDouble(0), 1e-9); assertTrue(it.isNull(1))
+        }
+        migrated.query("SELECT name, latitude, longitude, locationRadiusMetres FROM venues").use {
+            assertTrue(it.moveToFirst()); assertEquals("Home", it.getString(0)); assertTrue(it.isNull(1) && it.isNull(2) && it.isNull(3))
+        }
+        migrated.close()
+    }
+
+    @Test fun uncertaintiesRoundTripAndClearWithTheirHeights() = runBlocking {
+        val database = TurnDatabase.build(context, name).also { db = it }
+        database.venueDao().upsert(VenueEntity("v", "C block", createdAtEpochMillis = 1, updatedAtEpochMillis = 1))
+        listOf("g" to 0, "f1" to 1).forEach { (id, level) ->
+            database.floorPlanDao().upsertFloor(FloorEntity(id, "v", id, level, 10.0, 8.0, createdAtEpochMillis = 1, updatedAtEpochMillis = 1))
+        }
+        val projects = ProjectRepository(database)
+        projects.setFloorElevations("v", mapOf("g" to 0.0, "f1" to 3.81), 2, mapOf("g" to 0.0, "f1" to 0.15))
+        assertEquals(0.15, database.floorPlanDao().getFloor("f1")!!.elevationSigmaMetres!!, 1e-12)
+        assertTrue(runCatching { projects.setFloorElevations("v", mapOf("g" to 0.0, "f1" to 3.81), 3, mapOf("f1" to -1.0)) }.isFailure)
+        projects.setFloorElevations("v", mapOf("g" to null, "f1" to null), 4, mapOf("g" to 0.0, "f1" to 0.15))
+        assertNull(database.floorPlanDao().getFloor("f1")!!.elevationSigmaMetres)
+    }
+
     @Test fun elevationsAndAlignmentsRoundTripThroughTheRepository() = runBlocking {
         val database = TurnDatabase.build(context, name).also { db = it }
         database.venueDao().upsert(VenueEntity("v", "Home", createdAtEpochMillis = 1, updatedAtEpochMillis = 1))

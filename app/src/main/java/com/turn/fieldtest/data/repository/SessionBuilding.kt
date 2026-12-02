@@ -93,7 +93,8 @@ fun assembleSessionBuilding(
         skippedFloors = skipped,
         linkCount = connectors.size,
         startLinkIds = startLinks,
-        elevations = FloorElevations.of(ids.associateWith { levels.getValue(it) }, ids.associateWith { usable.getValue(it).floor.elevationMetres }),
+        elevations = FloorElevations.of(ids.associateWith { levels.getValue(it) }, ids.associateWith { usable.getValue(it).floor.elevationMetres },
+            ids.associateWith { usable.getValue(it).floor.elevationSigmaMetres }),
     )
 }
 

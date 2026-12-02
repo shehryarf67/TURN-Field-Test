@@ -41,6 +41,8 @@ data class TurnAppActions(
     val onCBlockLinkRequested: () -> Unit = {},
     /** Saves the open building's floor elevations (floor id -> metres; all null clears them). */
     val onFloorElevationsSaved: (Map<String, Double?>) -> Unit = {},
+    /** Saves heights with their ± uncertainties (floor id -> σ metres; all null = none). Defaults to [onFloorElevationsSaved]. */
+    val onFloorHeightsSaved: (Map<String, Double?>, Map<String, Double?>) -> Unit = { heights, _ -> onFloorElevationsSaved(heights) },
     /** Saves (or with null removes) a floor's alignment onto another floor (floor id, alignment). */
     val onFloorAlignmentSaved: (String, com.turn.fieldtest.core.FloorAlignment?) -> Unit = { _, _ -> },
     val onMagneticWalkStarted: (fromPointId: String, toPointId: String) -> Unit = { _, _ -> },

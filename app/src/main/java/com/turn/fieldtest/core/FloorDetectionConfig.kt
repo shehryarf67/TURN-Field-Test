@@ -130,8 +130,17 @@ data class VerticalMotionConfig(
     val returnToStartMetres: Double = 0.5,
     /** Converts the smoothed pressure to height; equals the tracker's, so segments do not depend on its anchor. */
     val scaleHeightMetres: Double = 8434.0,
+    /**
+     * Barometric height error of one ride (1 σ), used only when every floor's height has an uncertainty
+     * ([FloorElevations.sigmaMetres]); otherwise floor counts follow [integerTolerance] as before.
+     */
+    val heightSigmaMetres: Double = 0.4,
+    /** With uncertainties, candidate floors at least this share of the best likelihood are kept (close calls stay two). */
+    val candidateRelativeLikelihood: Double = 0.25,
 ) {
     init {
+        require(heightSigmaMetres > 0.0)
+        require(candidateRelativeLikelihood in 0.0..1.0)
         require(floorHeightMetres > 0.0)
         require(scaleHeightMetres > 0.0)
         require(rateWindowSeconds in 1.0..30.0)

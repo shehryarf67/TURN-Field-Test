@@ -3,8 +3,10 @@ package com.turn.fieldtest.core
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.exp
 import kotlin.math.floor
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /**
  * Floor counts for a barometric height change of [floors] storeys (unsigned): null when it is below
@@ -35,6 +37,12 @@ fun floorCountCandidates(floors: Double, config: VerticalMotionConfig): Set<Int>
 class FloorElevations private constructor(
     val elevationMetres: Map<String, Double>,
     val levels: Map<String, Int>,
+    /**
+     * Schema 9: the uncertainty (1 σ, metres) of each floor's elevation, or null when any floor has none. With it a
+     * vertical event is judged with a Gaussian likelihood per candidate floor ([candidates]); without it, by the
+     * nominal-storey rounding rule exactly as before (parity).
+     */
+    val sigmaMetres: Map<String, Double>? = null,
 ) {
     /** (elevation, level) of every floor, lowest first: the piecewise-linear "level at height" curve. */
     private val curve: List<Pair<Double, Double>> = levels.keys.sortedBy { levels.getValue(it) }
@@ -68,14 +76,45 @@ class FloorElevations private constructor(
      * are ignored): the union of [floorCountCandidates] per start floor, or null when no start floor sees a floor-sized
      * change.
      */
-    fun candidates(fromFloorIds: Collection<String>, heightDeltaMetres: Double, config: VerticalMotionConfig): Set<Int>? =
-        fromFloorIds.filter { it in elevationMetres }.distinct()
+    fun candidates(fromFloorIds: Collection<String>, heightDeltaMetres: Double, config: VerticalMotionConfig): Set<Int>? {
+        val rounded = fromFloorIds.filter { it in elevationMetres }.distinct()
             .mapNotNull { floorCountCandidates(floorsFor(it, heightDeltaMetres), config) }
             .flatten().toSortedSet().ifEmpty { null }
+        if (sigmaMetres == null || rounded == null) return rounded
+        return gaussianCandidates(fromFloorIds, heightDeltaMetres, config) ?: rounded
+    }
 
-    /** "F0=0.00, F1=2.70" (lowest first), for the CONFIG event. */
+    /**
+     * Floor counts by likelihood when every floor has a σ: for each start floor s and each floor ℓ in the direction
+     * of travel, N(Δh; elev(ℓ) − elev(s), √(σ_baro² + σ_ℓ² + σ_s²)). Candidates within [VerticalMotionConfig.
+     * candidateRelativeLikelihood] of the best are kept, so a close call stays two candidates for the particle filter,
+     * links and Wi-Fi to settle. Null when no floor lies in that direction (the rounding rule then applies).
+     */
+    fun gaussianCandidates(fromFloorIds: Collection<String>, heightDeltaMetres: Double, config: VerticalMotionConfig): Set<Int>? {
+        val sigma = sigmaMetres ?: return null
+        if (!heightDeltaMetres.isFinite() || heightDeltaMetres == 0.0) return null
+        val scored = fromFloorIds.filter { it in elevationMetres }.distinct().flatMap { start ->
+            levels.keys.filter { it != start && expectedHeight(start, it) * heightDeltaMetres > 0.0 }.map { target ->
+                val sd = sqrt(config.heightSigmaMetres * config.heightSigmaMetres + sigma.getValue(target).let { it * it } +
+                    sigma.getValue(start).let { it * it })
+                val z = (heightDeltaMetres - expectedHeight(start, target)) / sd
+                abs(levels.getValue(target) - levels.getValue(start)) to exp(-0.5 * z * z) / sd
+            }
+        }
+        val best = scored.maxOfOrNull { it.second } ?: return null
+        if (best <= 0.0) return null
+        return scored.filter { it.second >= config.candidateRelativeLikelihood * best }.map { it.first }.toSortedSet().ifEmpty { null }
+    }
+
+    /** σ between two floors for display: √(σ_a² + σ_b²), or null without uncertainties. */
+    fun sigmaBetween(a: String, b: String): Double? = sigmaMetres?.let { s -> sqrt(s.getValue(a).let { it * it } + s.getValue(b).let { it * it }) }
+
+    /** "F0=0.00, F1=2.70" (lowest first), for the CONFIG event; "F1=2.70±0.15" once floors carry an uncertainty. */
     fun describe(): String = levels.keys.sortedBy { levels.getValue(it) }
-        .joinToString(", ") { String.format(Locale.ROOT, "%s=%.2f", it, elevationMetres.getValue(it)) }
+        .joinToString(", ") { id ->
+            String.format(Locale.ROOT, "%s=%.2f", id, elevationMetres.getValue(id)) +
+                (sigmaMetres?.let { String.format(Locale.ROOT, "±%.2f", it.getValue(id)) } ?: "")
+        }
 
     private fun levelAt(elevation: Double): Double {
         val i = when {
@@ -89,9 +128,9 @@ class FloorElevations private constructor(
     }
 
     override fun equals(other: Any?): Boolean =
-        other is FloorElevations && other.elevationMetres == elevationMetres && other.levels == levels
+        other is FloorElevations && other.elevationMetres == elevationMetres && other.levels == levels && other.sigmaMetres == sigmaMetres
 
-    override fun hashCode(): Int = 31 * elevationMetres.hashCode() + levels.hashCode()
+    override fun hashCode(): Int = 31 * (31 * elevationMetres.hashCode() + levels.hashCode()) + sigmaMetres.hashCode()
 
     override fun toString(): String = "FloorElevations(${describe()})"
 
@@ -104,9 +143,28 @@ class FloorElevations private constructor(
          * Elevations for the floors in [levels], or null (nominal storey height) when there are fewer than two floors
          * or [validationError] finds a problem: a missing elevation on any floor, for example, keeps today's behaviour.
          */
-        fun of(levels: Map<String, Int>, elevations: Map<String, Double?>): FloorElevations? {
+        fun of(levels: Map<String, Int>, elevations: Map<String, Double?>, sigmas: Map<String, Double?> = emptyMap()): FloorElevations? {
             if (levels.size < 2 || validationError(levels, elevations) != null) return null
-            return FloorElevations(levels.keys.associateWith { elevations.getValue(it)!! }, levels.toMap())
+            // Uncertainties count only when every floor has a valid one; otherwise the rounding rule applies as before.
+            val s = levels.keys.associateWith { sigmas[it] }.takeIf { m -> m.values.all { it != null && sigmaError(it) == null } }
+                ?.mapValues { it.value!! }
+            return FloorElevations(levels.keys.associateWith { elevations.getValue(it)!! }, levels.toMap(), s)
+        }
+
+        const val MAX_SIGMA_METRES = 3.0
+
+        /** Why [sigma] cannot be a floor-height uncertainty, or null: 0-3 m. */
+        fun sigmaError(sigma: Double): String? =
+            if (!sigma.isFinite() || sigma < 0.0 || sigma > MAX_SIGMA_METRES) "Uncertainty must be 0-3 m" else null
+
+        /**
+         * Per-floor uncertainties from a per-storey σ: it accumulates over the storeys from the reference floor (the
+         * one nearest elevation 0, e.g. the ground floor), σₙ = √n · σ_storey.
+         */
+        fun sigmasFromStorey(levels: Map<String, Int>, elevations: Map<String, Double?>, storeySigmaMetres: Double): Map<String, Double> {
+            require(sigmaError(storeySigmaMetres) == null) { "Uncertainty must be 0-3 m" }
+            val ref = levels.keys.minByOrNull { abs(elevations[it] ?: Double.MAX_VALUE) }?.let { levels.getValue(it) } ?: 0
+            return levels.mapValues { (_, level) -> sqrt(abs(level - ref).toDouble()) * storeySigmaMetres }
         }
 
         /**

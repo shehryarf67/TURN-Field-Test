@@ -81,6 +81,24 @@ class HouseReplayTest {
     }
 
     @Test
+    fun heightsWithAnUncertaintyJudgeRidesByLikelihoodAndLogTheMeasuredStorey() {
+        val (map, topology) = twoStorey
+        val elevations = FloorElevations.of(mapOf("G" to 0, "F1" to 1), mapOf("G" to 0.0, "F1" to 2.7), mapOf("G" to 0.0, "F1" to 0.15))
+        val harness = FloorReplayHarness(map, topology, elevations = elevations)
+        seeds.forEach { seed ->
+            val walk = SyntheticWalk(seed).arrived("G").walk(3.0, east)
+                .stairs(1, "F1", headingA = east, floorHeightMetres = 2.7)
+                .stand(8.0).walk(3.0, east).stand(4.0).build()
+            val run = harness.replay(walk.trace, ReplayStart("G", MetricPoint(2.0, 4.0)), seed, walk::headingAt)
+            assertEquals(listOf("G", "F1"), run.confirmed.map { it.floorId }, "seed $seed: ${run.describe()}")
+            assertTrue(run.events.first { it.type == FloorTrackingEventType.CONFIG }.detail.endsWith("; elevations=G=0.00±0.00, F1=2.70±0.15"))
+            // Barometer self-calibration data: the confirmed change records the measured height per storey.
+            val confirmed = run.events.single { it.type == FloorTrackingEventType.CONFIRMED }.detail
+            assertTrue(Regex("""measured \d+\.\d\d m over 1 storey = (\d+\.\d\d) m per storey""").find(confirmed)!!.groupValues[1].toDouble() in 2.2..3.2, confirmed)
+        }
+    }
+
+    @Test
     fun anUnderReadClimbIsAFloorOnlyWhenTheStoreyIsKnown() {
         // A 2.6 m storey the barometer reads as 1.7 m: 0.49 of the nominal 3.5 m storey (no event), 0.65 of the real one.
         val (map, topology) = twoStorey

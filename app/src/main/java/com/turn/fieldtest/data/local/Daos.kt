@@ -53,8 +53,8 @@ interface FloorPlanDao {
     @Query("SELECT * FROM floors WHERE id = :floorId")
     suspend fun getFloor(floorId: String): FloorEntity?
 
-    @Query("UPDATE floors SET venueId = :venue, name = :name, levelNumber = :level, elevationMetres = :elevation, updatedAtEpochMillis = :now WHERE id = :floor")
-    suspend fun moveFloor(floor: String, venue: String, name: String, level: Int, elevation: Double?, now: Long)
+    @Query("UPDATE floors SET venueId = :venue, name = :name, levelNumber = :level, elevationMetres = :elevation, elevationSigmaMetres = :elevationSigma, updatedAtEpochMillis = :now WHERE id = :floor")
+    suspend fun moveFloor(floor: String, venue: String, name: String, level: Int, elevation: Double?, elevationSigma: Double?, now: Long)
 
     @Upsert
     suspend fun upsertFloor(floor: FloorEntity)
