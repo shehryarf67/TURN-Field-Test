@@ -134,6 +134,9 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
     private var foreground = false
     private var activeSurvey: SurveySessionEntity? = null
     private var surveyScanSequence = 0L
+    /** Set when Begin collection resumes a partly recorded spot: its fresh scans so far and the next scan sequence. */
+    private var surveyResume: SurveyResume? = null
+    private data class SurveyResume(val freshCount: Int, val nextSequence: Long)
     private var surveyScanJob: Job? = null
     private var liveScanJob: Job? = null
     private val surveyBssids = linkedSetOf<String>()
@@ -488,8 +491,6 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             wifiScanner.stop()
             sensorSource.stop()
             appState.loadDemoMap()
-            appState.surveyAcceptedSnapshots = 8
-            appState.surveyCachedIgnored = 2
         } else {
             appState.clearMapDraft(force = true)
             appState.removeFloorPlanImage(force = true)
@@ -732,6 +733,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         appState.surveyCachedIgnored = 0
         appState.surveyRawObservationCount = 0
         appState.surveyDistinctBssidCount = 0
+        appState.surveyAdvancedFrom = null
         appState.realSurveyAggregates = emptyList()
         appState.surveySessionLabel = "No active survey"
         appState.surveySaveStatus = "Your saved Wi-Fi recordings are kept for navigation and export"
@@ -1069,6 +1071,16 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                 requireSavedMapContext(metadata.referencePointId)
                 val selectedPoint = repositories.floorPlans.referencePoint(metadata.referencePointId)
                     ?: error("Unknown survey reference point ${metadata.referencePointId}")
+                // A partly recorded spot resumes its own session: its scans count, nothing is thrown away.
+                val partial = surveySessionToResume(repositories.surveys.observeSessions(context.venueId).first(), selectedPoint)
+                if (partial != null) {
+                    val snapshots = repositories.surveys.snapshotsForAggregation(partial.id)
+                    surveyResume = SurveyResume(snapshots.count { it.isFresh && it.resultsUpdated },
+                        (snapshots.maxOfOrNull { it.scanSequence } ?: -1L) + 1L)
+                    return@runCatching partial.copy(completionStatus = "COLLECTING", endedAtEpochMillis = null,
+                        targetSnapshotCount = appState.surveyTargetSnapshots.coerceIn(1, 50)).also { repositories.surveys.save(it) }
+                }
+                surveyResume = null
                 SurveySessionEntity(
                     id = "SUR-${UUID.randomUUID()}",
                     venueId = context.venueId,
@@ -1095,9 +1107,11 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                     eventMutex.withLock { finishActiveSurvey("Collection stopped because TURN left the foreground while starting") }
                     return@onSuccess
                 }
-                surveyScanSequence = 0L
+                val resume = surveyResume
+                appState.surveyAdvancedFrom = null
+                surveyScanSequence = resume?.nextSequence ?: 0L
                 surveyBssids.clear()
-                appState.surveyAcceptedSnapshots = 0
+                appState.surveyAcceptedSnapshots = resume?.freshCount ?: 0
                 appState.surveyCachedIgnored = 0
                 appState.surveyRawObservationCount = 0
                 appState.surveyDistinctBssidCount = 0
@@ -1359,6 +1373,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                     }
                 }
                 sessionBuilding = building
+                fingerprintCache = null // read once per session (and again after a survey), not on every scan
                 // Directions between floors use the same frozen building, graphs and links as tracking.
                 sessionRouter = if (coordinator != null) com.turn.fieldtest.core.MultiFloorRouter(sessionGraphs, building.topology,
                     floors = building.metricMap.floors) else null
@@ -1521,22 +1536,27 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
 
     private fun startSurveyScanLoop() {
         surveyScanJob?.cancel()
+        // Recording uses Android's whole foreground budget (a scan every few seconds), not today's even 30 s pacing.
+        wifiScanner.setFastPacing(true)
         surveyScanJob = viewModelScope.launch {
-            while (isActive && foreground && appState.surveyRunning && activeSurvey != null) {
-                val now = System.currentTimeMillis()
-                val next = wifiScanner.state.value.nextPermittedRequestAtEpochMillis
-                if (next != null && next > now) {
-                    val seconds = ((next - now + 999L) / 1_000L).coerceAtLeast(1L)
-                    appState.surveyRuntimeStatus = "Waiting ${seconds}s for Android's next permitted Wi-Fi request; collection remains active"
-                    delay(next - now + 250L)
-                    continue
+            try {
+                while (isActive && foreground && appState.surveyRunning && activeSurvey != null) {
+                    val now = System.currentTimeMillis()
+                    val next = wifiScanner.state.value.nextPermittedRequestAtEpochMillis
+                    if (next != null && next > now) {
+                        // A countdown, one second at a time, with what to do meanwhile.
+                        val seconds = ((next - now + 999L) / 1_000L).coerceAtLeast(1L)
+                        appState.surveyRuntimeStatus = surveyWaitText(seconds, appState.surveyAcceptedSnapshots, appState.surveyTargetSnapshots)
+                        delay(minOf(1_000L, next - now + 250L))
+                        continue
+                    }
+                    requestRealScan("Survey")
+                    val requestedAt = System.currentTimeMillis()
+                    val nextAfterRequest = wifiScanner.state.value.nextPermittedRequestAtEpochMillis
+                    val waitMillis = if (nextAfterRequest == null) 30_000L else (nextAfterRequest - requestedAt).coerceAtLeast(1_000L)
+                    delay(minOf(waitMillis + 250L, 1_000L))
                 }
-                requestRealScan("Survey")
-                val requestedAt = System.currentTimeMillis()
-                val nextAfterRequest = wifiScanner.state.value.nextPermittedRequestAtEpochMillis
-                val waitMillis = if (nextAfterRequest == null) 30_000L else (nextAfterRequest - requestedAt).coerceAtLeast(1_000L)
-                delay(waitMillis + 250L)
-            }
+            } finally { wifiScanner.setFastPacing(false) }
         }
     }
 
@@ -1662,14 +1682,82 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             appState.surveySaveStatus = "Closed ${session.id}; ${aggregates.size} aggregate fingerprint row(s) stored"
             appState.surveyCloseFailed = false
             activeSurvey = null
+            fingerprintCache = null
             appState.sessionLocked = false
             // The session is already saved; a failed badge refresh must not crash the app from a bare launch.
             runCatching { refreshSurveyProgress(ProjectContext(session.venueId, session.floorId)) }
+            advanceToNextSurveySpot(session.referencePointId)
         }.onFailure { failure ->
             appState.surveyRuntimeStatus = "$reason; saving failed. Press Finish to retry."
             appState.surveyCloseFailed = true
             appState.surveySaveStatus = failure.message ?: failure::class.java.simpleName
         }
+    }
+
+    /**
+     * "Apply to all C block floors": a quick floor survey (5 spots) on every C block floor of the open building with
+     * fewer than 5 spots, saved at once. The automatic mapper landing spots that were never recorded are replaced (the
+     * new spots near the stairs and lift take their place); recorded spots are never touched.
+     */
+    fun applyQuickSurveyToCBlock() {
+        val venueId = appState.activeProject?.venueId ?: return
+        if (appState.mode != DataMode.REAL_DEVICE || !projectChangeAllowed() || appState.hasUnsavedMapChanges) {
+            appState.editorStatus = "Save or discard map changes first"; return
+        }
+        appState.projectBusy = true
+        viewModelScope.launch {
+            try {
+                val now = System.currentTimeMillis()
+                val links = connectorRepository.connectors(venueId)
+                val recorded = sessions(venueId).map { it.referencePointId }.toSet()
+                var added = 0; var floorsDone = 0
+                app.database.withTransaction {
+                    app.database.floorPlanDao().observeFloors(venueId).first()
+                        .filter { com.turn.fieldtest.core.CBlockLinks.isCBlockFloor(it.name, com.turn.fieldtest.core.CBlockLinks.mapperVenueId(it.mapperSourceJson)) }
+                        .forEach { f ->
+                            val saved = projects.load(ProjectContext(venueId, f.id), persistRepairs = false)
+                            val floor = runCatching { saved.metricMap().floors.getValue(f.id) }.getOrNull() ?: return@forEach
+                            val (landingSpots, others) = saved.points.partition { isLandingName(it.name) || it.notes?.startsWith("Mapper manual anchor") == true }
+                            val existing = others.map { MetricPoint(it.xMetres, it.yMetres) }
+                            val count = (QUICK_SURVEY_SPOTS - existing.size).coerceAtLeast(0)
+                            if (count == 0) return@forEach
+                            val landings = quickSurveyLandings(f.id, links, landingSpots.map { MetricPoint(it.xMetres, it.yMetres) })
+                            val plan = com.turn.fieldtest.core.QuickSurveyPlanner.plan(floor, saved.nodes.map { it.core() }, saved.edges.map { it.core() },
+                                landings, existing, count)
+                            landingSpots.filter { it.id !in recorded }.forEach { repositories.floorPlans.delete(it) }
+                            val names = saved.points.map { it.name }.toMutableSet()
+                            var n = 1
+                            plan.forEach { spot ->
+                                while ("RP-${n.toString().padStart(2, '0')}" in names) n++
+                                val name = "RP-${n.toString().padStart(2, '0')}"; names += name
+                                app.database.floorPlanDao().upsertReferencePoint(ReferencePointEntity("RP-${UUID.randomUUID()}", f.id, name,
+                                    spot.position.x, spot.position.y, true, notes = "Quick floor survey", updatedAtEpochMillis = now))
+                                added++
+                            }
+                            floorsDone++
+                        }
+                }
+                appState.projects = projects.observeProjects().first()
+                appState.activeProject?.let { loadProject(it) }
+                appState.editorStatus = if (added == 0) "Every C block floor already has $QUICK_SURVEY_SPOTS Wi-Fi spots"
+                    else "Quick survey: $added spots on $floorsDone C block floors · record ${QUICK_SURVEY_SPOTS} per floor in Record Wi-Fi"
+            } catch (error: Exception) {
+                appState.editorStatus = "Quick survey not saved: ${error.message}"
+            } finally { appState.projectBusy = false }
+        }
+    }
+
+    /**
+     * After a spot is saved, select the nearest spot not recorded yet so one Start records it (the map highlights it).
+     * A spot that stayed partly recorded stays selected, so Begin collection resumes it.
+     */
+    private fun advanceToNextSurveySpot(finishedId: String) {
+        if (appState.surveyPointProgress[finishedId]?.status !in setOf("COMPLETED", "LEGACY")) return
+        val recorded = appState.referencePoints.filter { appState.surveyPointProgress[it.id]?.status in setOf("COMPLETED", "LEGACY") }.toSet()
+        val finished = appState.referencePoints.firstOrNull { it.id == finishedId }
+        val next = nextSurveySpot(appState.referencePoints.toList(), recorded, finished) { a, b -> (a.metres - b.metres).getDistance() }
+        appState.surveyAdvancedFrom = finished?.label
+        if (next != null) appState.selectedSurveyReferencePointId = next.id
     }
 
     fun savePilotMap() {
@@ -1875,7 +1963,8 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         val existingPoints = repositories.floorPlans.observeReferencePoints(context.floorId).first()
         val surveySessions = repositories.surveys.observeSessions(context.venueId).first()
         val removedPoints = existingPoints.filter { it.id !in draftIds }
-        val protectedIds = removedPoints.map { it.id }.filter { id -> surveySessions.any { it.referencePointId == id } }
+        // Only finished recordings protect a spot; partial or failed ones are dropped with it (cascade).
+        val protectedIds = removedPoints.map { it.id }.filter { id -> surveySessions.any { it.referencePointId == id && it.completionStatus in setOf("COMPLETED", "LEGACY") } }
         require(protectedIds.isEmpty()) {
             "Cannot remove fingerprinted point(s) ${protectedIds.joinToString()}; export first, then use Delete saved map"
         }
@@ -1961,7 +2050,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             batch.isIndependentFreshScan -> CoreWifiFreshness.FRESH
             else -> CoreWifiFreshness.CACHED
         }
-        val fingerprints = loadPilotFingerprints()
+        val fingerprints = cachedPilotFingerprints()
         if (fingerprints.isEmpty()) {
             appState.realWifiPosition = null
             appState.realWifiFixEpochMillis = null
@@ -2150,6 +2239,16 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             latencyMillis = System.currentTimeMillis() - matchStarted,
             prior = prior?.position,
         )
+    }
+
+    /** Fingerprints of the running session, read once instead of on every live Wi-Fi batch; cleared after a survey. */
+    private var fingerprintCache: Pair<Pair<String, Set<String>>, List<WifiFingerprint>>? = null
+
+    private suspend fun cachedPilotFingerprints(): List<WifiFingerprint> {
+        val context = sessionContext ?: activeContext
+        val key = context.venueId to (sessionBuilding?.floorIds ?: setOf(context.floorId))
+        fingerprintCache?.takeIf { it.first == key }?.let { return it.second }
+        return loadPilotFingerprints().also { fingerprintCache = key to it }
     }
 
     private suspend fun loadPilotFingerprints(): List<WifiFingerprint> {
@@ -2627,7 +2726,16 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                 count, session.targetSnapshotCount, aps)
         }
         if (appState.activeProject == context) appState.surveyPointProgress = values
+        // Every floor of the building, for "C-F3: 5/5 spots recorded" and the building summary.
+        val recordedIds = sessions(context.venueId).filter { it.completionStatus in setOf("COMPLETED", "LEGACY") }.map { it.referencePointId }.toSet()
+        val building = app.database.floorPlanDao().observeFloors(context.venueId).first().map { f ->
+            val points = repositories.floorPlans.observeReferencePoints(f.id).first()
+            FloorSurveyProgress(f.id, f.name, f.levelNumber, points.count { it.id in recordedIds }, points.size)
+        }.sortedBy { it.level }
+        if (appState.activeProject?.venueId == context.venueId) appState.buildingSurveyProgress = building
     }
+
+    private suspend fun sessions(venueId: String) = repositories.surveys.observeSessions(venueId).first()
 
     private fun MetricPoint.toUiOffset() = androidx.compose.ui.geometry.Offset(x.toFloat(), y.toFloat())
 

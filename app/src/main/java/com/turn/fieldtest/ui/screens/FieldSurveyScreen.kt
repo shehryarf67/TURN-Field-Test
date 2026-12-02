@@ -60,8 +60,14 @@ fun FieldSurveyScreen(state: TurnAppState, actions: TurnAppActions) {
             FloorSwitcher(state, actions)
         }
         if (!magneticMode && state.referencePoints.isNotEmpty()) {
-            Text("${surveyed.size} of ${state.referencePoints.size} spots recorded", style = MaterialTheme.typography.labelLarge)
+            Text("${state.floorName}: ${surveyed.size}/${state.referencePoints.size} spots recorded", style = MaterialTheme.typography.labelLarge)
             LinearProgressIndicator(progress = { surveyed.size / state.referencePoints.size.toFloat() }, modifier = Modifier.fillMaxWidth())
+        }
+        if (!magneticMode && state.buildingSurveyProgress.size > 1) buildingSurveySummary(state.buildingSurveyProgress)?.let { summary ->
+            Text(summary + " · " + state.buildingSurveyProgress.filter { it.floorId != state.activeProject?.floorId && it.spots > 0 }
+                .joinToString(" · ") { "${it.floorName} ${it.recorded}/${it.spots}" }, style = MaterialTheme.typography.bodySmall,
+                color = if (state.buildingSurveyProgress.all { it.done }) com.turn.fieldtest.ui.theme.TurnMint else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         }
         NavigationMap(state, Modifier.fillMaxWidth().then(if (shortWindow) Modifier.height(220.dp) else Modifier.weight(1f).heightIn(min = 100.dp)), showReferences = true, roomLabels = true, showMagneticCoverage = magneticMode, onTap = { p, tolerance ->
             val point = if (state.sessionLocked) null else state.referencePoints.minByOrNull { (it.metres - p).getDistance() }
@@ -98,8 +104,8 @@ fun FieldSurveyScreen(state: TurnAppState, actions: TurnAppActions) {
             }
             else Text("${selected.label} · x %.1f m, y %.1f m".format(selected.metres.x, selected.metres.y), style = MaterialTheme.typography.titleMedium)
             if (!state.sessionLocked) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(target, { value -> target = value.filter(Char::isDigit).take(2); target.toIntOrNull()?.let { state.surveyTargetSnapshots = it.coerceIn(1, 50) } },
-                    label = { Text("Scans to take") }, modifier = Modifier.weight(0.4f), singleLine = true)
+                OutlinedTextField(target, { value -> target = value.filter(Char::isDigit).take(2); target.toIntOrNull()?.let { state.surveyTargetSnapshots = it.coerceIn(1, 20) } },
+                    label = { Text("Scans per spot") }, modifier = Modifier.weight(0.4f), singleLine = true)
                 OutlinedTextField(notes, { notes = it }, label = { Text("Notes (optional)") }, modifier = Modifier.weight(0.6f), singleLine = true)
             }
             LinearProgressIndicator(progress = { (freshCount.toFloat() / targetCount.coerceAtLeast(1)).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
@@ -110,13 +116,25 @@ fun FieldSurveyScreen(state: TurnAppState, actions: TurnAppActions) {
                 "COMPLETED" -> "Recorded and saved on this phone"
                 "LEGACY" -> "Recorded with an older version of TURN (number of scans unknown)"
                 null -> "Not recorded yet"
-                else -> "Partly recorded. Tap Begin collection to finish this spot."
+                else -> "Partly recorded (${savedProgress.freshCount} of ${savedProgress.target ?: targetCount}). Tap Start to finish this spot · the scans so far are kept."
             }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            // Auto-advance: the next spot is already selected (and highlighted on the map) after one is saved.
+            val advancedFrom = state.surveyAdvancedFrom
+            if (!collecting && advancedFrom != null && selected != null && selected.id !in surveyed) {
+                com.turn.fieldtest.ui.components.PremiumCard(Modifier.fillMaxWidth()) {
+                    Text("$advancedFrom saved", style = MaterialTheme.typography.labelLarge, color = com.turn.fieldtest.ui.theme.TurnMint, fontWeight = FontWeight.Bold)
+                    Text("Next spot: ${selected.label}, walk there", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text("Stand on the spot and hold the phone normally, then tap Start.", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
             Button(modifier = Modifier.fillMaxWidth().heightIn(min=52.dp), shape=CircleShape, enabled = !state.surveyStarting && !state.projectBusy && !state.liveRunning && selected != null,
                 onClick = {
                     if (state.surveyRunning || state.surveyCloseFailed) actions.onRealSurveyFinished()
                     else selected?.let { actions.onRealSurveyStarted(SurveyCaptureMetadata(it.id, null, null, notes)) }
-                }) { Text(if (state.surveyStarting) "Starting…" else if (state.surveyCloseFailed) "Retry saving" else if (state.surveyRunning) "Finish and save" else "Begin collection") }
+                }) { Text(if (state.surveyStarting) "Starting…" else if (state.surveyCloseFailed) "Retry saving" else if (state.surveyRunning) "Finish and save"
+                    else if (advancedFrom != null && selected != null && selected.id !in surveyed) "I'm at ${selected.label} · Start"
+                    else if (savedProgress != null && savedProgress.status == "PARTIAL") "Start · finish this spot" else "Begin collection") }
             if (!collecting && next != null && (selected == null || selected.id in surveyed)) {
                 val away = selected?.let { (it.metres - next.metres).getDistance() }
                 Text(if (selected != null) "${selected.label} done. Next: ${next.label}" + (away?.let { " · %.1f m away".format(it) } ?: "")

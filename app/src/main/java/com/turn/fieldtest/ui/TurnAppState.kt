@@ -96,6 +96,10 @@ class TurnAppState {
     var initialHeadingDegrees by mutableStateOf(0.0)
     var liveEstimateEpochMillis by mutableStateOf<Long?>(null)
     var surveyPointProgress by mutableStateOf<Map<String, SurveyPointProgress>>(emptyMap())
+    /** Wi-Fi spots recorded on every floor of the open building ("C-F3: 5/5 spots recorded"). */
+    var buildingSurveyProgress by mutableStateOf<List<FloorSurveyProgress>>(emptyList())
+    /** The spot just saved when the survey moved on to the next one ("RP-03 saved · Next spot: RP-04"); null otherwise. */
+    var surveyAdvancedFrom by mutableStateOf<String?>(null)
 
     fun draftNavigationGraph(): NavigationGraph {
         val context = requireNotNull(activeProject)
@@ -306,7 +310,8 @@ class TurnAppState {
     var surveyStarting by mutableStateOf(false)
     var surveyAcceptedSnapshots by mutableIntStateOf(8)
     var surveyCachedIgnored by mutableIntStateOf(2)
-    var surveyTargetSnapshots by mutableIntStateOf(12)
+    /** Scans per Wi-Fi spot (1-20, saved with the preferences): 4 averages out scan-to-scan noise. */
+    var surveyTargetSnapshots by mutableIntStateOf(4)
     var surveyRawObservationCount by mutableIntStateOf(0)
     var surveyDistinctBssidCount by mutableIntStateOf(0)
     var surveySessionLabel by mutableStateOf("No real-device session")
@@ -643,6 +648,27 @@ class TurnAppState {
             else "${proposals.size} suggested points · tap one to add it, or add all"
     }
 
+    /**
+     * "Quick floor survey (5 spots)": enough spread-out spots to tell which floor you are on, one near each staircase
+     * and lift link (about 2 m into the corridor), shown as suggestions for review before Add all.
+     */
+    fun suggestQuickSurvey() {
+        if (!requireMapEditing()) return
+        val context = activeProject ?: return
+        val graph = runCatching { draftNavigationGraph() }.getOrElse {
+            editorStatus = "Draw the walkable area before suggesting Wi-Fi spots"; return
+        }
+        val spots = referencePoints.map { it to MetricPoint(it.metres.x.toDouble(), it.metres.y.toDouble()) }
+        val landings = quickSurveyLandings(context.floorId, floorConnectors, spots.filter { isLandingName(it.first.label) }.map { it.second })
+        val existing = spots.filterNot { isLandingName(it.first.label) }.map { it.second }
+        val count = (QUICK_SURVEY_SPOTS - existing.size).coerceAtLeast(0)
+        val proposals = if (count == 0) emptyList() else QuickSurveyPlanner.plan(graph.floor, graph.nodes, graph.edges, landings, existing, count)
+        suggestedSurveyPoints.clear()
+        suggestedSurveyPoints.addAll(proposals.map { Offset(it.position.x.toFloat(), it.position.y.toFloat()) })
+        editorStatus = if (proposals.isEmpty()) "This floor already has $QUICK_SURVEY_SPOTS or more Wi-Fi spots"
+            else "${proposals.size} quick-survey spots · near the stairs and lift, then spread out · review, then Add all"
+    }
+
     fun acceptSuggestedSurveyPoint(point: Offset) {
         if (!requireMapEditing() || !suggestedSurveyPoints.remove(point)) return
         val label = addReferencePointAt(point)
@@ -660,8 +686,8 @@ class TurnAppState {
         editorStatus = "$count Wi-Fi spots added · tap Save map to keep them"
     }
 
-    /** Saving refuses to drop a point with survey sessions, so the draft must refuse it too. */
-    fun canRemoveReferencePoint(id: String) = surveyPointProgress[id] == null
+    /** Saving refuses to drop a point with a finished recording, so the draft must refuse it too; partial ones may go. */
+    fun canRemoveReferencePoint(id: String) = surveyPointProgress[id]?.status !in setOf("COMPLETED", "LEGACY")
 
     fun removeReferencePoint(id: String) {
         if (!requireMapEditing()) return

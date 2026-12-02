@@ -155,7 +155,8 @@ fun MapSetupScreen(state: TurnAppState, actions: TurnAppActions) {
                     HelpTip("Mark the spots where you'll stand to record Wi-Fi. Tap the map, or let TURN suggest spots along your paths.",
                         "TURN recognises where you are by comparing Wi-Fi with recordings made at these spots, so cover every room and hallway. " +
                             "Put a removable sticker on the floor at each spot so you can find it again when recording (Tools → Record Wi-Fi).")
-                    Text("Distance between suggested spots", style = MaterialTheme.typography.labelLarge)
+                    QuickSurveyCard(state, actions)
+                    Text("Detailed: distance between suggested spots", style = MaterialTheme.typography.labelLarge)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(2.0, 3.0, 5.0).forEach { s ->
                             FilterChip(selected = state.surveySpacingMetres == s, onClick = { state.surveySpacingMetres = s },
@@ -203,6 +204,32 @@ fun MapSetupScreen(state: TurnAppState, actions: TurnAppActions) {
             TextButton(onClick = { advanced = true }) { Text("Advanced map editor (all tools)") }
         }
     }
+    }
+}
+
+/**
+ * Quick floor survey: 5 spread-out spots (one near the stairs and the lift) tell which floor you are on; Detailed
+ * spacing below is for accurate position within a floor.
+ */
+@Composable
+private fun QuickSurveyCard(state: TurnAppState, actions: TurnAppActions) {
+    val cBlock = state.projects.filter { it.venueId == state.activeProject?.venueId }
+        .count { com.turn.fieldtest.core.CBlockLinks.isCBlockFloor(it.floorName, null) } >= 2
+    com.turn.fieldtest.ui.components.PremiumCard(Modifier.fillMaxWidth()) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Quick floor survey ($QUICK_SURVEY_SPOTS spots)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            Text("Enough to tell which floor you're on: one spot near each staircase and the lift, the rest spread out, at least 6 m apart. " +
+                "4 scans per spot takes about half a minute. For accurate position within a floor, use Detailed below (about every 5 m).",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            com.turn.fieldtest.ui.components.SecondaryButton(onClick = state::suggestQuickSurvey, enabled = state.canEditMap,
+                modifier = Modifier.fillMaxWidth()) { Text("Suggest $QUICK_SURVEY_SPOTS spots on this floor") }
+            if (cBlock) {
+                OutlinedButton(onClick = actions.onQuickSurveyAllCBlock, enabled = state.canEditMap && !state.hasUnsavedMapChanges && !state.projectBusy,
+                    modifier = Modifier.fillMaxWidth()) { Text("Apply to all C block floors") }
+                Text("Saves $QUICK_SURVEY_SPOTS spots on every C block floor that has fewer. Unrecorded automatic landing spots are replaced.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
     }
 }
 

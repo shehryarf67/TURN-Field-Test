@@ -94,6 +94,9 @@ interface WifiScanner {
     /** Unregister immediately when the field-testing screen/activity stops. */
     fun stop()
 
+    /** Wi-Fi survey: use the whole foreground scan budget (a scan every few seconds) instead of even 30 s pacing. */
+    fun setFastPacing(enabled: Boolean) {}
+
     suspend fun requestScan(): WifiScanRequestResult
 }
 
@@ -114,6 +117,10 @@ class AndroidWifiScanner(
     private val mutableState = MutableStateFlow(WifiScannerState())
     private var receiverRegistered = false
     private var lastNewestTimestampMicros: Long? = null
+    private val acceptedRequests = ArrayDeque<Long>()
+    @Volatile private var fastPacing = false
+
+    override fun setFastPacing(enabled: Boolean) { fastPacing = enabled }
 
     override val batches: SharedFlow<WifiScanBatch> = mutableBatches.asSharedFlow()
     override val state: StateFlow<WifiScannerState> = mutableState.asStateFlow()
@@ -179,8 +186,9 @@ class AndroidWifiScanner(
             lastRequestAccepted = accepted,
             lastIssue = if (accepted) null else WifiScanIssue.REQUEST_REJECTED_OR_THROTTLED,
             scanThrottlingEnabled = readThrottleSetting(),
-            nextPermittedRequestAtEpochMillis = throttlePolicy.nextPermittedEpochMillis(now),
+            nextPermittedRequestAtEpochMillis = throttlePolicy.nextPermittedEpochMillis(now, acceptedRequests.toList(), readThrottleSetting(), fastPacing),
         )
+        if (accepted) { acceptedRequests.addLast(now); while (acceptedRequests.size > 8) acceptedRequests.removeFirst() }
         return if (accepted) {
             WifiScanRequestResult.Accepted(now)
         } else {
@@ -361,13 +369,43 @@ object WifiChannels {
 data class WifiScanThrottlePolicy(
     /** Conservative foreground pacing aligned with Android's documented 4 requests / 2 minutes. */
     val minimumIntervalMillis: Long = 30_000L,
+    /** Android's foreground budget: [budgetRequests] scans per [budgetWindowMillis] while scan throttling is on. */
+    val budgetRequests: Int = 4,
+    val budgetWindowMillis: Long = 120_000L,
+    /** Fast (survey) pacing: the gap between scans while budget remains, so the radio can finish and the user can turn. */
+    val burstIntervalMillis: Long = 6_500L,
+    /** Gap between scans when Developer options turned scan throttling off. */
+    val unthrottledIntervalMillis: Long = 5_000L,
+    /** Live tracking with throttling off: a scan every 10 s (consecutive scans are correlated, so not faster). */
+    val unthrottledLiveIntervalMillis: Long = 10_000L,
+    /** Slack after the window frees up, so Android's own clock never sees a fifth scan inside two minutes. */
+    val windowMarginMillis: Long = 1_000L,
 ) {
     init {
         require(minimumIntervalMillis >= 0L)
+        require(budgetRequests > 0 && budgetWindowMillis > 0L && burstIntervalMillis >= 0L && unthrottledIntervalMillis >= 0L)
     }
 
+    /** Today's even pacing: one scan every [minimumIntervalMillis]. */
     fun nextPermittedEpochMillis(requestedAtEpochMillis: Long): Long =
         requestedAtEpochMillis + minimumIntervalMillis
+
+    /**
+     * When the next scan may be requested after one at [requestedAtEpochMillis], given the earlier accepted requests
+     * ([history], any order). [fast] (Wi-Fi survey) uses the whole budget: a scan every [burstIntervalMillis] until
+     * [budgetRequests] fall inside the window, then waits until the oldest leaves it. Throttling off ([throttlingEnabled]
+     * false) scans every [unthrottledIntervalMillis] in either mode. Otherwise the even pacing of today applies.
+     */
+    fun nextPermittedEpochMillis(requestedAtEpochMillis: Long, history: List<Long>, throttlingEnabled: Boolean?, fast: Boolean): Long {
+        if (throttlingEnabled == false) return requestedAtEpochMillis + if (fast) unthrottledIntervalMillis else unthrottledLiveIntervalMillis
+        if (!fast) return nextPermittedEpochMillis(requestedAtEpochMillis)
+        val recent = (history + requestedAtEpochMillis).filter { it > requestedAtEpochMillis - budgetWindowMillis }.sorted()
+        val burst = requestedAtEpochMillis + burstIntervalMillis
+        if (recent.size < budgetRequests) return burst
+        // The budget is used: the next scan must wait until the oldest of the last [budgetRequests] leaves the window.
+        val oldest = recent[recent.size - budgetRequests]
+        return maxOf(burst, oldest + budgetWindowMillis + windowMarginMillis)
+    }
 }
 
 object WifiFreshnessEvaluator {

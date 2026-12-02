@@ -76,13 +76,21 @@ class SurveyPointSuggestionTest {
     @Test fun surveyedPointsCannotBeRemovedAndMessagesUseTheLabel() {
         val state = editableState().apply { addMapPoint(Offset(5f, 5f)); addMapPoint(Offset(12f, 12f)) }
         val (surveyed, fresh) = state.referencePoints.toList()
-        state.surveyPointProgress = mapOf(surveyed.id to SurveyPointProgress("PARTIAL", 3, 8, 5))
+        state.surveyPointProgress = mapOf(surveyed.id to SurveyPointProgress("COMPLETED", 8, 8, 5))
         state.removeReferencePoint(surveyed.id)
         assertEquals(2, state.referencePoints.size)
         assertTrue(state.editorStatus.startsWith("RP-01 has saved survey data"))
         state.removeReferencePoint(fresh.id)
         assertEquals(listOf(surveyed.id), state.referencePoints.map { it.id })
         assertEquals("RP-02 removed from the draft · Save to persist", state.editorStatus)
+    }
+
+    @Test fun aSpotWithOnlyAPartialRecordingCanBeRemoved() {
+        val state = editableState().apply { addMapPoint(Offset(5f, 5f)) }
+        val partial = state.referencePoints.single()
+        state.surveyPointProgress = mapOf(partial.id to SurveyPointProgress("PARTIAL", 3, 8, 5))
+        state.removeReferencePoint(partial.id)
+        assertTrue(state.referencePoints.isEmpty())
     }
 
     @Test fun rescalingMovesSuggestionsAndEditingTheOutlineClearsThem() {

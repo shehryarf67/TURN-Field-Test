@@ -1,0 +1,99 @@
+package com.turn.fieldtest.ui
+
+import com.turn.fieldtest.core.CBlockConnector
+import com.turn.fieldtest.core.CBlockLinkTable
+import com.turn.fieldtest.core.CBlockLinks
+import com.turn.fieldtest.core.MapFloor
+import com.turn.fieldtest.core.MetricPoint
+import com.turn.fieldtest.core.QuickSurveyPlanner
+import com.turn.fieldtest.data.local.ReferencePointEntity
+import com.turn.fieldtest.data.local.SurveySessionEntity
+import com.turn.fieldtest.data.repository.MapperPackage
+import com.turn.fieldtest.platform.wifi.WifiScanThrottlePolicy
+import java.io.File
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** Section 4: quick floor survey planner, scan pacing, partial-session resume and survey progress wording. */
+class QuickSurveyTest {
+    private val table = CBlockLinkTable.parse(File("src/main/assets/${CBlockLinks.ASSET}").readText())
+
+    @Test
+    fun quickSurveyGivesFiveWalkableWellSpreadSpotsNearTheStairsAndLiftOnEveryCFloor() {
+        listOf("C-B1", "C-GF", "C-F1", "C-F2", "C-F3", "C-F4", "C-F5").forEach { name ->
+            val p = MapperPackage.parse(File("src/main/assets/mapper/$name.json").readText())
+            val floor = MapFloor(p.floorId, p.regions, p.walls)
+            val east = table.landing(name, CBlockConnector.EAST_STAIRS)!!.point
+            val west = table.landing(name, CBlockConnector.WEST_STAIRS)!!.point
+            val lift = table.landing(name, CBlockConnector.LIFT)!!.point
+            val spots = QuickSurveyPlanner.plan(floor, p.nodes, p.edges, listOf(east, west, lift)).map { it.position }
+            assertEquals(5, spots.size, name)
+            spots.forEach { assertTrue(floor.isWalkable(it), "$name $it walkable") }
+            spots.forEachIndexed { i, a -> spots.drop(i + 1).forEach { b -> assertTrue(a.distanceTo(b) >= 6.0, "$name $a $b spread") } }
+            assertTrue(spots.any { it.distanceTo(east) <= 5.0 }, "$name: a spot near the east stairs")
+            assertTrue(spots.any { it.distanceTo(west) <= 5.0 || it.distanceTo(lift) <= 5.0 }, "$name: a spot near the west stairs or lift")
+            listOf(east, west, lift).forEach { l -> assertTrue(spots.none { it.distanceTo(l) < 1.0 }, "$name: not on the landing itself") }
+        }
+    }
+
+    @Test
+    fun quickSurveyRespectsExistingSpotsAndTheCount() {
+        val p = MapperPackage.parse(File("src/main/assets/mapper/C-F3.json").readText())
+        val floor = MapFloor(p.floorId, p.regions, p.walls)
+        val existing = listOf(MetricPoint(30.0, 11.5))
+        val spots = QuickSurveyPlanner.plan(floor, p.nodes, p.edges, emptyList(), existing, count = 3).map { it.position }
+        assertEquals(3, spots.size)
+        assertTrue(spots.all { s -> existing.all { it.distanceTo(s) >= 6.0 } })
+    }
+
+    @Test
+    fun surveyPacingUsesTheWholeBudgetThenWaits() {
+        val policy = WifiScanThrottlePolicy()
+        // Fast (survey) with throttling on: 6.5 s apart until 4 scans fall in 2 minutes.
+        assertEquals(6_500L, policy.nextPermittedEpochMillis(0L, emptyList(), true, fast = true))
+        assertEquals(13_000L + 6_500L, policy.nextPermittedEpochMillis(13_000L, listOf(0L, 6_500L), true, fast = true))
+        // The fourth scan in the window: wait until the first leaves it (+1 s margin).
+        assertEquals(121_000L, policy.nextPermittedEpochMillis(19_500L, listOf(0L, 6_500L, 13_000L), true, fast = true))
+        // Old scans outside the window do not count.
+        assertEquals(206_500L, policy.nextPermittedEpochMillis(200_000L, listOf(0L, 6_500L, 13_000L, 19_500L), true, fast = true))
+        // Throttling off in Developer options: every 5 s while surveying, every 10 s while navigating.
+        assertEquals(5_000L, policy.nextPermittedEpochMillis(0L, listOf(-1L, -2L, -3L, -4L), false, fast = true))
+        assertEquals(10_000L, policy.nextPermittedEpochMillis(0L, emptyList(), false, fast = false))
+        // Navigation with throttling on (or unknown) keeps today's even 30 s pacing.
+        assertEquals(30_000L, policy.nextPermittedEpochMillis(0L, emptyList(), true, fast = false))
+        assertEquals(30_000L, policy.nextPermittedEpochMillis(0L, emptyList(), null, fast = false))
+        // Four scans at fast pacing take about 20 s, against 90 s before.
+        var t = 0L; val history = mutableListOf<Long>()
+        repeat(3) { t = policy.nextPermittedEpochMillis(t, history.toList(), true, fast = true).also { history += t } }
+        assertTrue(t <= 20_000L, "fourth scan at $t ms")
+    }
+
+    private fun session(id: String, status: String, started: Long, x: Double = 1.0) = SurveySessionEntity(id, "v", "f", "rp", x, 2.0,
+        "m", "d", "14", "1", dataMode = "REAL_DEVICE", startedAtEpochMillis = started, targetSnapshotCount = 4, completionStatus = status)
+    private val point = ReferencePointEntity("rp", "f", "RP-01", 1.0, 2.0, true, updatedAtEpochMillis = 1)
+
+    @Test
+    fun aPartlyRecordedSpotResumesItsOwnSession() {
+        assertEquals("b", surveySessionToResume(listOf(session("a", "COMPLETED", 1), session("b", "PARTIAL", 2)), point)?.id)
+        assertEquals("c", surveySessionToResume(listOf(session("c", "COLLECTING", 3)), point)?.id, "an interrupted run resumes too")
+        assertNull(surveySessionToResume(listOf(session("b", "PARTIAL", 2), session("d", "COMPLETED", 3)), point), "the latest is complete")
+        assertNull(surveySessionToResume(listOf(session("e", "PARTIAL", 2, x = 9.0)), point), "the spot moved: start afresh")
+        assertNull(surveySessionToResume(emptyList(), point))
+    }
+
+    @Test
+    fun progressWordingAndNextSpot() {
+        val floors = listOf(FloorSurveyProgress("a", "C-F3", 3, 5, 5), FloorSurveyProgress("b", "C-F4", 4, 2, 5))
+        assertEquals("C-F3: 5/5 spots recorded", floors[0].text())
+        assertEquals("1 of 2 floors fully recorded · 7/10 spots", buildingSurveySummary(floors))
+        assertEquals("Every floor recorded · 10 spots on 2 floors", buildingSurveySummary(floors.map { it.copy(recorded = 5) }))
+        assertNull(buildingSurveySummary(listOf(FloorSurveyProgress("a", "G", 0, 0, 0))))
+        assertTrue(surveyWaitText(5, 2, 4).startsWith("Turn a quarter turn · next scan in 5s"))
+        assertTrue(surveyWaitText(90, 4, 4).startsWith("Android allows 4 scans every 2 minutes"))
+        assertEquals(3, nextSurveySpot(listOf(1, 3, 9), setOf(1), 1) { a, b -> kotlin.math.abs(a - b).toFloat() })
+        assertNull(nextSurveySpot(listOf(1), setOf(1), 1) { _, _ -> 0f })
+        assertTrue(isLandingName("Stairs landing, C-F3 (1)") && isLandingName("Lift landing, C-B1 (3)") && !isLandingName("RP-01"))
+    }
+}
