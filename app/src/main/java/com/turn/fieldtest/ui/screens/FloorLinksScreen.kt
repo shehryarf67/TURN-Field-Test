@@ -128,6 +128,7 @@ fun FloorLinksScreen(state: TurnAppState, actions: TurnAppActions) {
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         FloorHeightsCard(state, floors, !locked, actions.onFloorHeightsSaved)
         AlignFloorsCard(floors, alignments, !locked) { aligning = true }
+        BuildingLocationCard(state, !locked, actions.onBuildingLocationRequested)
     }
 }
 
@@ -151,6 +152,26 @@ private fun CBlockLinkCard(state: TurnAppState, cBlockFloors: Int, enabled: Bool
             if (estimated > 0) Text("$estimated link${if (estimated == 1) " is" else "s are"} estimated. Walk to each, then tap Mark checked on site. " +
                 "To test before checking, turn on Use unchecked floor links in Map options.",
                 style = MaterialTheme.typography.bodySmall, color = TurnAmber, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+/** Optional building location for the "Check I'm in the building" GPS check (one coarse fix at Live locate start). */
+@Composable
+private fun BuildingLocationCard(state: TurnAppState, enabled: Boolean, onUseHere: () -> Unit) {
+    val venue = state.buildingFloorMaps.values.firstOrNull()?.venue
+    PremiumCard(Modifier.fillMaxWidth()) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Building location", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text("Optional. When set, starting navigation far from here (more than about ${(venue?.locationRadiusMetres ?: 300.0).toInt()} m) " +
+                "says straight away that you don't seem to be in the building. It never blocks: indoors GPS can be poor.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(if (venue?.latitude != null && venue.longitude != null)
+                String.format(java.util.Locale.ROOT, "Set · %.5f, %.5f", venue.latitude, venue.longitude) else "Not set",
+                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+            OutlinedButton(onClick = onUseHere, enabled = enabled, modifier = Modifier.fillMaxWidth(), shape = CircleShape) {
+                Text("Use my current location as the building location")
+            }
         }
     }
 }

@@ -71,6 +71,14 @@ class MainActivity : ComponentActivity() {
         else runtimeViewModel.onWifiPermissionDenied()
     }
 
+    /** Asked only when "Use my current location as the building location" is tapped. */
+    private val locationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) runtimeViewModel.useCurrentLocationAsBuildingLocation()
+        else runtimeViewModel.appState.floorLinksStatus = "Location permission is needed to save the building location"
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         // Android 12-style launch screen on every version; it hands over to the app theme straight away.
         installSplashScreen()
@@ -129,6 +137,11 @@ class MainActivity : ComponentActivity() {
                     onConnectorSuggestionsRequested = runtimeViewModel::suggestConnectors,
                     onCBlockLinkRequested = runtimeViewModel::linkCBlock,
                     onQuickSurveyAllCBlock = runtimeViewModel::applyQuickSurveyToCBlock,
+                    onPresenceConfirmed = runtimeViewModel::confirmInBuilding,
+                    onBuildingLocationRequested = {
+                        if (com.turn.fieldtest.platform.location.CoarseLocation.permitted(this)) runtimeViewModel.useCurrentLocationAsBuildingLocation()
+                        else locationPermissionLauncher.launch(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+                    },
                     onFloorElevationsSaved = { runtimeViewModel.saveFloorElevations(it) },
                     onFloorHeightsSaved = runtimeViewModel::saveFloorElevations,
                     onFloorAlignmentSaved = runtimeViewModel::saveFloorAlignment,

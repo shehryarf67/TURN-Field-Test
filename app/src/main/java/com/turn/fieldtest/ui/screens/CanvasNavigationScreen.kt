@@ -323,7 +323,9 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
                     }
                 }
                 val tracking = state.liveFloorTracking
-                if (floorBanner && tracking != null) LiveFloorBanner(tracking, actions.onRealLiveRelocalizationRequested)
+                val presence = state.presenceBanner
+                if (presence != null) PresenceBanner(presence, state.outOfBuilding, actions.onPresenceConfirmed, actions.onRealLiveRelocalizationRequested)
+                else if (floorBanner && tracking != null) LiveFloorBanner(tracking, actions.onRealLiveRelocalizationRequested)
                 else connectorBanner?.let { ConnectorBanner(it) }
             } else if (state.pickingStart || state.pickingHeading) {
                 FrostedSurface(shape = CircleShape, backdrop = backdrop, shadow = Elevation.floating) {

@@ -330,6 +330,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             appState.floorSources = saved.floorSources
             appState.magneticCorrectionsEnabled = saved.magneticCorrectionsEnabled
             appState.surveyTargetSnapshots = saved.surveyScanTarget
+            appState.presenceCheckEnabled = saved.buildingPresenceCheck
             appState.mode = DataMode.valueOf(saved.dataMode.name)
             try {
                 if (appState.mode == DataMode.REAL_DEVICE) {
@@ -360,6 +361,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                     floorSources = appState.floorSources,
                     magneticCorrectionsEnabled = appState.magneticCorrectionsEnabled,
                     surveyScanTarget = appState.surveyTargetSnapshots,
+                    buildingPresenceCheck = appState.presenceCheckEnabled,
                 )
             }.distinctUntilChanged().collect { settings ->
                 try {
@@ -371,7 +373,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                         floorTrackingEnabled = settings.floorTrackingEnabled, useUncheckedFloorLinks = settings.useUncheckedFloorLinks,
                         stepFreeRouting = settings.stepFreeRouting, floorDetectionOverrides = settings.floorDetectionOverrides,
                         floorSources = settings.floorSources, magneticCorrectionsEnabled = settings.magneticCorrectionsEnabled,
-                        surveyScanTarget = settings.surveyScanTarget,
+                        surveyScanTarget = settings.surveyScanTarget, buildingPresenceCheck = settings.buildingPresenceCheck,
                     ) }
                 } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                 catch (error: Exception) { appState.projectStatus = "Could not save preferences: ${error.message}" }
@@ -1289,6 +1291,78 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch { requestRealScan("Live locate") }
     }
 
+    /** The running session's building presence check (section 6); null when no session runs. */
+    private var presence: com.turn.fieldtest.core.BuildingPresenceTracker? = null
+
+    private fun venueDisplayName() = appState.venueName.ifBlank { "this building" }
+
+    /**
+     * Applies a presence change: out of the building pauses the position (steps and Wi-Fi no longer move the filter,
+     * the dot greys, routing waits); back in drops the frozen estimate so the next confident Wi-Fi match re-fixes it like
+     * a Relocalise. Logged in the floor-change log of multi-floor sessions.
+     */
+    private fun applyPresence(change: com.turn.fieldtest.core.PresenceChange, relocalize: Boolean) {
+        floorCoordinator?.onPresence(change, android.os.SystemClock.elapsedRealtimeNanos())
+        drainFloorEvents()
+        if (change.state == com.turn.fieldtest.core.PresenceState.OUT_OF_BUILDING) {
+            appState.outOfBuilding = true
+            appState.presenceBanner = "You don't seem to be in ${venueDisplayName()}. Your position is paused until its Wi-Fi is seen again."
+            appState.routeStatus = "Directions paused · not in ${venueDisplayName()}"
+            appState.realLiveStatus = "Not in ${venueDisplayName()} (${change.reason}) · position paused"
+        } else {
+            appState.outOfBuilding = false
+            if (relocalize) {
+                particleFilter = null; lastLiveMagneticObservation = null
+                userRelocalizePending = true
+                appState.realLiveInitialized = false
+                appState.realParticleCloud = emptyList()
+                appState.presenceBanner = "Back in ${venueDisplayName()} · finding your position from Wi-Fi"
+            } else appState.presenceBanner = null
+            appState.routeStatus = "Waiting for a fresh position before routing"
+            appState.realLiveStatus = "Back in ${venueDisplayName()} (${change.reason})"
+        }
+    }
+
+    /** Banner action "I'm in the building": overrides the check until it triggers again. */
+    fun confirmInBuilding() {
+        viewModelScope.launch { eventMutex.withLock { presence?.confirmInside()?.let { applyPresence(it, relocalize = false) } } }
+    }
+
+    /** At session start: one coarse fix, if the building has a location and permission is already granted. Never blocks. */
+    private fun checkBuildingLocation(venueId: String) {
+        viewModelScope.launch {
+            val venue = runCatching { repositories.venues.venue(venueId) }.getOrNull() ?: return@launch
+            val lat = venue.latitude ?: return@launch; val lng = venue.longitude ?: return@launch
+            if (!com.turn.fieldtest.platform.location.CoarseLocation.permitted(app)) return@launch
+            val fix = runCatching { com.turn.fieldtest.platform.location.CoarseLocation.current(app) }.getOrNull() ?: return@launch
+            val distance = com.turn.fieldtest.core.BuildingPresenceTracker.distanceMetres(lat, lng, fix.latitude, fix.longitude)
+            eventMutex.withLock {
+                if (!appState.liveRunning || !appState.presenceCheckEnabled) return@withLock
+                presence?.onLocation(distance, fix.accuracy.toDouble(), venue.locationRadiusMetres ?: com.turn.fieldtest.core.PresenceConfig().defaultRadiusMetres)
+                    ?.let { applyPresence(it, relocalize = false) }
+            }
+        }
+    }
+
+    /** Link floors → "Use my current location as the building location" (coarse fix; permission asked by the button). */
+    fun useCurrentLocationAsBuildingLocation() {
+        val venueId = appState.activeProject?.venueId ?: return
+        appState.floorLinksStatus = "Finding your location…"
+        viewModelScope.launch {
+            val fix = runCatching { com.turn.fieldtest.platform.location.CoarseLocation.current(app, timeoutMillis = 15_000L) }.getOrNull()
+            if (fix == null) { appState.floorLinksStatus = "Could not get a location · try near a window, with location on"; return@launch }
+            runCatching {
+                val venue = requireNotNull(repositories.venues.venue(venueId))
+                repositories.venues.save(venue.copy(latitude = fix.latitude, longitude = fix.longitude,
+                    locationRadiusMetres = venue.locationRadiusMetres ?: com.turn.fieldtest.core.PresenceConfig().defaultRadiusMetres,
+                    updatedAtEpochMillis = System.currentTimeMillis()))
+            }.onSuccess {
+                refreshFloorLinks(withFloorMaps = true)
+                appState.floorLinksStatus = String.format(java.util.Locale.ROOT, "Building location saved (±%.0f m) · used by \"Check I'm in the building\"", fix.accuracy)
+            }.onFailure { appState.floorLinksStatus = "Location not saved: ${it.message}" }
+        }
+    }
+
     fun relocalizeWithNextWifi() {
         viewModelScope.launch {
             eventMutex.withLock {
@@ -1347,9 +1421,19 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                 val detection = com.turn.fieldtest.core.FloorDetectionOverrides.apply(appState.floorDetectionOverrides)
                 // Floor detection sources are snapshotted too: the switches lock while the session runs.
                 val sources = appState.floorSources
+                // Building presence: the known Wi-Fi networks of every fingerprint in the building (switch off = as before).
+                val knownBssids = if (appState.presenceCheckEnabled && appState.mode == DataMode.REAL_DEVICE)
+                    repositories.surveys.matchingFingerprints(context.venueId).map { it.bssid.lowercase() }.toSet() else emptySet()
+                val presenceTracker = com.turn.fieldtest.core.BuildingPresenceTracker(knownBssids, detection.config.presence,
+                    enabled = appState.presenceCheckEnabled && appState.mode == DataMode.REAL_DEVICE)
+                val presenceText = when {
+                    !appState.presenceCheckEnabled -> "off"
+                    knownBssids.isEmpty() -> "on, no Wi-Fi recorded (inactive)"
+                    else -> "on, ${knownBssids.size} known networks"
+                }
                 val coordinator = if (loaded.multiFloor) com.turn.fieldtest.core.FloorTrackingCoordinator.createOrNull(
                     loaded.topology, detection.config, barometerPresent, context.floorId,
-                    elevations = loaded.elevations, configOverrides = detection.used, sources = sources) else null
+                    elevations = loaded.elevations, configOverrides = detection.used, sources = sources, presence = presenceText) else null
                 appState.sessionFloorSources = if (coordinator != null) sources else null
                 // Every recording says which floor sources each session used.
                 rawRecorder?.let { r -> recordRaw { r.marker("Session floor sources: ${sources.describe()}", System.currentTimeMillis()) } }
@@ -1374,6 +1458,10 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                 }
                 sessionBuilding = building
                 fingerprintCache = null // read once per session (and again after a survey), not on every scan
+                presence = presenceTracker
+                appState.outOfBuilding = false; appState.presenceBanner = null
+                appState.presenceHint = if (appState.presenceCheckEnabled && knownBssids.isEmpty()) "Record Wi-Fi to let the app check you're in the building" else null
+                checkBuildingLocation(context.venueId)
                 // Directions between floors use the same frozen building, graphs and links as tracking.
                 sessionRouter = if (coordinator != null) com.turn.fieldtest.core.MultiFloorRouter(sessionGraphs, building.topology,
                     floors = building.metricMap.floors) else null
@@ -2046,6 +2134,10 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
 
     private suspend fun processLiveWifiBatch(batch: WifiScanBatch) {
         val positioningSession = activePositioningSession ?: return
+        // Building presence: out of the building, scans neither correct nor re-fix until its Wi-Fi is heard again.
+        presence?.takeIf { batch.isIndependentFreshScan }?.onScan(batch.accessPoints.map { it.bssid to it.rssiDbm })
+            ?.let { applyPresence(it, relocalize = true) }
+        if (appState.outOfBuilding) return
         val freshness = when {
             batch.isIndependentFreshScan -> CoreWifiFreshness.FRESH
             else -> CoreWifiFreshness.CACHED
@@ -2188,6 +2280,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             appState.realLiveInitialized = true
             appState.lastCorrectionType = if (appState.relocalizationCount > 0) "globally relocalized" else "first confident Wi-Fi fix"
             appState.realLiveStatus = "Wi-Fi found your position — start walking"
+            appState.presenceBanner = null
             // Only a session that was waiting for Wi-Fi was initialised by it; a later relocalisation of a
             // manual start is recorded as a correction event and must not rewrite how the session began.
             if (positioningSession.initializationType == "WAITING_FOR_FRESH_WIFI") {
@@ -2412,6 +2505,8 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         appState.liveDestination = null
         appState.liveSessionKey = null
         appState.sessionFloorSources = null
+        presence = null
+        appState.outOfBuilding = false; appState.presenceBanner = null; appState.presenceHint = null
     }
 
     /**
@@ -2942,6 +3037,8 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
     private suspend fun processLiveStep(sample: SensorSample, magnetic: com.turn.fieldtest.core.MagneticObservation?) {
         val sensorSession = activeSensorSession ?: return
         val positioningSession = activePositioningSession ?: return
+        // Not in the building: the dot stays where it was (no drift over a map you are not on).
+        if (appState.outOfBuilding) { appState.realLiveStepStatus = "Step ignored · not in ${venueDisplayName()}"; return }
         appState.realLiveDetectedSteps += 1
         val stepHeading = stepHeadingHistory.headingForStep(sample.sensorTimestampNanos)
         val tracker = rawPdrTracker

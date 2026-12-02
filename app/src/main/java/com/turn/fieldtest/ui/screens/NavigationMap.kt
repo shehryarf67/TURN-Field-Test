@@ -452,26 +452,28 @@ internal fun NavigationMap(
                             drawCircle(Color.White, r * 0.42f, head)
                         }
                     }
+                    // Not in the building (presence check): the dot greys out while the position is paused.
+                    val dotColor = if (state.outOfBuilding) palette.outline else accent
                     dotPosition?.let {
                         val p = project(if (dotGlide.isRunning || dotGlideReady) dotGlide.value else it)
                         state.realLiveUncertaintyMetres?.takeIf { state.liveRunning && it.isFinite() }?.let { u ->
-                            drawCircle(accent.copy(alpha = 0.12f), u.toFloat() * scale, p)
-                            drawCircle(accent.copy(alpha = 0.35f), u.toFloat() * scale, p, style = Stroke(1.2f / zoom))
+                            drawCircle(dotColor.copy(alpha = 0.12f), u.toFloat() * scale, p)
+                            drawCircle(dotColor.copy(alpha = 0.35f), u.toFloat() * scale, p, style = Stroke(1.2f / zoom))
                         }
                         if (state.liveRunning) {
                             // Heading cone: a wide faint arc and a tighter brighter one, plus a short pointer.
                             val heading = screenDegrees(state.realLiveHeadingDegrees)
                             val outer = 54f * dp; val inner = 34f * dp
-                            drawArc(accent.copy(alpha = .10f), (-heading - 36).toFloat(), 72f, true, topLeft = p - Offset(outer, outer), size = Size(outer * 2, outer * 2))
-                            drawArc(accent.copy(alpha = .22f), (-heading - 24).toFloat(), 48f, true, topLeft = p - Offset(inner, inner), size = Size(inner * 2, inner * 2))
+                            drawArc(dotColor.copy(alpha = .10f), (-heading - 36).toFloat(), 72f, true, topLeft = p - Offset(outer, outer), size = Size(outer * 2, outer * 2))
+                            drawArc(dotColor.copy(alpha = .22f), (-heading - 24).toFloat(), 48f, true, topLeft = p - Offset(inner, inner), size = Size(inner * 2, inner * 2))
                             val angle = Math.toRadians(heading)
-                            drawLine(accent, p, p + Offset(cos(angle).toFloat(), -sin(angle).toFloat()) * (24f * dp), 3f * dp, StrokeCap.Round)
+                            drawLine(dotColor, p, p + Offset(cos(angle).toFloat(), -sin(angle).toFloat()) * (24f * dp), 3f * dp, StrokeCap.Round)
                             val t = pulse.value
-                            if (t > 0f) drawCircle(accent.copy(alpha = 0.35f * (1f - t)), (10f + 20f * t) * dp, p)
+                            if (t > 0f) drawCircle(dotColor.copy(alpha = 0.35f * (1f - t)), (10f + 20f * t) * dp, p)
                         }
                         drawCircle(Color.Black.copy(alpha = 0.16f), 12f * dp, p + Offset(0f, 1.5f * dp))
                         drawCircle(Color.White, 10f * dp, p)
-                        drawCircle(if (state.liveRunning) accent else palette.onSurfaceVariant, 7f * dp, p)
+                        drawCircle(if (state.liveRunning) dotColor else palette.onSurfaceVariant, 7f * dp, p)
                     }
                 }
             }

@@ -31,6 +31,8 @@ enum class FloorFixSource { MANUAL, QR, WIFI_INIT, USER_RELOCALIZE, WIFI_CROSS_F
 enum class FloorTrackingEventType {
     CONFIG, VERTICAL_EVENT, DWELL_CUE, APPLIED, REJECTED, PENDING_EXPIRED, CONFIRMED, UNCERTAIN, ABSOLUTE_FIX,
     WIFI_CROSS_FLOOR_RELOCALIZATION, WIFI_CROSS_FLOOR_DEFERRED, WIFI_CROSS_FLOOR_VETOED, BAROMETER_HEALTH,
+    /** The building presence check decided you left the building (position paused) or came back. */
+    PRESENCE_LOST, PRESENCE_RESTORED,
 }
 
 /** One coordinator event; the fields mirror the floor_transition_events columns (see FloorEventLog). */
@@ -79,6 +81,8 @@ class FloorTrackingCoordinator(
     configOverrides: Map<String, Double> = emptyMap(),
     /** Which floor-detection sources may act (Diagnostics switches); all on is the default. Listed in CONFIG when not. */
     val sources: FloorSources = FloorSources(),
+    /** The presence check as the session started ("on, 42 known networks", "off"); listed in CONFIG when given. */
+    presence: String? = null,
 ) {
     init {
         require(!topology.isEmpty) { "A floor tracking coordinator needs a multi-floor topology (single-floor sessions have none)" }
@@ -132,7 +136,8 @@ class FloorTrackingCoordinator(
         val elevationText = elevations?.let { "; elevations=${it.describe()}" }.orEmpty()
         val overrideText = if (configOverrides.isEmpty()) "" else "; overrides=${FloorDetectionOverrides.describe(configOverrides)}"
         val sourceText = if (sources == FloorSources.ALL_ON) "" else "; sources=${sources.describe()}"
-        emit(FloorTrackingEventType.CONFIG, 0L, detail = "barometerPresent=$barometerPresent; config=$json$elevationText$overrideText$sourceText")
+        val presenceText = presence?.let { "; presence=$it" }.orEmpty()
+        emit(FloorTrackingEventType.CONFIG, 0L, detail = "barometerPresent=$barometerPresent; config=$json$elevationText$overrideText$sourceText$presenceText")
     }
 
     /** Barometer health at the newest input time. */
@@ -147,6 +152,13 @@ class FloorTrackingCoordinator(
      * already walking out of the car, so the damping is what keeps lift particles within portal memory until then.
      */
     val stairsActive: Boolean get() = detector.moving
+
+    /** Logs a building-presence change (the floor itself is untouched; a return re-fixes by Wi-Fi or Relocalise). */
+    fun onPresence(change: PresenceChange, nowNanos: Long) {
+        see(nowNanos)
+        emit(if (change.state == PresenceState.OUT_OF_BUILDING) FloorTrackingEventType.PRESENCE_LOST else FloorTrackingEventType.PRESENCE_RESTORED,
+            nowNanos, detail = change.reason)
+    }
 
     /** The confirmed floor (what the display shows). */
     val confirmedFloorId: String get() = decision.floorId
@@ -543,10 +555,10 @@ class FloorTrackingCoordinator(
         fun createOrNull(
             topology: FloorTopology, config: FloorDetectionConfig, barometerPresent: Boolean, startFloorId: String,
             tracking: FloorTrackingConfig = FloorTrackingConfig(), elevations: FloorElevations? = null,
-            configOverrides: Map<String, Double> = emptyMap(), sources: FloorSources = FloorSources(),
+            configOverrides: Map<String, Double> = emptyMap(), sources: FloorSources = FloorSources(), presence: String? = null,
         ): FloorTrackingCoordinator? =
             if (topology.isEmpty || startFloorId !in topology.levels) null
             else FloorTrackingCoordinator(topology, config, barometerPresent, startFloorId, tracking,
-                elevations?.takeIf { e -> topology.levels.keys.all { it in e.elevationMetres } }, configOverrides, sources)
+                elevations?.takeIf { e -> topology.levels.keys.all { it in e.elevationMetres } }, configOverrides, sources, presence)
     }
 }

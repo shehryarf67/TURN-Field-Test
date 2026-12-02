@@ -56,6 +56,26 @@ the current floor.
   can be removed in Map setup.
 - *Record Wi-Fi* shows "C-F3: 5/5 spots recorded" and a building summary, so you can see when the whole block is done.
 
+### "Not in this building" check
+
+*Floor detection sources → Check I'm in the building* (default on; off in Demo mode; snapshotted at session start and
+listed in the CONFIG row as `presence=…`). It works only once the building has Wi-Fi recordings; until then Live locate
+says "Record Wi-Fi to let the app check you're in the building" and nothing changes.
+
+- **Leaving.** 3 live scans in a row that hear none of the building's recorded networks at -90 dBm or better (override
+  `presence.emptyScansToLeave`, 1-10) switch to *not in the building*: an amber banner ("You don't seem to be in C block.
+  Your position is paused until its Wi-Fi is seen again."), a grey dot, directions paused, and steps and Wi-Fi no longer
+  move the position (the particle filter is frozen, so it cannot drift over the map). With scan throttling on, live
+  scans come every 30 s, so this takes about 90 s; with throttling off, about 30 s.
+- **Coming back.** A scan that hears at least 3 recorded networks resumes automatically and the next confident Wi-Fi
+  match re-fixes the position (as Relocalise does). If nothing matches, the banner offers *Set my position*.
+- **GPS (optional).** *Link floors → Building location → Use my current location as the building location* saves a
+  coarse fix (location permission is asked only then). At Live locate start, if a location is set and permission is
+  already granted, one coarse fix more than 300 m + its accuracy away shows the same banner at once; it never blocks.
+  Without Wi-Fi recordings only *I'm in the building* on the banner clears it.
+- The floor-change log records PRESENCE_LOST and PRESENCE_RESTORED rows (multi-floor sessions).
+- **Test it:** start Live locate at home with C block open: after about 3 scans the banner appears and the dot stops.
+
 ## 1. Before you go (once per building)
 
 1. **Link floors.** In *Tools → Link floors*, every stair and lift you will use should have a link between the floors it

@@ -57,6 +57,8 @@ object FloorDetectionOverrides {
             { it.vertical.minimumFloorFraction }) { c, v -> c.copy(vertical = c.vertical.copy(minimumFloorFraction = v)) },
         spec("vertical.integerTolerance", "Vertical events", "Ambiguous beyond this share of a storey", "", 0.1, 0.5,
             { it.vertical.integerTolerance }) { c, v -> c.copy(vertical = c.vertical.copy(integerTolerance = v)) },
+        spec("presence.emptyScansToLeave", "Building presence", "Scans with no known Wi-Fi before 'not in this building'", "", 1.0, 10.0,
+            { it.presence.emptyScansToLeave.toDouble() }, integer = true) { c, v -> c.copy(presence = c.presence.copy(emptyScansToLeave = v.toInt())) },
         spec("vertical.heightSigmaMetres", "Vertical events", "Barometer error per ride (when floor heights have ± uncertainty)", "m", 0.1, 1.5,
             { it.vertical.heightSigmaMetres }) { c, v -> c.copy(vertical = c.vertical.copy(heightSigmaMetres = v)) },
         spec("vertical.enterRateMps", "Vertical events", "Start moving at vertical speed", "m/s", 0.05, 0.5,

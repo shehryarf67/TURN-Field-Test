@@ -41,6 +41,8 @@ data class TurnSettings(
     val magneticCorrectionsEnabled: Boolean = true,
     /** Wi-Fi survey scans per spot (1-20). */
     val surveyScanTarget: Int = 4,
+    /** "Check I'm in the building": pause the position when the building's Wi-Fi is not heard. */
+    val buildingPresenceCheck: Boolean = true,
 ) {
     fun normalized(): TurnSettings = copy(
         wifiK = wifiK.coerceIn(1, 20),
@@ -109,6 +111,7 @@ class DataStoreTurnSettingsRepository(context: Context) : TurnSettingsRepository
             stepCues = preferences[Keys.SOURCE_STEP_CUES] ?: true, liftMotion = preferences[Keys.SOURCE_LIFT_MOTION] ?: true),
         magneticCorrectionsEnabled = preferences[Keys.MAGNETIC_CORRECTIONS] ?: true,
         surveyScanTarget = preferences[Keys.SURVEY_SCAN_TARGET] ?: 4,
+        buildingPresenceCheck = preferences[Keys.PRESENCE_CHECK] ?: true,
     ).normalized()
 
     /** Writes [value] into DataStore preferences (internal for the round-trip test). */
@@ -136,6 +139,7 @@ class DataStoreTurnSettingsRepository(context: Context) : TurnSettingsRepository
         preferences[Keys.SOURCE_LIFT_MOTION] = value.floorSources.liftMotion
         preferences[Keys.MAGNETIC_CORRECTIONS] = value.magneticCorrectionsEnabled
         preferences[Keys.SURVEY_SCAN_TARGET] = value.surveyScanTarget
+        preferences[Keys.PRESENCE_CHECK] = value.buildingPresenceCheck
     }
 
     private object Keys {
@@ -161,6 +165,7 @@ class DataStoreTurnSettingsRepository(context: Context) : TurnSettingsRepository
         val SOURCE_LIFT_MOTION = booleanPreferencesKey("floor_source_lift_motion")
         val MAGNETIC_CORRECTIONS = booleanPreferencesKey("magnetic_corrections")
         val SURVEY_SCAN_TARGET = intPreferencesKey("survey_scan_target")
+        val PRESENCE_CHECK = booleanPreferencesKey("building_presence_check")
     }
 }
 }

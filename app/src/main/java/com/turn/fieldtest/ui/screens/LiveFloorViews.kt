@@ -7,6 +7,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Accessibility
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Stairs
+import androidx.compose.material.icons.outlined.WifiOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -62,6 +63,27 @@ internal fun LiveFloorBanner(floor: LiveFloorUi, onRelocalize: () -> Unit) {
                 fontWeight = FontWeight.SemiBold, color = ink)
             if (floorBannerOffersRelocalize(floor)) TextButton(onClick = onRelocalize,
                 colors = if (uncertain) ButtonDefaults.textButtonColors(contentColor = ink) else ButtonDefaults.textButtonColors()) { Text("Relocalize") }
+        }
+    }
+}
+
+/**
+ * "Not in this building" (presence check): while out, an amber banner with "I'm in the building"; once back and waiting
+ * for a Wi-Fi fix, "Set my position" (Relocalize) in case nothing matches.
+ */
+@Composable
+internal fun PresenceBanner(text: String, out: Boolean, onConfirmInside: () -> Unit, onSetPosition: () -> Unit) {
+    val ink = if (out) Color(0xFF1C1C1E) else MaterialTheme.colorScheme.onSurface
+    Surface(shape = RoundedCornerShape(22.dp), modifier = Modifier.softShadow(RoundedCornerShape(22.dp), 12.dp),
+        color = if (out) TurnAmber.copy(alpha = 0.97f) else TurnColors.current.raised, contentColor = ink) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)
+            .semantics { liveRegion = LiveRegionMode.Polite }, verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Outlined.WifiOff, null, tint = if (out) ink else MaterialTheme.colorScheme.primary)
+            Text(text, Modifier.weight(1f).padding(horizontal = 12.dp), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = ink)
+            TextButton(onClick = if (out) onConfirmInside else onSetPosition,
+                colors = if (out) ButtonDefaults.textButtonColors(contentColor = ink) else ButtonDefaults.textButtonColors()) {
+                Text(if (out) "I'm in the building" else "Set my position")
+            }
         }
     }
 }

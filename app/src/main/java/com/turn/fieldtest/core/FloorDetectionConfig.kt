@@ -16,6 +16,8 @@ data class FloorDetectionConfig(
     val decision: DecisionConfig = DecisionConfig(),
     /** Accelerometer lift-ride detection (the Lift motion floor source). */
     val lift: LiftMotionConfig = LiftMotionConfig(),
+    /** The "Check I'm in the building" presence check. */
+    val presence: PresenceConfig = PresenceConfig(),
 ) {
     init {
         require(barometer.rateWindowSeconds == vertical.rateWindowSeconds) {
