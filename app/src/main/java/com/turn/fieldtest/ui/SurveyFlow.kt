@@ -27,13 +27,15 @@ fun surveyWaitText(seconds: Long, done: Int, target: Int): String = when {
 
 /**
  * The session Begin collection resumes for [point]: its latest real-device session when that one is partly recorded
- * (PARTIAL, or COLLECTING left over from an interrupted run) and the spot has not moved since. Null starts a new one.
+ * (PARTIAL, or COLLECTING left over from an interrupted run), recorded on this phone model, and the spot has not moved
+ * since. Null starts a new one (a different phone never mixes its scans into another phone's session).
  */
 fun surveySessionToResume(sessions: List<com.turn.fieldtest.data.local.SurveySessionEntity>,
-    point: com.turn.fieldtest.data.local.ReferencePointEntity): com.turn.fieldtest.data.local.SurveySessionEntity? =
+    point: com.turn.fieldtest.data.local.ReferencePointEntity, manufacturer: String, model: String): com.turn.fieldtest.data.local.SurveySessionEntity? =
     sessions.filter { it.referencePointId == point.id && it.floorId == point.floorId && it.dataMode == "REAL_DEVICE" }
         .maxByOrNull { it.startedAtEpochMillis }
-        ?.takeIf { it.completionStatus in setOf("PARTIAL", "COLLECTING") && it.knownXMetres == point.xMetres && it.knownYMetres == point.yMetres }
+        ?.takeIf { it.completionStatus in setOf("PARTIAL", "COLLECTING") && it.knownXMetres == point.xMetres && it.knownYMetres == point.yMetres &&
+            it.deviceManufacturer == manufacturer && it.deviceModel == model }
 
 /** Spots per floor of the quick floor survey. */
 const val QUICK_SURVEY_SPOTS = 5

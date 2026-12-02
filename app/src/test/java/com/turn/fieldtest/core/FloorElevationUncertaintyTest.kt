@@ -23,6 +23,7 @@ class FloorElevationUncertaintyTest {
         assertEquals(0.15, sigmas.getValue("B1"), 1e-12)
         assertEquals(0.15 * kotlin.math.sqrt(5.0), sigmas.getValue("F5"), 1e-12)
         assertNotNull(cBlock.sigmaMetres); assertNull(plain.sigmaMetres)
+        assertEquals(0.15, cBlock.storeySigmaMetres!!, 1e-12, "the per-storey sigma behind the per-floor values"); assertNull(plain.storeySigmaMetres)
         assertTrue(cBlock.describe().contains("F5=19.05±0.34"))
         assertEquals("B1=-3.81, GF=0.00, F1=3.81, F2=7.62, F3=11.43, F4=15.24, F5=19.05", plain.describe())
     }

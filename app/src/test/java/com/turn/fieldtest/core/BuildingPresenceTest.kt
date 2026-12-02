@@ -32,15 +32,16 @@ class BuildingPresenceTest {
     }
 
     @Test
-    fun oneKnownNetworkResetsTheCountButAWeakOneDoesNot() {
+    fun oneKnownNetworkAtAnyStrengthMeansStillInside() {
         val p = BuildingPresenceTracker(known)
         p.onScan(home); p.onScan(home)
-        assertNull(p.onScan(listOf("aa:01" to -85)), "heard at usable strength: still inside")
+        assertNull(p.onScan(listOf("aa:01" to -85)), "heard: still inside")
         p.onScan(home); p.onScan(home)
-        assertNull(p.onScan(listOf("aa:01" to -85)))
-        // Too weak to count (below -90 dBm) is the same as not heard.
+        // A basement or an unsurveyed wing may hear the building only faintly: still inside.
+        assertNull(p.onScan(listOf("aa:01" to -97, "ff:01" to -40)))
+        assertEquals(PresenceState.IN_BUILDING, p.state)
         p.onScan(home); p.onScan(home)
-        assertEquals(PresenceState.OUT_OF_BUILDING, p.onScan(listOf("aa:01" to -95))?.state)
+        assertEquals(PresenceState.OUT_OF_BUILDING, p.onScan(home)?.state)
     }
 
     @Test
@@ -56,9 +57,10 @@ class BuildingPresenceTest {
 
     @Test
     fun withoutFingerprintsOrWithTheSwitchOffNothingChanges() {
-        listOf(BuildingPresenceTracker(emptySet()), BuildingPresenceTracker(known, enabled = false)).forEach { p ->
+        listOf(BuildingPresenceTracker(emptySet()), BuildingPresenceTracker(setOf("aa:01", "aa:02")), BuildingPresenceTracker(known, enabled = false)).forEach { p ->
             assertFalse(p.active)
             repeat(10) { assertNull(p.onScan(home)) }
+            assertNull(p.onLocation(5_000.0, 30.0, 300.0), "GPS alone never switches an inactive check")
             assertEquals(PresenceState.IN_BUILDING, p.state)
         }
     }
@@ -77,12 +79,10 @@ class BuildingPresenceTest {
         assertEquals(PresenceState.OUT_OF_BUILDING, p.onLocation(5_000.0, 30.0, 300.0)?.state)
         assertNull(p.onScan(home))
         assertEquals(PresenceState.IN_BUILDING, p.onScan(building)?.state)
-        // No fingerprints: GPS can still say out, and only "I'm in the building" brings it back.
-        val q = BuildingPresenceTracker(emptySet())
-        assertNotNull(q.onLocation(5_000.0, 30.0, 300.0))
-        assertNull(q.onScan(building))
-        assertEquals(PresenceState.IN_BUILDING, q.confirmInside()?.state)
-        assertNull(q.confirmInside())
+        // "I'm in the building" also brings it back.
+        assertNotNull(p.onLocation(5_000.0, 30.0, 300.0))
+        assertEquals(PresenceState.IN_BUILDING, p.confirmInside()?.state)
+        assertNull(p.confirmInside())
     }
 
     @Test

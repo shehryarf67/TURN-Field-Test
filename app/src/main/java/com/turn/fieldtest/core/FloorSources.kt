@@ -2,21 +2,22 @@ package com.turn.fieldtest.core
 
 /**
  * Which floor-detection sources a multi-floor session may use, so each can be tested on its own. Snapshotted at Live
- * locate start (never changed mid-session) and written into the session's CONFIG floor event. All on is today's
- * behaviour, plus the new lift-motion cue.
+ * locate start (never changed mid-session) and written into the session's CONFIG floor event when not the default. The
+ * default (everything on except the experimental, untuned lift motion) is today's behaviour.
  *
  * - [barometer]: air-pressure height events. Off makes the session behave as a phone without a barometer.
  * - [wifi]: Wi-Fi may move you to another floor (cross-floor relocalisation and reweighting). Off keeps Wi-Fi
  *   correcting your position within the current floor only.
  * - [stepCues]: stairs and lift dwell cues (step and pause patterns in a link), used whenever the barometer is
  *   missing, unhealthy or switched off.
- * - [liftMotion]: accelerometer lift rides; a low-confidence cue without the barometer, a logged check with it.
+ * - [liftMotion]: accelerometer lift rides; a low-confidence cue without the barometer, a logged check with it. Off by
+ *   default (experimental): turn it on for the per-source test runs.
  */
 data class FloorSources(
     val barometer: Boolean = true,
     val wifi: Boolean = true,
     val stepCues: Boolean = true,
-    val liftMotion: Boolean = true,
+    val liftMotion: Boolean = false,
 ) {
     /** True when no source can change the floor: floors then change only by manual relocalisation. */
     val noneOn: Boolean get() = !barometer && !wifi && !stepCues && !liftMotion
@@ -26,7 +27,8 @@ data class FloorSources(
         .joinToString(", ") { (k, v) -> "$k=${if (v) "on" else "off"}" }
 
     companion object {
-        val ALL_ON = FloorSources()
+        /** Today's behaviour: barometer, Wi-Fi and cues on, lift motion off. */
+        val DEFAULT = FloorSources()
     }
 }
 

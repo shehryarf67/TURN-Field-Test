@@ -128,9 +128,9 @@ class CanvasWorkflowTest {
         compose.onNodeWithContentDescription("Map options").performClick()
         compose.onNodeWithText("Magnetic evidence applied on 4 steps").assertExists()
         compose.runOnIdle { assertTrue(state.magneticCorrectionsEnabled) }
-        // Dark mode, debug overlays and step-free routes stay available; the magnetic switch and both floor-tracking switches are locked.
-        compose.onAllNodes(isToggleable() and isNotEnabled()).assertCountEquals(3)
-        compose.onAllNodes(isToggleable() and isEnabled()).assertCountEquals(3)
+        compose.onNodeWithContentDescription("Magnetic corrections").assertIsOn().assertIsNotEnabled()
+        compose.onNodeWithContentDescription("Dark mode").assertIsEnabled()
+        compose.onNodeWithContentDescription("Show tracking details on the map").assertIsEnabled()
     }
 
     @Test fun liveNavigationShowsTurnByTurnBannerAndStats() {
@@ -343,8 +343,8 @@ class CanvasWorkflowTest {
         val route = state.routePoints
         compose.setContent { TurnApp(state) }
         compose.onNodeWithContentDescription("Map options").performClick()
-        compose.onAllNodes(isToggleable())[0].performClick()
-        compose.onAllNodes(isToggleable())[2].performClick() // dark mode, step-free, then debug overlays
+        compose.onNodeWithContentDescription("Dark mode").performClick()
+        compose.onNodeWithContentDescription("Show tracking details on the map").performClick()
         compose.onNodeWithText("Particles").performScrollTo().assertIsDisplayed()
         compose.runOnIdle {
             assertTrue(state.darkTheme); assertTrue(state.debugOverlays); assertTrue(state.liveRunning)

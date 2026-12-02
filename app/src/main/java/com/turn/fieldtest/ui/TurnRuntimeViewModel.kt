@@ -1074,13 +1074,18 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                 val selectedPoint = repositories.floorPlans.referencePoint(metadata.referencePointId)
                     ?: error("Unknown survey reference point ${metadata.referencePointId}")
                 // A partly recorded spot resumes its own session: its scans count, nothing is thrown away.
-                val partial = surveySessionToResume(repositories.surveys.observeSessions(context.venueId).first(), selectedPoint)
+                val partial = surveySessionToResume(repositories.surveys.observeSessions(context.venueId).first(), selectedPoint,
+                    Build.MANUFACTURER, Build.MODEL)
                 if (partial != null) {
                     val snapshots = repositories.surveys.snapshotsForAggregation(partial.id)
                     surveyResume = SurveyResume(snapshots.count { it.isFresh && it.resultsUpdated },
                         (snapshots.maxOfOrNull { it.scanSequence } ?: -1L) + 1L)
+                    // The notes and labels typed for this run replace the old ones (empty notes keep them).
                     return@runCatching partial.copy(completionStatus = "COLLECTING", endedAtEpochMillis = null,
-                        targetSnapshotCount = appState.surveyTargetSnapshots.coerceIn(1, 50)).also { repositories.surveys.save(it) }
+                        targetSnapshotCount = appState.surveyTargetSnapshots.coerceIn(1, 50),
+                        researcherNotes = metadata.researcherNotes?.trim()?.takeIf(String::isNotEmpty) ?: partial.researcherNotes,
+                        orientationLabel = metadata.orientationLabel ?: partial.orientationLabel,
+                        crowdConditionLabel = metadata.crowdConditionLabel ?: partial.crowdConditionLabel).also { repositories.surveys.save(it) }
                 }
                 surveyResume = null
                 SurveySessionEntity(
@@ -1313,7 +1318,8 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             appState.outOfBuilding = false
             if (relocalize) {
                 particleFilter = null; lastLiveMagneticObservation = null
-                userRelocalizePending = true
+                // Rebuild using the normal Wi-Fi floor checks after automatic return.
+                userRelocalizePending = false
                 appState.realLiveInitialized = false
                 appState.realParticleCloud = emptyList()
                 appState.presenceBanner = "Back in ${venueDisplayName()} · finding your position from Wi-Fi"
@@ -1330,6 +1336,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
 
     /** At session start: one coarse fix, if the building has a location and permission is already granted. Never blocks. */
     private fun checkBuildingLocation(venueId: String) {
+        val tracker = presence ?: return
         viewModelScope.launch {
             val venue = runCatching { repositories.venues.venue(venueId) }.getOrNull() ?: return@launch
             val lat = venue.latitude ?: return@launch; val lng = venue.longitude ?: return@launch
@@ -1337,8 +1344,9 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             val fix = runCatching { com.turn.fieldtest.platform.location.CoarseLocation.current(app) }.getOrNull() ?: return@launch
             val distance = com.turn.fieldtest.core.BuildingPresenceTracker.distanceMetres(lat, lng, fix.latitude, fix.longitude)
             eventMutex.withLock {
-                if (!appState.liveRunning || !appState.presenceCheckEnabled) return@withLock
-                presence?.onLocation(distance, fix.accuracy.toDouble(), venue.locationRadiusMetres ?: com.turn.fieldtest.core.PresenceConfig().defaultRadiusMetres)
+                // Only the session that asked: a later session has its own tracker.
+                if (!appState.liveRunning || presence !== tracker) return@withLock
+                tracker.onLocation(distance, fix.accuracy.toDouble(), venue.locationRadiusMetres ?: com.turn.fieldtest.core.PresenceConfig().defaultRadiusMetres)
                     ?.let { applyPresence(it, relocalize = false) }
             }
         }
@@ -1428,13 +1436,15 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                     enabled = appState.presenceCheckEnabled && appState.mode == DataMode.REAL_DEVICE)
                 val presenceText = when {
                     !appState.presenceCheckEnabled -> "off"
-                    knownBssids.isEmpty() -> "on, no Wi-Fi recorded (inactive)"
+                    !presenceTracker.active -> "on, ${knownBssids.size} known networks (inactive: record Wi-Fi first)"
                     else -> "on, ${knownBssids.size} known networks"
                 }
                 val coordinator = if (loaded.multiFloor) com.turn.fieldtest.core.FloorTrackingCoordinator.createOrNull(
                     loaded.topology, detection.config, barometerPresent, context.floorId,
                     elevations = loaded.elevations, configOverrides = detection.used, sources = sources, presence = presenceText) else null
                 appState.sessionFloorSources = if (coordinator != null) sources else null
+                // The accelerometer runs only while it is needed: a multi-floor session with lift motion on.
+                sensorSource.setLiftMotionSampling(coordinator != null && sources.liftMotion)
                 // Every recording says which floor sources each session used.
                 rawRecorder?.let { r -> recordRaw { r.marker("Session floor sources: ${sources.describe()}", System.currentTimeMillis()) } }
                 // No coordinator means the legacy session: never let other floors reach the filter or fingerprints.
@@ -1460,7 +1470,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                 fingerprintCache = null // read once per session (and again after a survey), not on every scan
                 presence = presenceTracker
                 appState.outOfBuilding = false; appState.presenceBanner = null
-                appState.presenceHint = if (appState.presenceCheckEnabled && knownBssids.isEmpty()) "Record Wi-Fi to let the app check you're in the building" else null
+                appState.presenceHint = if (appState.presenceCheckEnabled && !presenceTracker.active) "Record Wi-Fi to let the app check you're in the building" else null
                 checkBuildingLocation(context.venueId)
                 // Directions between floors use the same frozen building, graphs and links as tracking.
                 sessionRouter = if (coordinator != null) com.turn.fieldtest.core.MultiFloorRouter(sessionGraphs, building.topology,
@@ -1472,7 +1482,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                 coordinator?.let { drainFloorEvents() }
                 appState.floorTrackingStatus = floorTrackingStartStatus(building, appState.floorTrackingEnabled, barometerPresent)
                     ?.let { if (coordinator != null && detection.used.isNotEmpty()) "$it · custom thresholds" else it }
-                    ?.let { if (coordinator != null && sources != com.turn.fieldtest.core.FloorSources.ALL_ON)
+                    ?.let { if (coordinator != null && sources != com.turn.fieldtest.core.FloorSources.DEFAULT)
                         "$it · ${com.turn.fieldtest.ui.screens.floorSourcesSummary(sources)}" else it }
                 liveWifiEvidence.reset(android.os.SystemClock.elapsedRealtimeNanos() / 1_000L)
                 appState.realWifiPosition = null
@@ -1784,8 +1794,8 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
 
     /**
      * "Apply to all C block floors": a quick floor survey (5 spots) on every C block floor of the open building with
-     * fewer than 5 spots, saved at once. The automatic mapper landing spots that were never recorded are replaced (the
-     * new spots near the stairs and lift take their place); recorded spots are never touched.
+     * fewer than 5 spots, saved at once. The automatic mapper landing spots are kept (they mark the stairs and lift) but
+     * do not count towards the 5; existing spots are never touched.
      */
     fun applyQuickSurveyToCBlock() {
         val venueId = appState.activeProject?.venueId ?: return
@@ -1797,7 +1807,6 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             try {
                 val now = System.currentTimeMillis()
                 val links = connectorRepository.connectors(venueId)
-                val recorded = sessions(venueId).map { it.referencePointId }.toSet()
                 var added = 0; var floorsDone = 0
                 app.database.withTransaction {
                     app.database.floorPlanDao().observeFloors(venueId).first()
@@ -1812,7 +1821,6 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                             val landings = quickSurveyLandings(f.id, links, landingSpots.map { MetricPoint(it.xMetres, it.yMetres) })
                             val plan = com.turn.fieldtest.core.QuickSurveyPlanner.plan(floor, saved.nodes.map { it.core() }, saved.edges.map { it.core() },
                                 landings, existing, count)
-                            landingSpots.filter { it.id !in recorded }.forEach { repositories.floorPlans.delete(it) }
                             val names = saved.points.map { it.name }.toMutableSet()
                             var n = 1
                             plan.forEach { spot ->
@@ -2506,6 +2514,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         appState.liveSessionKey = null
         appState.sessionFloorSources = null
         presence = null
+        sensorSource.setLiftMotionSampling(false)
         appState.outOfBuilding = false; appState.presenceBanner = null; appState.presenceHint = null
     }
 
@@ -2891,14 +2900,15 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             drainFloorEvents()
             if (result != null) updateRealParticleUi()
         }
-        // Lift motion source: the accelerometer along gravity, with gravity removed (up positive).
+        // Lift motion source: the raw accelerometer along the gravity direction (up positive). The detector removes gravity
+        // and any sensor bias with its own slow baseline, so a biased or low-passed gravity estimate does not matter.
         if (sample.kind == SensorSampleKind.ACCELERATION && sample.values.size >= 3 && coordinator.sources.liftMotion) {
             val g = latestGravity
             if (g != null) {
                 val gNorm = kotlin.math.sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2])
                 if (gNorm > 5.0) {
                     val along = (sample.values[0] * g[0] + sample.values[1] * g[1] + sample.values[2] * g[2]) / gNorm
-                    val result = withContext(Dispatchers.Default) { coordinator.onVerticalAcceleration(ts, along - gNorm, filter) }
+                    val result = withContext(Dispatchers.Default) { coordinator.onVerticalAcceleration(ts, along, filter) }
                     drainFloorEvents()
                     if (result != null) updateRealParticleUi()
                 }

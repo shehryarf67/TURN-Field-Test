@@ -129,11 +129,7 @@ class CrossFloorRouteUiTest {
         compose.setContent { TurnApp(state) }
         compose.onNodeWithContentDescription("Map options").performClick()
         compose.onNodeWithText("Step-free routes").performScrollTo().assertExists()
-        // Dark mode, step-free, then (Advanced) debug overlays, magnetic corrections, multi-floor tracking, unchecked links.
-        val toggles = compose.onAllNodes(isToggleable())
-        val count = toggles.fetchSemanticsNodes().size
-        assertEquals(6, count)
-        toggles[1].performClick()
+        compose.onNodeWithContentDescription("Step-free routes").assertIsOff().performClick()
         compose.runOnIdle { assertTrue(state.stepFreeRouting); assertTrue(state.floorTrackingEnabled); assertFalse(state.useUncheckedFloorLinks) }
     }
 
@@ -142,8 +138,8 @@ class CrossFloorRouteUiTest {
         compose.setContent { TurnApp(state) }
         compose.onNodeWithContentDescription("Map options").performClick()
         compose.onNodeWithText("Step-free routes").performScrollTo().assertExists()
-        // Only magnetic corrections and the two floor-tracking switches lock while tracking.
-        compose.onAllNodes(isToggleable() and isNotEnabled()).assertCountEquals(3)
+        compose.onNodeWithContentDescription("Step-free routes").assertIsEnabled().performClick()
+        compose.runOnIdle { assertTrue(state.stepFreeRouting) }
     }
 
     @Test fun bannerAppearsNearTheLinkWithTheLegList() {

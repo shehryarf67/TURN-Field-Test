@@ -18,7 +18,7 @@ The same list is on *Tools → Link floors* (C block test checklist card).
    with the east stairs on F1–F5 and is used. The other one (B1 (1), GF (1)) looks like a separate B1–GF stair and is
    not linked; if the east stairs you take start there, move the link end in *Edit*.
 3. **Quick Wi-Fi survey.** *Map setup → Wi-Fi spots → Apply to all C block floors* (or *Suggest 5 spots on this floor*,
-   then *Add all*). Then *Record Wi-Fi*: 5 spots × 4 scans per floor, about 4 minutes per floor. After each spot the next
+   then *Add all*). The automatic stair and lift landing spots stay and do not count towards the 5. Then *Record Wi-Fi*: 5 spots × 4 scans per floor, about 4 minutes per floor. After each spot the next
    one is selected; walk there and tap *I'm at … · Start*.
 4. **Check the estimated landings on site.** Walk to each, adjust with *Edit* if needed, then *Mark checked on site*.
    To test before checking, turn on *Map options → Use unchecked floor links*.
@@ -26,8 +26,10 @@ The same list is on *Tools → Link floors* (C block test checklist card).
 
 ### Per-source test matrix
 
-*Diagnostics → Floor detection sources* (also in *Map options*). The switches are saved, read when Live locate starts and
-locked during the session; the session's CONFIG row lists them (`sources=…`) when not all on, and raw recordings get a
+*Diagnostics → Floor detection sources* (*Map options* shows the current choice and links there). The default is
+Barometer, Wi-Fi and Step cues on and **Lift motion off** (experimental and untuned: turn it on for runs D and E). The
+switches are saved, read when Live locate starts and locked during the session; the session's CONFIG row lists them
+(`sources=…`) when not the default, and raw recordings get a
 "Session floor sources" marker. The floor banner says what changed the floor ("You're on C-F3 · detected by Barometer"),
 and each CONFIRMED row has `source=…`.
 
@@ -51,28 +53,31 @@ the current floor.
   (expect 5–10 m error); for that use *Detailed* spacing, about every 5 m along corridors (15–25 spots per C floor).
 - Recording uses Android's whole foreground budget: a scan every ~6.5 s until 4 scans fall within 2 minutes, then it
   waits (the screen counts down). With scan throttling off in Developer options it scans every 5 s. About 20–40 s per
-  spot at 4 scans, against 2+ minutes before. Navigation keeps the even 30 s pacing (10 s with throttling off).
+  spot at 4 scans, against 2+ minutes before. Navigation keeps its even 30 s pacing.
 - A partly recorded spot resumes its own session (its scans are kept). A spot with only partial or failed recordings
   can be removed in Map setup.
 - *Record Wi-Fi* shows "C-F3: 5/5 spots recorded" and a building summary, so you can see when the whole block is done.
 
 ### "Not in this building" check
 
-*Floor detection sources → Check I'm in the building* (default on; off in Demo mode; snapshotted at session start and
-listed in the CONFIG row as `presence=…`). It works only once the building has Wi-Fi recordings; until then Live locate
-says "Record Wi-Fi to let the app check you're in the building" and nothing changes.
+*Floor detection sources → Check I'm in the building* (off by default; unavailable in Demo mode; snapshotted at session start and
+listed in the CONFIG row as `presence=…`). It works only once the building's Wi-Fi recordings know at least 3
+networks; until then Live locate says "Record Wi-Fi to let the app check you're in the building" and nothing changes.
 
-- **Leaving.** 3 live scans in a row that hear none of the building's recorded networks at -90 dBm or better (override
-  `presence.emptyScansToLeave`, 1-10) switch to *not in the building*: an amber banner ("You don't seem to be in C block.
+- **Leaving.** 3 live scans in a row that heard Wi-Fi networks, but none of the building's recorded ones (override
+  `presence.emptyScansToLeave`, 1-10), switch to *not in the building*. One recorded network at any strength, however
+  weak (a basement, an unsurveyed wing), counts as still inside, and a scan that heard nothing at all is ignored. Then: an amber banner ("You don't seem to be in C block.
   Your position is paused until its Wi-Fi is seen again."), a grey dot, directions paused, and steps and Wi-Fi no longer
   move the position (the particle filter is frozen, so it cannot drift over the map). With scan throttling on, live
   scans come every 30 s, so this takes about 90 s; with throttling off, about 30 s.
 - **Coming back.** A scan that hears at least 3 recorded networks resumes automatically and the next confident Wi-Fi
-  match re-fixes the position (as Relocalise does). If nothing matches, the banner offers *Set my position*.
+  match re-fixes the position through the normal Wi-Fi start rules (with Wi-Fi floor detection off, only on the floor
+  you were on). If nothing matches, the banner offers *Set my position*.
 - **GPS (optional).** *Link floors → Building location → Use my current location as the building location* saves a
   coarse fix (location permission is asked only then). At Live locate start, if a location is set and permission is
   already granted, one coarse fix more than 300 m + its accuracy away shows the same banner at once; it never blocks.
-  Without Wi-Fi recordings only *I'm in the building* on the banner clears it.
+  It only applies when the Wi-Fi check is active (enough recorded networks). *I'm in the building* on the banner always
+  clears it.
 - The floor-change log records PRESENCE_LOST and PRESENCE_RESTORED rows (multi-floor sessions).
 - **Test it:** start Live locate at home with C block open: after about 3 scans the banner appears and the dot stops.
 

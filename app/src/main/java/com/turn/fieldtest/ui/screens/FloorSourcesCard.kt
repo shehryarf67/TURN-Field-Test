@@ -30,6 +30,7 @@ internal fun floorSourcesSummary(s: FloorSources): String {
     return when {
         on.isEmpty() -> "All off · floors change only when you relocalise"
         on.size == 4 -> "All on"
+        s == FloorSources.DEFAULT -> "Default (lift motion off)"
         else -> "Testing: ${on.joinToString(" + ")} only"
     }
 }

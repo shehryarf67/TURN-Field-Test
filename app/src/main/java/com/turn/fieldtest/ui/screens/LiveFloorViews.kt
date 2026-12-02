@@ -13,6 +13,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -97,7 +98,8 @@ internal fun FloorTrackingOptions(state: TurnAppState, live: Boolean) {
             Text("Follow stairs and lifts through saved floor links", style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Switch(state.floorTrackingEnabled, { state.floorTrackingEnabled = it }, enabled = !live)
+        Switch(state.floorTrackingEnabled, { state.floorTrackingEnabled = it }, enabled = !live,
+            modifier = Modifier.semantics { contentDescription = "Multi-floor tracking" })
     }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
@@ -105,7 +107,8 @@ internal fun FloorTrackingOptions(state: TurnAppState, live: Boolean) {
             Text("Also follow stairs and lifts you have not checked on site (they count for less)", style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Switch(state.useUncheckedFloorLinks, { state.useUncheckedFloorLinks = it }, enabled = !live && state.floorTrackingEnabled)
+        Switch(state.useUncheckedFloorLinks, { state.useUncheckedFloorLinks = it }, enabled = !live && state.floorTrackingEnabled,
+            modifier = Modifier.semantics { contentDescription = "Use unchecked floor links" })
     }
     if (live) {
         state.liveFloorTracking?.let { Text(barometerStatusText(it.barometer), style = MaterialTheme.typography.bodySmall) }
@@ -126,7 +129,8 @@ internal fun StepFreeRouteOption(state: TurnAppState) {
             Text("Between floors, use only lifts and ramps", style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Switch(state.stepFreeRouting, { state.stepFreeRouting = it })
+        Switch(state.stepFreeRouting, { state.stepFreeRouting = it },
+            modifier = Modifier.semantics { contentDescription = "Step-free routes" })
     }
 }
 

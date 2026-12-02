@@ -17,15 +17,15 @@ import org.junit.runner.RunWith
 class FloorSourcesUiTest {
     @get:Rule val compose = createComposeRule()
 
-    private fun switchFor(title: String) = compose.onNode(isToggleable() and hasAnySibling(hasAnyDescendant(hasText(title))))
+    private fun switchFor(title: String) = compose.onNodeWithContentDescription(title)
 
     @Test fun switchingASourceOffIsSavedAndSummarised() {
         val s = TurnAppState().apply { mode = DataMode.REAL_DEVICE }
         compose.setContent { TurnTheme { FloorSourcesCard(s) } }
-        compose.onNodeWithText("All on").assertExists()
+        compose.onNodeWithText("Default (lift motion off)").assertExists()
+        switchFor("Lift motion (accelerometer)").assertIsOff()
         switchFor("Wi-Fi floor detection").assertIsOn().performClick()
         switchFor("Step and pause cues").performClick()
-        switchFor("Lift motion (accelerometer)").performClick()
         compose.runOnIdle { assertEquals(FloorSources(barometer = true, wifi = false, stepCues = false, liftMotion = false), s.floorSources) }
         compose.onNodeWithText("Testing: Barometer only").assertExists()
         switchFor("Barometer (air pressure)").performClick()

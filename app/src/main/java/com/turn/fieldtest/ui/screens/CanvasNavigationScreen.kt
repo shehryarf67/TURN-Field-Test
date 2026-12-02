@@ -36,6 +36,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -553,7 +554,8 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
                     Text("Map & tracking", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Icon(if (state.darkTheme) Icons.Outlined.DarkMode else Icons.Outlined.LightMode, null)
-                        Text("Dark mode", Modifier.weight(1f).padding(start = 12.dp)); Switch(state.darkTheme, { state.darkTheme = it })
+                        Text("Dark mode", Modifier.weight(1f).padding(start = 12.dp))
+                        Switch(state.darkTheme, { state.darkTheme = it }, modifier = Modifier.semantics { contentDescription = "Dark mode" })
                     }
                     TextButton(onClick = { sheet = null; state.navigationFullscreen = true }) { Icon(Icons.Outlined.Fullscreen, null); Text("Full screen map") }
                     if (state.liveRunning) {
@@ -577,7 +579,8 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
                             Text("Paths, nodes and the raw tracking layers below", style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        Switch(state.debugOverlays, { state.debugOverlays = it })
+                        Switch(state.debugOverlays, { state.debugOverlays = it },
+                            modifier = Modifier.semantics { contentDescription = "Show tracking details on the map" })
                     }
                     if (state.debugOverlays) {
                         OverlayChoice("Raw step path (PDR)", state.showRawPdr) { state.showRawPdr = it }
@@ -591,10 +594,14 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
                             Text(if (live) state.realMagneticStatus else "Uses recorded magnetic paths · ${state.magneticCoverage.size} map cells recorded on this floor",
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        Switch(state.magneticCorrectionsEnabled, { state.magneticCorrectionsEnabled = it }, enabled = !live)
+                        Switch(state.magneticCorrectionsEnabled, { state.magneticCorrectionsEnabled = it }, enabled = !live,
+                            modifier = Modifier.semantics { contentDescription = "Magnetic corrections" })
                     }
                     FloorTrackingOptions(state, live)
-                    FloorSourcesCard(state)
+                    // The source switches live in Diagnostics (locked while a session runs); this only names them and links there.
+                    TextButton(onClick = { sheet = null; state.navigationFullscreen = false; state.selectDestination(com.turn.fieldtest.ui.model.TurnDestination.RADIO_DIAGNOSTICS) }) {
+                        Text("Floor detection sources: ${floorSourcesSummary(state.sessionFloorSources ?: state.floorSources)} · change in Diagnostics")
+                    }
                     TextButton(onClick = { sheet = null; details = true }) { Text("All controls and research details") }
                     TextButton(onClick = { sheet = null; state.openTools() }) { Text("Open Tools (Map setup, Record Wi-Fi…)") }
                 }

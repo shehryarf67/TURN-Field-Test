@@ -110,7 +110,7 @@ class PrototypeWorkflowTest {
         }
         var metadata: SurveyCaptureMetadata? = null
         compose.setContent { TurnTheme { Surface(Modifier.fillMaxSize()) {
-            SurveyScreen(state, true, onStartRealSurvey = { metadata = it })
+            com.turn.fieldtest.ui.screens.FieldSurveyScreen(state, TurnAppActions(onRealSurveyStarted = { metadata = it }))
         } } }
         compose.onNodeWithText("North-facing").assertDoesNotExist()
         compose.onNodeWithText("Begin collection").performScrollTo().performClick()

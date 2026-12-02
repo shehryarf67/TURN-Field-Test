@@ -92,8 +92,8 @@ class LiveFloorUiTest {
         compose.onNodeWithText("Use unchecked floor links").assertExists()
         compose.onNodeWithText("Barometer: ready").assertExists()
         compose.onNodeWithText("Multi-floor tracking · 2 floors · 1 link · barometer ready").assertExists()
-        // Magnetic corrections plus both floor switches are locked; dark mode and debug overlays stay available.
-        compose.onAllNodes(isToggleable() and isNotEnabled()).assertCountEquals(3)
+        compose.onNodeWithContentDescription("Multi-floor tracking").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("Use unchecked floor links").assertIsNotEnabled()
     }
 
     @Test fun floorOptionsToggleWhenStopped() {
@@ -101,15 +101,11 @@ class LiveFloorUiTest {
         compose.setContent { TurnApp(state) }
         compose.onNodeWithContentDescription("Map options").performClick()
         compose.onNodeWithText("Use unchecked floor links").performScrollTo()
-        compose.onAllNodes(isToggleable() and isNotEnabled()).assertCountEquals(0)
-        val toggles = compose.onAllNodes(isToggleable())
-        val count = toggles.fetchSemanticsNodes().size
-        toggles[count - 1].performClick()
+        compose.onNodeWithContentDescription("Use unchecked floor links").assertIsEnabled().performClick()
         compose.runOnIdle { assertTrue(state.useUncheckedFloorLinks) }
-        compose.onAllNodes(isToggleable())[count - 2].performClick()
+        compose.onNodeWithContentDescription("Multi-floor tracking").assertIsEnabled().performClick()
         compose.runOnIdle { assertFalse(state.floorTrackingEnabled) }
-        // Without floor tracking, the unchecked-links switch has nothing to change.
-        compose.onAllNodes(isToggleable() and isNotEnabled()).assertCountEquals(1)
+        compose.onNodeWithContentDescription("Use unchecked floor links").assertIsNotEnabled()
     }
 
     @Test fun followingAnotherFloorKeepsTheOptionsSheetOpen() {

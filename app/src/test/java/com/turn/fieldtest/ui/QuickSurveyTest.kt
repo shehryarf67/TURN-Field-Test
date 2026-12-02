@@ -58,9 +58,9 @@ class QuickSurveyTest {
         assertEquals(121_000L, policy.nextPermittedEpochMillis(19_500L, listOf(0L, 6_500L, 13_000L), true, fast = true))
         // Old scans outside the window do not count.
         assertEquals(206_500L, policy.nextPermittedEpochMillis(200_000L, listOf(0L, 6_500L, 13_000L, 19_500L), true, fast = true))
-        // Throttling off in Developer options: every 5 s while surveying, every 10 s while navigating.
+        // Throttling off in Developer options: every 5 s while surveying; navigation keeps its 30 s pacing.
         assertEquals(5_000L, policy.nextPermittedEpochMillis(0L, listOf(-1L, -2L, -3L, -4L), false, fast = true))
-        assertEquals(10_000L, policy.nextPermittedEpochMillis(0L, emptyList(), false, fast = false))
+        assertEquals(30_000L, policy.nextPermittedEpochMillis(0L, emptyList(), false, fast = false))
         // Navigation with throttling on (or unknown) keeps today's even 30 s pacing.
         assertEquals(30_000L, policy.nextPermittedEpochMillis(0L, emptyList(), true, fast = false))
         assertEquals(30_000L, policy.nextPermittedEpochMillis(0L, emptyList(), null, fast = false))
@@ -74,13 +74,16 @@ class QuickSurveyTest {
         "m", "d", "14", "1", dataMode = "REAL_DEVICE", startedAtEpochMillis = started, targetSnapshotCount = 4, completionStatus = status)
     private val point = ReferencePointEntity("rp", "f", "RP-01", 1.0, 2.0, true, updatedAtEpochMillis = 1)
 
+    private fun resume(sessions: List<SurveySessionEntity>, p: ReferencePointEntity) = surveySessionToResume(sessions, p, "m", "d")
+
     @Test
     fun aPartlyRecordedSpotResumesItsOwnSession() {
-        assertEquals("b", surveySessionToResume(listOf(session("a", "COMPLETED", 1), session("b", "PARTIAL", 2)), point)?.id)
-        assertEquals("c", surveySessionToResume(listOf(session("c", "COLLECTING", 3)), point)?.id, "an interrupted run resumes too")
-        assertNull(surveySessionToResume(listOf(session("b", "PARTIAL", 2), session("d", "COMPLETED", 3)), point), "the latest is complete")
-        assertNull(surveySessionToResume(listOf(session("e", "PARTIAL", 2, x = 9.0)), point), "the spot moved: start afresh")
-        assertNull(surveySessionToResume(emptyList(), point))
+        assertNull(surveySessionToResume(listOf(session("b", "PARTIAL", 2)), point, "m", "other phone"), "another phone starts its own session")
+        assertEquals("b", resume(listOf(session("a", "COMPLETED", 1), session("b", "PARTIAL", 2)), point)?.id)
+        assertEquals("c", resume(listOf(session("c", "COLLECTING", 3)), point)?.id, "an interrupted run resumes too")
+        assertNull(resume(listOf(session("b", "PARTIAL", 2), session("d", "COMPLETED", 3)), point), "the latest is complete")
+        assertNull(resume(listOf(session("e", "PARTIAL", 2, x = 9.0)), point), "the spot moved: start afresh")
+        assertNull(resume(emptyList(), point))
     }
 
     @Test

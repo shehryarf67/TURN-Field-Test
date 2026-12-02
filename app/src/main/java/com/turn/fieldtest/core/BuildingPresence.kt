@@ -9,19 +9,22 @@ import kotlin.math.sqrt
 /** Tunables of the "Check I'm in the building" presence check (Diagnostics overrides: presence.*). */
 @Serializable
 data class PresenceConfig(
-    /** This many live scans in a row with no known Wi-Fi network at usable strength mean you have left the building. */
+    /**
+     * This many live scans in a row that heard networks, but none of the building's (at any strength), mean you have
+     * left. One known network, however weak, means you are still in or near the building.
+     */
     val emptyScansToLeave: Int = 3,
-    /** A known network counts only at or above this strength. */
-    val usableRssiDbm: Int = -90,
-    /** Coming back needs a scan with at least this many known networks (the live matcher's minimum). */
+    /** Coming back needs a scan with this many known networks (the live matcher's minimum), or all of them if fewer. */
     val sharedBssidsToReturn: Int = 3,
+    /** Fewer known networks than this (e.g. a building with almost no Wi-Fi recorded) keeps the check inactive. */
+    val minimumKnownBssids: Int = 3,
     /** Default radius around the building's GPS location. */
     val defaultRadiusMetres: Double = 300.0,
 ) {
     init {
         require(emptyScansToLeave in 1..20)
-        require(usableRssiDbm in -120..-20)
         require(sharedBssidsToReturn in 1..20)
+        require(minimumKnownBssids >= 1)
         require(defaultRadiusMetres > 0.0)
     }
 }
@@ -33,14 +36,14 @@ data class PresenceChange(val state: PresenceState, val reason: String)
 
 /**
  * Notices when live tracking runs outside the building (at home the dot would otherwise wander over the C block map):
- * [PresenceConfig.emptyScansToLeave] scans in a row that hear none of the building's known Wi-Fi networks at usable
- * strength switch to OUT_OF_BUILDING; a scan hearing [PresenceConfig.sharedBssidsToReturn] of them switches back. A GPS
- * fix far from the building's location also switches out. Inactive (never changes state) when the check is off or the
- * building has no Wi-Fi fingerprints, so behaviour is then exactly as before.
+ * [PresenceConfig.emptyScansToLeave] scans in a row that heard networks but none of the building's known ones (at any
+ * strength) switch to OUT_OF_BUILDING; a scan hearing [PresenceConfig.sharedBssidsToReturn] of them switches back. A
+ * GPS fix far from the building's location also switches out. Inactive (never changes state) when the check is off or
+ * fewer than [PresenceConfig.minimumKnownBssids] networks are known, so behaviour is then exactly as before.
  */
 class BuildingPresenceTracker(knownBssids: Set<String>, private val config: PresenceConfig = PresenceConfig(), enabled: Boolean = true) {
     private val known = knownBssids.map { it.lowercase() }.toSet()
-    val active: Boolean = enabled && known.isNotEmpty()
+    val active: Boolean = enabled && known.size >= config.minimumKnownBssids
     val knownCount: Int get() = known.size
     var state: PresenceState = PresenceState.IN_BUILDING
         private set
@@ -50,7 +53,7 @@ class BuildingPresenceTracker(knownBssids: Set<String>, private val config: Pres
     fun onScan(accessPoints: List<Pair<String, Int>>): PresenceChange? {
         // A scan that heard nothing at all is a failed scan, not another place: it neither counts nor resets.
         if (!active || accessPoints.isEmpty()) return null
-        val heard = accessPoints.filter { (b, rssi) -> rssi >= config.usableRssiDbm && b.lowercase() in known }.map { it.first.lowercase() }.toSet()
+        val heard = accessPoints.map { it.first.lowercase() }.filter { it in known }.toSet()
         return when (state) {
             PresenceState.IN_BUILDING -> {
                 emptyScans = if (heard.isEmpty()) emptyScans + 1 else 0
@@ -59,7 +62,7 @@ class BuildingPresenceTracker(knownBssids: Set<String>, private val config: Pres
                     PresenceChange(state, "no known Wi-Fi in $emptyScans scans")
                 } else null
             }
-            PresenceState.OUT_OF_BUILDING -> if (heard.size >= config.sharedBssidsToReturn) {
+            PresenceState.OUT_OF_BUILDING -> if (heard.size >= minOf(config.sharedBssidsToReturn, known.size)) {
                 state = PresenceState.IN_BUILDING; emptyScans = 0
                 PresenceChange(state, "${heard.size} known Wi-Fi networks seen again")
             } else null
@@ -68,7 +71,7 @@ class BuildingPresenceTracker(knownBssids: Set<String>, private val config: Pres
 
     /** A GPS fix [distanceMetres] from the building with [accuracyMetres]: clearly outside [radiusMetres] switches out. */
     fun onLocation(distanceMetres: Double, accuracyMetres: Double, radiusMetres: Double): PresenceChange? {
-        if (state == PresenceState.OUT_OF_BUILDING || !gpsOutside(distanceMetres, accuracyMetres, radiusMetres)) return null
+        if (!active || state == PresenceState.OUT_OF_BUILDING || !gpsOutside(distanceMetres, accuracyMetres, radiusMetres)) return null
         state = PresenceState.OUT_OF_BUILDING; emptyScans = 0
         return PresenceChange(state, String.format(java.util.Locale.ROOT, "GPS %.0f m away (±%.0f m)", distanceMetres, accuracyMetres))
     }

@@ -80,6 +80,30 @@ class LiftMotionDetectorTest {
     }
 
     @Test
+    fun aConstantBiasWithWalkingNoiseGivesNoRide() {
+        listOf(0.3, -0.3).forEach { bias ->
+            // Walking bounce, then a fused-gravity bias of ±0.3 m/s² appears at 5 s and stays (no step events at all).
+            val samples = (0 until (60 * hz).toInt()).map { i -> val t = i / hz
+                t to 2.5 * sin(2 * PI * 2.0 * t) + (if (t >= 5.0) bias else 0.0) }
+            assertTrue(run(samples).isEmpty(), "bias $bias with walking")
+            // The same bias while standing still: a level shift, not a pulse pair.
+            val still = (0 until (60 * hz).toInt()).map { i -> val t = i / hz; t to if (t >= 5.0) bias else 0.0 }
+            assertTrue(run(still).isEmpty(), "bias $bias standing")
+        }
+    }
+
+    @Test
+    fun gravityAndABiasAreRemovedSoARideIsStillSeen() {
+        // Raw acceleration along gravity: 9.81 m/s² plus a 0.3 m/s² bias that appears at 2 s, then a ride from 20 s.
+        val d = LiftMotionDetector()
+        val samples = (0 until (20 * hz).toInt()).map { i -> val t = i / hz; t to 9.81 + if (t >= 2.0) 0.3 else 0.0 } +
+            ride(up = true, cruise = 6.0, before = 0.0).map { (t, a) -> t + 20.0 to 9.81 + 0.3 + a }
+        val r = run(samples, d = d).single()
+        assertEquals(VerticalDirection.UP, r.direction)
+        assertTrue(r.rideSeconds in 6.5..7.5, "ride ${r.rideSeconds}")
+    }
+
+    @Test
     fun resetForgetsAHalfSeenRide() {
         val d = LiftMotionDetector()
         val samples = ride(up = true, cruise = 6.0)

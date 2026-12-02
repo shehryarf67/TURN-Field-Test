@@ -376,8 +376,6 @@ data class WifiScanThrottlePolicy(
     val burstIntervalMillis: Long = 6_500L,
     /** Gap between scans when Developer options turned scan throttling off. */
     val unthrottledIntervalMillis: Long = 5_000L,
-    /** Live tracking with throttling off: a scan every 10 s (consecutive scans are correlated, so not faster). */
-    val unthrottledLiveIntervalMillis: Long = 10_000L,
     /** Slack after the window frees up, so Android's own clock never sees a fifth scan inside two minutes. */
     val windowMarginMillis: Long = 1_000L,
 ) {
@@ -393,12 +391,13 @@ data class WifiScanThrottlePolicy(
     /**
      * When the next scan may be requested after one at [requestedAtEpochMillis], given the earlier accepted requests
      * ([history], any order). [fast] (Wi-Fi survey) uses the whole budget: a scan every [burstIntervalMillis] until
-     * [budgetRequests] fall inside the window, then waits until the oldest leaves it. Throttling off ([throttlingEnabled]
-     * false) scans every [unthrottledIntervalMillis] in either mode. Otherwise the even pacing of today applies.
+     * [budgetRequests] fall inside the window, then waits until the oldest leaves it; with throttling off ([throttlingEnabled]
+     * false) every [unthrottledIntervalMillis]. Navigation (not [fast]) keeps the even pacing of today.
      */
     fun nextPermittedEpochMillis(requestedAtEpochMillis: Long, history: List<Long>, throttlingEnabled: Boolean?, fast: Boolean): Long {
-        if (throttlingEnabled == false) return requestedAtEpochMillis + if (fast) unthrottledIntervalMillis else unthrottledLiveIntervalMillis
+        // Navigation keeps today's even pacing whatever the throttling setting.
         if (!fast) return nextPermittedEpochMillis(requestedAtEpochMillis)
+        if (throttlingEnabled == false) return requestedAtEpochMillis + unthrottledIntervalMillis
         val recent = (history + requestedAtEpochMillis).filter { it > requestedAtEpochMillis - budgetWindowMillis }.sorted()
         val burst = requestedAtEpochMillis + burstIntervalMillis
         if (recent.size < budgetRequests) return burst

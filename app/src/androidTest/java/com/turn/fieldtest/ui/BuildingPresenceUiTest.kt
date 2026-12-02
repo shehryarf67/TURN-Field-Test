@@ -17,7 +17,7 @@ import org.junit.runner.RunWith
 class BuildingPresenceUiTest {
     @get:Rule val compose = createComposeRule()
 
-    private fun switchFor(title: String) = compose.onNode(isToggleable() and hasAnySibling(hasAnyDescendant(hasText(title))))
+    private fun switchFor(title: String) = compose.onNodeWithContentDescription(title)
 
     @Test fun outOfTheBuildingOffersImInTheBuilding() {
         var confirmed = 0; var relocalised = 0
@@ -39,8 +39,8 @@ class BuildingPresenceUiTest {
     @Test fun theSwitchIsSavedLockedWhileNavigatingAndOffInDemo() {
         val s = TurnAppState().apply { mode = DataMode.REAL_DEVICE; presenceHint = "Record Wi-Fi to let the app check you're in the building" }
         compose.setContent { TurnTheme { FloorSourcesCard(s) } }
-        switchFor("Check I'm in the building").assertIsOn().performClick()
-        compose.runOnIdle { assertFalse(s.presenceCheckEnabled) }
+        switchFor("Check I'm in the building").assertIsOff().performClick()
+        compose.runOnIdle { assertTrue(s.presenceCheckEnabled) }
         compose.onNodeWithText("Record Wi-Fi to let the app check you're in the building").assertExists()
         compose.runOnIdle { s.presenceCheckEnabled = true; s.liveRunning = true }
         switchFor("Check I'm in the building").assertIsNotEnabled()

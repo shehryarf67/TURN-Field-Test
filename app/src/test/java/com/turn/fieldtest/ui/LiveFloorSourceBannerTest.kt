@@ -17,8 +17,9 @@ class LiveFloorSourceBannerTest {
     }
 
     @Test fun summaryNamesTheSourcesBeingTested() {
-        assertEquals("All on", floorSourcesSummary(FloorSources()))
-        assertEquals("Testing: Wi-Fi + Lift motion only", floorSourcesSummary(FloorSources(barometer = false, stepCues = false)))
+        assertEquals("Default (lift motion off)", floorSourcesSummary(FloorSources()))
+        assertEquals("All on", floorSourcesSummary(FloorSources(liftMotion = true)))
+        assertEquals("Testing: Wi-Fi + Lift motion only", floorSourcesSummary(FloorSources(barometer = false, stepCues = false, liftMotion = true)))
         assertEquals("All off · floors change only when you relocalise", floorSourcesSummary(FloorSources(false, false, false, false)))
     }
 }

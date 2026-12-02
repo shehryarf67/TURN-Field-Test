@@ -226,7 +226,7 @@ private fun QuickSurveyCard(state: TurnAppState, actions: TurnAppActions) {
             if (cBlock) {
                 OutlinedButton(onClick = actions.onQuickSurveyAllCBlock, enabled = state.canEditMap && !state.hasUnsavedMapChanges && !state.projectBusy,
                     modifier = Modifier.fillMaxWidth()) { Text("Apply to all C block floors") }
-                Text("Saves $QUICK_SURVEY_SPOTS spots on every C block floor that has fewer. Unrecorded automatic landing spots are replaced.",
+                Text("Saves $QUICK_SURVEY_SPOTS spots on every C block floor that has fewer. The automatic stair and lift landing spots stay and are not counted.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }

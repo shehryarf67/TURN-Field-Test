@@ -135,7 +135,7 @@ class FloorTrackingCoordinator(
         // Both suffixes are absent unless used, so a default session's CONFIG row reads exactly as before.
         val elevationText = elevations?.let { "; elevations=${it.describe()}" }.orEmpty()
         val overrideText = if (configOverrides.isEmpty()) "" else "; overrides=${FloorDetectionOverrides.describe(configOverrides)}"
-        val sourceText = if (sources == FloorSources.ALL_ON) "" else "; sources=${sources.describe()}"
+        val sourceText = if (sources == FloorSources.DEFAULT) "" else "; sources=${sources.describe()}"
         val presenceText = presence?.let { "; presence=$it" }.orEmpty()
         emit(FloorTrackingEventType.CONFIG, 0L, detail = "barometerPresent=$barometerPresent; config=$json$elevationText$overrideText$sourceText$presenceText")
     }
@@ -243,7 +243,7 @@ class FloorTrackingCoordinator(
     }
 
     /**
-     * One vertical linear-acceleration sample (m/s², up positive, gravity removed) for the Lift motion source. A detected
+     * One sample of acceleration along gravity (m/s², up positive; gravity and bias are removed by the detector) for the Lift motion source. A detected
      * ride is logged as a DWELL_CUE row. With a healthy barometer it is a check only (the barometer judges the floors);
      * without one it moves a low-confidence share of the particles in lift links, like a lift dwell cue.
      */

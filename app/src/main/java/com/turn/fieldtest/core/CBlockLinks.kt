@@ -91,8 +91,8 @@ object CBlockLinks {
     fun complete(floors: List<CBlockFloor>, table: CBlockLinkTable) = cBlockFloors(floors, table).keys == table.levels.keys
 
     /**
-     * Every C block link for [floors] that [existing] does not already hold (same kind, same ends within 2 m, either
-     * direction), so running it twice never duplicates a link. Links touching an estimated landing are labelled and
+     * Every C block link for [floors] that [existing] does not already hold (same kind and the same ends within 2 m either
+     * way round, or the same kind, floors and name), so running it twice never duplicates a link, even one moved on site. Links touching an estimated landing are labelled and
      * left unverified.
      */
     fun plan(floors: List<CBlockFloor>, table: CBlockLinkTable, existing: List<ConnectorDraft>): List<CBlockPlannedLink> {
@@ -110,7 +110,18 @@ object CBlockLinks {
             listOfNotNull(link(CBlockConnector.EAST_STAIRS, a, b), link(CBlockConnector.WEST_STAIRS, a, b))
         }
         val lift = byLevel.indices.flatMap { i -> (i + 1 until byLevel.size).mapNotNull { j -> link(CBlockConnector.LIFT, byLevel[i], byLevel[j]) } }
-        return (stairs + lift).filter { p -> existing.none { e -> e.kind == p.draft.kind && e.sameEndsAs(p.draft) } }
+        return (stairs + lift).filter { p -> existing.none { e -> sameLink(e, p.draft) } }
+    }
+
+    /**
+     * True when [e] already is [d]: same kind and the same ends (within 2 m, either way round), or same kind, the same
+     * two floors and the same name before any bracket ("East stairs" whose ends the user moved on site).
+     */
+    private fun sameLink(e: ConnectorDraft, d: ConnectorDraft): Boolean {
+        if (e.kind != d.kind) return false
+        if (e.sameEndsAs(d)) return true
+        fun prefix(label: String) = label.substringBefore(" (").trim().lowercase()
+        return setOf(e.fromFloorId, e.toFloorId) == setOf(d.fromFloorId, d.toFloorId) && prefix(e.label) == prefix(d.label)
     }
 
     /** Elevations (level × storey; GF = 0) of the C block floors, keyed by floor id. */

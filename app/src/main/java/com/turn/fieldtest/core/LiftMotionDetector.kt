@@ -21,6 +21,12 @@ data class LiftMotionConfig(
     val maximumRideSeconds: Double = 90.0,
     /** Assumed cruise speed (m/s): floors ≈ ride time × speed / storey, a hint only. */
     val liftSpeedMps: Double = 1.0,
+    /**
+     * The input's resting level (gravity, plus any sensor bias of a few tenths of m/s²) is followed this slowly while
+     * nothing happens, and frozen during a pulse; a level shift longer than a pulse is caught up in [catchUpSeconds].
+     */
+    val baselineSeconds: Double = 8.0,
+    val catchUpSeconds: Double = 1.5,
 ) {
     init {
         require(smoothingSeconds > 0.0)
@@ -29,6 +35,7 @@ data class LiftMotionConfig(
         require(maximumSteps >= 0)
         require(minimumRideSeconds > 0.0 && maximumRideSeconds > minimumRideSeconds)
         require(liftSpeedMps > 0.0)
+        require(baselineSeconds > 0.0 && catchUpSeconds > 0.0)
     }
 }
 
@@ -39,8 +46,8 @@ data class LiftRide(val direction: VerticalDirection, val rideSeconds: Double, v
 }
 
 /**
- * Spots a lift ride from the vertical component of linear acceleration (gravity removed, along gravity; positive =
- * upwards): a start pulse (speeding up), a quiet cruise, then a stop pulse of the opposite sign, all with (almost) no
+ * Spots a lift ride from acceleration along gravity (positive = upwards; gravity and any constant bias are removed by
+ * a slow running baseline, so raw accelerometer readings projected on gravity can be fed directly): a start pulse (speeding up), a quiet cruise, then a stop pulse of the opposite sign, all with (almost) no
  * steps. Going up starts with an upward pulse and ends with a downward one. Pure core, no clock: timestamps are
  * elapsed-realtime nanos.
  */
@@ -48,6 +55,9 @@ class LiftMotionDetector(private val config: LiftMotionConfig = LiftMotionConfig
     private class Pulse(val sign: Int, val startNanos: Long, var endNanos: Long)
 
     private var smoothed = 0.0
+    private var baseline = 0.0
+    /** A level shift longer than any pulse: the baseline catches up and no pulse starts until it has. */
+    private var catchingUp = false
     private var lastNanos = Long.MIN_VALUE
     private var pulse: Pulse? = null
     private var startPulse: Pulse? = null
@@ -59,14 +69,14 @@ class LiftMotionDetector(private val config: LiftMotionConfig = LiftMotionConfig
     }
 
     fun reset() {
-        smoothed = 0.0; lastNanos = Long.MIN_VALUE; pulse = null; startPulse = null; steps.clear()
+        smoothed = 0.0; baseline = 0.0; catchingUp = false; lastNanos = Long.MIN_VALUE; pulse = null; startPulse = null; steps.clear()
     }
 
-    /** One vertical linear-acceleration sample (m/s², up positive). Returns a ride when its stop pulse completes. */
+    /** One sample of acceleration along gravity (m/s², up positive). Returns a ride when its stop pulse completes. */
     fun onVerticalAcceleration(tsNanos: Long, verticalMps2: Double): LiftRide? {
         if (!verticalMps2.isFinite()) return null
         if (lastNanos == Long.MIN_VALUE || tsNanos <= lastNanos) {
-            if (lastNanos == Long.MIN_VALUE) smoothed = verticalMps2
+            if (lastNanos == Long.MIN_VALUE) { smoothed = verticalMps2; baseline = verticalMps2 }
             lastNanos = maxOf(lastNanos, tsNanos)
             return null
         }
@@ -76,17 +86,22 @@ class LiftMotionDetector(private val config: LiftMotionConfig = LiftMotionConfig
         val alpha = (dt / (config.smoothingSeconds + dt)).coerceIn(0.0, 1.0)
         smoothed += alpha * (verticalMps2 - smoothed)
         expireStart(tsNanos)
-        val a = smoothed
-        val sign = when {
+        val a = smoothed - baseline
+        var sign = when {
             a >= config.pulseMinimumMps2 && a <= config.pulseMaximumMps2 -> 1
             a <= -config.pulseMinimumMps2 && a >= -config.pulseMaximumMps2 -> -1
             abs(a) > config.pulseMaximumMps2 -> 2 // too strong: not a lift
             else -> 0
         }
+        if (catchingUp) {
+            baseline += (dt / (config.catchUpSeconds + dt)) * (smoothed - baseline)
+            if (sign == 0) catchingUp = false else sign = 0
+        } else if (sign == 0 && pulse == null) baseline += (dt / (config.baselineSeconds + dt)) * (smoothed - baseline)
         val current = pulse
         if (current != null && sign == current.sign) {
             current.endNanos = tsNanos
-            if (seconds(current.endNanos - current.startNanos) > config.pulseMaximumSeconds) { pulse = null; startPulse = null }
+            // Longer than any lift pulse: a bias or a change of grip, not a ride. Let the baseline catch up.
+            if (seconds(current.endNanos - current.startNanos) > config.pulseMaximumSeconds) { pulse = null; startPulse = null; catchingUp = true }
             return null
         }
         // The running pulse (if any) has ended.

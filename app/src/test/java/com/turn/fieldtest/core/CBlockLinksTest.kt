@@ -84,6 +84,9 @@ class CBlockLinksTest {
         assertTrue(CBlockLinks.plan(floors, table, first).isEmpty())
         val reversed = first.take(5).map { it.copy(fromFloorId = it.toFloorId, from = it.to, toFloorId = it.fromFloorId, to = it.from, label = "Mine") }
         assertEquals(28, CBlockLinks.plan(floors, table, reversed).size)
+        // A link the user moved on site (more than 2 m) and checked keeps its name prefix: still not re-created.
+        val moved = first.map { it.copy(from = MetricPoint(it.from.x + 5.0, it.from.y), label = it.label.substringBefore(" (")) }
+        assertTrue(CBlockLinks.plan(floors, table, moved).isEmpty())
     }
 
     @Test fun partialBuildingsLinkOnlyTheFloorsPresentAndSkipOtherFloors() {

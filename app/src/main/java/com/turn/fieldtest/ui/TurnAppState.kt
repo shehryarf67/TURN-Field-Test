@@ -595,7 +595,7 @@ class TurnAppState {
      */
     var floorSources by mutableStateOf(com.turn.fieldtest.core.FloorSources())
     /** "Check I'm in the building" (saved; snapshotted at session start; off in Demo mode). */
-    var presenceCheckEnabled by mutableStateOf(true)
+    var presenceCheckEnabled by mutableStateOf(false)
     /** True while the running session thinks you are not in the building: the dot is grey and the position paused. */
     var outOfBuilding by mutableStateOf(false)
     /** Banner while out of the building, or just back and waiting for a fresh fix; null otherwise. */

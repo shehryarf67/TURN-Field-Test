@@ -48,6 +48,16 @@ class FloorElevations private constructor(
     private val curve: List<Pair<Double, Double>> = levels.keys.sortedBy { levels.getValue(it) }
         .map { elevationMetres.getValue(it) to levels.getValue(it).toDouble() }
 
+    /**
+     * The per-storey σ behind [sigmaMetres] (they grow as √n · σ_storey from the floor nearest 0 m): the largest
+     * σ_floor / √n. The height between two floors n storeys apart is uncertain by √n · σ_storey, not by the two floors'
+     * σ combined, which would count the shared storeys twice.
+     */
+    val storeySigmaMetres: Double? = sigmaMetres?.let { s ->
+        val ref = levels.keys.minBy { abs(elevationMetres.getValue(it)) }.let { levels.getValue(it) }
+        levels.entries.filter { it.value != ref }.maxOfOrNull { s.getValue(it.key) / sqrt(abs(it.value - ref).toDouble()) } ?: 0.0
+    }
+
     /** The lowest per-level storey height of the building (the most sensitive one for "is this a floor at all"). */
     val smallestStoreyMetres: Double = curve.zipWithNext { a, b -> (b.first - a.first) / (b.second - a.second) }.min()
 
@@ -86,17 +96,17 @@ class FloorElevations private constructor(
 
     /**
      * Floor counts by likelihood when every floor has a σ: for each start floor s and each floor ℓ in the direction
-     * of travel, N(Δh; elev(ℓ) − elev(s), √(σ_baro² + σ_ℓ² + σ_s²)). Candidates within [VerticalMotionConfig.
+     * of travel, N(Δh; elev(ℓ) − elev(s), √(σ_baro² + σ_storey² · |ℓ − s|)). Candidates within [VerticalMotionConfig.
      * candidateRelativeLikelihood] of the best are kept, so a close call stays two candidates for the particle filter,
      * links and Wi-Fi to settle. Null when no floor lies in that direction (the rounding rule then applies).
      */
     fun gaussianCandidates(fromFloorIds: Collection<String>, heightDeltaMetres: Double, config: VerticalMotionConfig): Set<Int>? {
-        val sigma = sigmaMetres ?: return null
+        val storeySigma = storeySigmaMetres ?: return null
         if (!heightDeltaMetres.isFinite() || heightDeltaMetres == 0.0) return null
         val scored = fromFloorIds.filter { it in elevationMetres }.distinct().flatMap { start ->
             levels.keys.filter { it != start && expectedHeight(start, it) * heightDeltaMetres > 0.0 }.map { target ->
-                val sd = sqrt(config.heightSigmaMetres * config.heightSigmaMetres + sigma.getValue(target).let { it * it } +
-                    sigma.getValue(start).let { it * it })
+                val storeys = abs(levels.getValue(target) - levels.getValue(start))
+                val sd = sqrt(config.heightSigmaMetres * config.heightSigmaMetres + storeySigma * storeySigma * storeys)
                 val z = (heightDeltaMetres - expectedHeight(start, target)) / sd
                 abs(levels.getValue(target) - levels.getValue(start)) to exp(-0.5 * z * z) / sd
             }
@@ -105,9 +115,6 @@ class FloorElevations private constructor(
         if (best <= 0.0) return null
         return scored.filter { it.second >= config.candidateRelativeLikelihood * best }.map { it.first }.toSortedSet().ifEmpty { null }
     }
-
-    /** σ between two floors for display: √(σ_a² + σ_b²), or null without uncertainties. */
-    fun sigmaBetween(a: String, b: String): Double? = sigmaMetres?.let { s -> sqrt(s.getValue(a).let { it * it } + s.getValue(b).let { it * it }) }
 
     /** "F0=0.00, F1=2.70" (lowest first), for the CONFIG event; "F1=2.70±0.15" once floors carry an uncertainty. */
     fun describe(): String = levels.keys.sortedBy { levels.getValue(it) }

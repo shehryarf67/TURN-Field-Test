@@ -42,7 +42,7 @@ data class TurnSettings(
     /** Wi-Fi survey scans per spot (1-20). */
     val surveyScanTarget: Int = 4,
     /** "Check I'm in the building": pause the position when the building's Wi-Fi is not heard. */
-    val buildingPresenceCheck: Boolean = true,
+    val buildingPresenceCheck: Boolean = false,
 ) {
     fun normalized(): TurnSettings = copy(
         wifiK = wifiK.coerceIn(1, 20),
@@ -108,10 +108,10 @@ class DataStoreTurnSettingsRepository(context: Context) : TurnSettingsRepository
         floorDetectionOverrides = FloorDetectionOverrides.decode(preferences[Keys.FLOOR_DETECTION_OVERRIDES]),
         floorSources = com.turn.fieldtest.core.FloorSources(
             barometer = preferences[Keys.SOURCE_BAROMETER] ?: true, wifi = preferences[Keys.SOURCE_WIFI] ?: true,
-            stepCues = preferences[Keys.SOURCE_STEP_CUES] ?: true, liftMotion = preferences[Keys.SOURCE_LIFT_MOTION] ?: true),
+            stepCues = preferences[Keys.SOURCE_STEP_CUES] ?: true, liftMotion = preferences[Keys.SOURCE_LIFT_MOTION] ?: false),
         magneticCorrectionsEnabled = preferences[Keys.MAGNETIC_CORRECTIONS] ?: true,
         surveyScanTarget = preferences[Keys.SURVEY_SCAN_TARGET] ?: 4,
-        buildingPresenceCheck = preferences[Keys.PRESENCE_CHECK] ?: true,
+        buildingPresenceCheck = preferences[Keys.PRESENCE_CHECK] ?: false,
     ).normalized()
 
     /** Writes [value] into DataStore preferences (internal for the round-trip test). */
