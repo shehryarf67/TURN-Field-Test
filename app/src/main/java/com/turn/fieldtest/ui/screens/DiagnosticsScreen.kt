@@ -29,6 +29,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -55,6 +57,8 @@ fun DiagnosticsScreen(
     onToggleRawRecording: () -> Unit = {},
     onSaveRawRecording: () -> Unit = {},
     onRawMarker: (String) -> Unit = {},
+    onSaveRawRecordingFile: (String) -> Unit = {},
+    onShareRawRecording: (String) -> Unit = {},
 ) {
     val simulated = state.mode == DataMode.DEMO
     // The walk's only Stop button lives here; leaving the screen must not leave it recording and locking Settings.
@@ -129,15 +133,18 @@ fun DiagnosticsScreen(
                 Button(onClick = onToggleRawRecording, enabled = !state.rawRecordingSaving, modifier = Modifier.weight(1f)) {
                     Text(if (state.rawRecording) "Stop recording" else "Start recording")
                 }
-                OutlinedButton(onClick = onSaveRawRecording, enabled = !state.rawRecording && state.rawRecordingSaveable && !state.rawRecordingSaving,
+                OutlinedButton(onClick = onSaveRawRecording, enabled = state.rawRecordingSaveable && !state.rawRecordingSaving,
                     modifier = Modifier.weight(1f)) { Text("Save recording…") }
             }
+            state.rawMarkerFeedback?.let { Text(it, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(top = 8.dp)) }
             val venueId = state.activeProject?.venueId
             RawRecordingMarkers(
                 floors = state.projects.filter { it.venueId == venueId }.sortedBy { it.floorLevel }.map { it.floorId to it.floorName },
                 enabled = state.rawRecording,
                 onMarker = onRawMarker,
             )
+            RawRecordingList(state, onSaveRawRecordingFile, onShareRawRecording)
         }
 
         if (!simulated) FloorSourcesCard(state)
@@ -390,6 +397,29 @@ private fun FailureRow(label: String, healthy: Boolean, detail: String) {
         Text(label, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
         Text(detail, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
+}
+
+/** Recordings kept on the phone, newest first, each with its own Save… and Share (older ones are never overwritten). */
+@Composable
+private fun RawRecordingList(state: TurnAppState, onSave: (String) -> Unit, onShare: (String) -> Unit) {
+    if (state.rawRecordings.isEmpty()) return
+    val format = remember { java.text.SimpleDateFormat("d MMM HH:mm", java.util.Locale.getDefault()) }
+    Text("Recordings on this phone", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.padding(top = 12.dp))
+    state.rawRecordings.take(10).forEach { r ->
+        val recording = r.status == com.turn.fieldtest.platform.sensors.RawRecordingStatus.RECORDING
+        Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+            Text(r.name, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+            Text("${format.format(java.util.Date(r.modifiedEpochMillis))} · ${"%.1f".format(r.sizeBytes / 1_048_576.0)} MB · ${r.status.label}",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (!recording) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = { onSave(r.name) }, enabled = !state.rawRecordingSaving) { Text("Save…") }
+                TextButton(onClick = { onShare(r.name) }) { Text("Share") }
+            }
+        }
+    }
+    if (state.rawRecordings.size > 10) Text("${state.rawRecordings.size - 10} older recordings are kept too",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 /**

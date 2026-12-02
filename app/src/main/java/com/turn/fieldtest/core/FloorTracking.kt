@@ -83,6 +83,8 @@ class FloorTrackingCoordinator(
     val sources: FloorSources = FloorSources(),
     /** The presence check as the session started ("on, 42 known networks", "off"); listed in CONFIG when given. */
     presence: String? = null,
+    /** The app build ("0.1.0 (42) · a1b2c3d · built …"); listed in CONFIG when given. */
+    build: String? = null,
 ) {
     init {
         require(!topology.isEmpty) { "A floor tracking coordinator needs a multi-floor topology (single-floor sessions have none)" }
@@ -137,7 +139,8 @@ class FloorTrackingCoordinator(
         val overrideText = if (configOverrides.isEmpty()) "" else "; overrides=${FloorDetectionOverrides.describe(configOverrides)}"
         val sourceText = if (sources == FloorSources.DEFAULT) "" else "; sources=${sources.describe()}"
         val presenceText = presence?.let { "; presence=$it" }.orEmpty()
-        emit(FloorTrackingEventType.CONFIG, 0L, detail = "barometerPresent=$barometerPresent; config=$json$elevationText$overrideText$sourceText$presenceText")
+        val buildText = build?.let { "; build=$it" }.orEmpty()
+        emit(FloorTrackingEventType.CONFIG, 0L, detail = "barometerPresent=$barometerPresent; config=$json$elevationText$overrideText$sourceText$presenceText$buildText")
     }
 
     /** Barometer health at the newest input time. */
@@ -555,10 +558,10 @@ class FloorTrackingCoordinator(
         fun createOrNull(
             topology: FloorTopology, config: FloorDetectionConfig, barometerPresent: Boolean, startFloorId: String,
             tracking: FloorTrackingConfig = FloorTrackingConfig(), elevations: FloorElevations? = null,
-            configOverrides: Map<String, Double> = emptyMap(), sources: FloorSources = FloorSources(), presence: String? = null,
+            configOverrides: Map<String, Double> = emptyMap(), sources: FloorSources = FloorSources(), presence: String? = null, build: String? = null,
         ): FloorTrackingCoordinator? =
             if (topology.isEmpty || startFloorId !in topology.levels) null
             else FloorTrackingCoordinator(topology, config, barometerPresent, startFloorId, tracking,
-                elevations?.takeIf { e -> topology.levels.keys.all { it in e.elevationMetres } }, configOverrides, sources, presence)
+                elevations?.takeIf { e -> topology.levels.keys.all { it in e.elevationMetres } }, configOverrides, sources, presence, build)
     }
 }

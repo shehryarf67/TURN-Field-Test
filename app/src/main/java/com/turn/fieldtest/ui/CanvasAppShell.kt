@@ -23,6 +23,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import com.turn.fieldtest.ui.components.LargeTitleTopBar
 import com.turn.fieldtest.ui.components.rememberCollapsingTitleState
 import com.turn.fieldtest.ui.components.rememberHaptics
@@ -53,6 +55,22 @@ internal fun CanvasAppShell(state: TurnAppState, actions: TurnAppActions) {
         if (state.toolsHome) state.selectDestination(if (state.realMapReady) TurnDestination.LIVE_LOCATE else TurnDestination.VENUES)
         else state.openTools()
     }
+    // Back on Explore would leave TURN and stop navigation and any raw recording, so it asks first.
+    var confirmEnd by remember { mutableStateOf(false) }
+    BackHandler(enabled = exploring && state.mode == DataMode.REAL_DEVICE && (state.liveRunning || state.rawRecording)) { confirmEnd = true }
+    if (confirmEnd) com.turn.fieldtest.ui.components.ConfirmDialog(
+        title = if (state.liveRunning) "End navigation?" else "Stop recording?",
+        message = listOfNotNull(if (state.liveRunning) "Navigation stops" else null,
+            if (state.rawRecording) "the raw recording is finished and kept for saving" else null)
+            .joinToString(" and ").replaceFirstChar { it.uppercase() } + ".",
+        confirmLabel = if (state.liveRunning) "End navigation" else "Stop recording",
+        onConfirm = {
+            if (state.liveRunning) actions.onRealLiveToggled()
+            if (state.rawRecording) actions.onRawRecordingToggled()
+        },
+        onDismiss = { confirmEnd = false },
+        dismissLabel = "Keep going",
+    )
     val titleState = rememberCollapsingTitleState()
     val pageKey = if (state.toolsHome) null else state.destination
     // Each page fades and rises in (Compose scales this with the system animation setting; "Remove animations" skips it).
@@ -127,6 +145,12 @@ internal fun CanvasAppShell(state: TurnAppState, actions: TurnAppActions) {
                         Icon(Icons.Outlined.MyLocation, null, tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.width(8.dp))
                         Text("Navigation is running · back to the map")
                     }
+                    state.backgroundStop?.let { stop -> BackgroundStopBanner(stop, onStartAgain = {
+                        state.backgroundStop = null
+                        if (stop.navigation) { state.selectDestination(TurnDestination.LIVE_LOCATE); actions.onRealLiveToggled() }
+                        if (stop.recording && !state.rawRecording) actions.onRawRecordingToggled()
+                    }, onDismiss = { state.backgroundStop = null }) }
+                    if (state.rawRecording) RecordingPill(state.rawRecordingRows)
                     Box(Modifier.fillMaxSize().graphicsLayer {
                         alpha = enter.value
                         translationY = (1f - enter.value) * risePx
@@ -170,4 +194,26 @@ private fun RowScope.TabItem(selected: Boolean, on: ImageVector, off: ImageVecto
     NavigationBarItem(selected = selected, onClick = onClick, colors = colors,
         icon = { Icon(if (selected) on else off, null) },
         label = { Text(label, style = MaterialTheme.typography.labelMedium) })
+}
+
+/** "● REC" shown on every page while a raw sensor recording runs, so it is never left running by accident. */
+@Composable
+private fun RecordingPill(rows: Long) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp), horizontalArrangement = Arrangement.End) {
+        com.turn.fieldtest.ui.screens.StatusPill("REC · $rows rows", com.turn.fieldtest.ui.model.EventSeverity.ERROR,
+            Modifier.semantics(mergeDescendants = true) { contentDescription = "Raw recording running, $rows rows" })
+    }
+}
+
+/** Why navigation or a raw recording stopped while TURN was not on screen, with a way to start again. */
+@Composable
+private fun BackgroundStopBanner(stop: BackgroundStop, onStartAgain: () -> Unit, onDismiss: () -> Unit) {
+    com.turn.fieldtest.ui.components.PremiumCard(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 4.dp)) {
+        Text(stop.message, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(end = 8.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            TextButton(onClick = onDismiss) { Text("Dismiss") }
+            TextButton(onClick = onStartAgain) { Text("Start again") }
+        }
+    }
 }

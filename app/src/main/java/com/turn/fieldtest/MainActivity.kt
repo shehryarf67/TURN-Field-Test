@@ -28,8 +28,22 @@ class MainActivity : ComponentActivity() {
     private val mapperPackageLauncher=registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if(uri!=null) runtimeViewModel.importMapperPackage(uri=uri)
     }
+    /** The recording a Save… on the Diagnostics list asked for; null saves the newest finished one. */
+    private var pendingRawSaveName: String? = null
     private val rawRecordingLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
-        if (uri != null) runtimeViewModel.saveRawRecording(uri)
+        val name = pendingRawSaveName
+        pendingRawSaveName = null
+        // A cancelled picker changes nothing: the recording stays on the phone, still pending export.
+        if (uri != null) runtimeViewModel.saveRawRecording(uri, name)
+    }
+
+    private fun shareRawRecording(name: String) {
+        val file = runtimeViewModel.rawRecordingFileFor(name) ?: return
+        runCatching {
+            val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.rawrecordings", file)
+            startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/csv").putExtra(Intent.EXTRA_STREAM, uri)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Share ${file.name}"))
+        }.onFailure { runtimeViewModel.appState.rawRecordingStatus = "Could not share ${file.name}: ${it.message}" }
     }
     private var afterWifiPermission: (() -> Unit)? = null
     private var afterMotionPermission: (() -> Unit)? = null
@@ -136,6 +150,7 @@ class MainActivity : ComponentActivity() {
                     onConnectorVerified = runtimeViewModel::setConnectorVerified,
                     onConnectorSuggestionsRequested = runtimeViewModel::suggestConnectors,
                     onCBlockLinkRequested = runtimeViewModel::linkCBlock,
+                    onCBlockImportAll = runtimeViewModel::importAllCBlockFloors,
                     onQuickSurveyAllCBlock = runtimeViewModel::applyQuickSurveyToCBlock,
                     onPresenceConfirmed = runtimeViewModel::confirmInBuilding,
                     onBuildingLocationRequested = {
@@ -157,13 +172,16 @@ class MainActivity : ComponentActivity() {
                     onDiagnosticWalkToggled = {
                         withMotionPermissions(runtimeViewModel::toggleDiagnosticWalk)
                     },
-                    onRawRecordingToggled = {
-                        withMotionPermissions(runtimeViewModel::toggleRawRecording)
-                    },
+                    // Raw recording does not need Physical activity: without it only step events are missing.
+                    onRawRecordingToggled = runtimeViewModel::toggleRawRecording,
                     onRawMarker = runtimeViewModel::addRawMarker,
                     onRawRecordingSaveRequested = {
-                        rawRecordingLauncher.launch("turn-raw-sensors-${java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(java.util.Date())}.csv")
+                        pendingRawSaveName = null
+                        rawRecordingLauncher.launch(runtimeViewModel.rawRecordingFileFor(null)?.name
+                            ?: "turn-raw-sensors-${java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(java.util.Date())}.csv")
                     },
+                    onRawRecordingFileSaveRequested = { name -> pendingRawSaveName = name; rawRecordingLauncher.launch(name) },
+                    onRawRecordingShareRequested = ::shareRawRecording,
                     onRealSurveyStarted = { metadata ->
                         withWifiPermissions { runtimeViewModel.beginRealSurvey(metadata) }
                     },
@@ -216,7 +234,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
-        runtimeViewModel.onBackground()
+        // A rotation or theme change recreates the activity; the session and recording carry on through it.
+        if (!isChangingConfigurations) runtimeViewModel.onBackground()
         super.onStop()
     }
 

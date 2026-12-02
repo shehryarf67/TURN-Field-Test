@@ -274,7 +274,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                         id = runId, venueId = context.venueId, positioningSessionId = session.id,
                         anonymousDeviceId = "DEVICE-${UUID.randomUUID()}", deviceManufacturer = Build.MANUFACTURER,
                         deviceModel = Build.MODEL, androidVersion = Build.VERSION.RELEASE,
-                        appVersion = BuildConfig.VERSION_NAME, startedAtEpochMillis = now,
+                        appVersion = com.turn.fieldtest.BuildInfo.appVersion, startedAtEpochMillis = now,
                     ))
                     if (existing == null) repositories.evaluation.saveCheckpoint(TestCheckpointEntity(
                         checkpointId, context.venueId, trueFloorId, input.code, input.x, input.y))
@@ -428,9 +428,8 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
     fun onForeground() {
         foreground = true
         refreshWifiPermissionStatus()
-        // A finished recording survives a process restart, so it can still be saved afterwards.
-        if (rawRecorder == null && !appState.rawRecordingSaving) appState.rawRecordingSaveable =
-            runCatching { rawRecordingFile.length() > com.turn.fieldtest.platform.sensors.RawSensorRecorder.HEADER.length }.getOrDefault(false)
+        // Finished recordings survive a process restart, so they can still be saved afterwards.
+        refreshRawRecordings()
         if (!appState.startupLoading && appState.mode == DataMode.REAL_DEVICE) startRealSources()
     }
 
@@ -444,11 +443,18 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
 
     fun onBackground() {
         foreground = false
+        // Said on return, with Start again: sensors stop while TURN is not on screen.
+        val navigationStopped = appState.liveRunning || activePositioningSession != null
+        val recordingFile = if (rawRecorder != null)
+            stopRawRecording("Recording stopped because TURN left the screen · it is kept for saving", interrupted = true) else null
+        if (navigationStopped || recordingFile != null) appState.backgroundStop = BackgroundStop(
+            listOfNotNull(if (navigationStopped) "Navigation stopped because TURN left the screen." else null,
+                recordingFile?.let { "Recording stopped and saved: ${it.name}." }).joinToString(" "),
+            navigation = navigationStopped, recording = recordingFile != null)
         appState.liveRunning = false
         appState.surveyRunning = false
         appState.surveyStarting = false
         appState.diagnosticWalkRunning = false
-        if (rawRecorder != null) stopRawRecording("Recording stopped because TURN left the foreground")
         if (activeMagneticWalk != null) {
             cancelMagneticWalk()
             appState.magneticWalkStatus = "Walk cancelled because TURN left the foreground · sensors stop in the background"
@@ -650,10 +656,56 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    private fun importBlocked() = appState.mode != DataMode.REAL_DEVICE || appState.projectBusy || appState.sessionLocked || appState.liveRunning ||
+        appState.surveyRunning || appState.liveStarting || appState.surveyStarting || appState.liveCloseFailed || appState.surveyCloseFailed ||
+        appState.diagnosticWalkRunning || appState.startupLoading || appState.realEvaluationBusy || appState.hasUnsavedMapChanges
+
+    /** Parses and installs a bundled mapper floor; never replaces anything. */
+    private suspend fun installBundledFloor(floor: String, intoVenueId: String?): ProjectContext = withContext(Dispatchers.IO) {
+        val text = app.assets.open("mapper/$floor.json").bufferedReader().use { it.readText() }
+        MapperImporter(app.database, app).install(MapperPackage.parse(text), text, replaceExisting = false, intoVenueId = intoVenueId)
+    }
+
+    /**
+     * "Import all 7 C block floors": adds every C floor the building with the most C floors lacks (or a new building), one
+     * by one with progress, never replacing anything, then links the block (stairs, lift and floor heights).
+     */
+    fun importAllCBlockFloors() {
+        if (importBlocked() || appState.cBlockImportProgress != null) return
+        val plan = com.turn.fieldtest.core.CBlockLinks.importPlan(appState.projects.map {
+            com.turn.fieldtest.core.ImportFloor(it.venueId, it.venueName, it.floorName, it.floorLevel)
+        })
+        if (plan.missing.isEmpty()) { appState.projectStatus = "Every C block floor is already added"; return }
+        appState.projectBusy = true
+        viewModelScope.launch {
+            var venueId = plan.venueId
+            var opened: ProjectContext? = null
+            var done = 0
+            try {
+                plan.missing.forEachIndexed { i, floor ->
+                    appState.cBlockImportProgress = "Importing $floor · ${i + 1} of ${plan.missing.size}"
+                    val context = installBundledFloor(floor, venueId)
+                    venueId = context.venueId; done++
+                    if (opened == null || floor == "C-GF") opened = context
+                }
+                appState.cBlockImportProgress = "Linking stairs and lift…"
+                val linked = runCatching {
+                    connectorRepository.linkCBlock(requireNotNull(venueId), cBlockTable(), System.currentTimeMillis()).message()
+                }.getOrElse { "C block links not added: ${it.message}" }
+                appState.projects = projects.observeProjects().first()
+                opened?.let { loadProject(it) }
+                appState.projectStatus = "Added ${plan.missing.size} C block floor${if (plan.missing.size == 1) "" else "s"} · $linked"
+                appState.floorLinksStatus = linked
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                appState.projectStatus = "Added $done of ${plan.missing.size} C block floors, then stopped: ${e.message}. Nothing was replaced; tap Import all again to continue."
+                runCatching { appState.projects = projects.observeProjects().first() }
+            } finally { appState.projectBusy = false; appState.cBlockImportProgress = null }
+        }
+    }
+
     fun importMapperPackage(asset: String? = null, uri: Uri? = null, replace: Boolean = false, intoVenueId: String? = null) {
-        if(appState.mode != DataMode.REAL_DEVICE || appState.projectBusy || appState.sessionLocked || appState.liveRunning ||
-            appState.surveyRunning || appState.liveStarting || appState.surveyStarting || appState.liveCloseFailed || appState.surveyCloseFailed ||
-            appState.diagnosticWalkRunning || appState.startupLoading || appState.realEvaluationBusy || appState.hasUnsavedMapChanges) return
+        if (importBlocked()) return
         appState.projectBusy=true
         viewModelScope.launch {
             var committed=false
@@ -938,26 +990,46 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     private var rawRecorder: com.turn.fieldtest.platform.sensors.RawSensorRecorder? = null
-    private val rawRecordingFile get() = java.io.File(java.io.File(app.filesDir, "raw-recordings"), "latest.csv")
+    private val rawRecordingDir get() = java.io.File(app.filesDir, "raw-recordings")
+    /** The file being written now; null when no recording runs. */
+    private var activeRawFile: java.io.File? = null
 
-    /** Starts or stops writing every raw sensor sample and Wi-Fi scan to app storage; only the latest recording is kept. */
+    private fun refreshRawRecordings() {
+        appState.rawRecordings = runCatching { com.turn.fieldtest.platform.sensors.RawRecordingFiles.list(rawRecordingDir, activeRawFile) }
+            .getOrDefault(emptyList())
+        appState.rawRecordingSaveable = appState.rawRecordings.any { it.status != com.turn.fieldtest.platform.sensors.RawRecordingStatus.RECORDING }
+    }
+
+    /**
+     * Starts or stops writing every raw sensor sample and Wi-Fi scan to app storage. Each recording gets its own
+     * timestamped file, so starting a new one never overwrites one that has not been saved yet.
+     */
     fun toggleRawRecording() {
-        rawRecorder?.let { stopRawRecording("Saved ${it.rows} rows · use Save recording to copy the file"); return }
+        rawRecorder?.let { r -> stopRawRecording("Saved ${r.rows} rows as ${activeRawFile?.name} · use Save recording to copy the file"); return }
         if (appState.mode != DataMode.REAL_DEVICE || appState.rawRecordingSaving) return
-        if (missingMotionPermissions().isNotEmpty()) { onMotionPermissionDenied(); return }
-        val file = rawRecordingFile
+        // Physical activity only adds step events; barometer, motion, magnetic and Wi-Fi rows are recorded without it.
+        val now = System.currentTimeMillis()
+        val file = runCatching { com.turn.fieldtest.platform.sensors.RawRecordingFiles.newFile(rawRecordingDir, now) }.getOrElse {
+            appState.rawRecordingStatus = "Could not start recording: ${it.message}"; return
+        }
         rawRecorder = runCatching {
-            file.parentFile?.mkdirs()
+            com.turn.fieldtest.platform.sensors.RawRecordingFiles.markOpen(file)
             com.turn.fieldtest.platform.sensors.RawSensorRecorder(file.bufferedWriter())
         }.getOrElse {
             appState.rawRecordingStatus = "Could not start recording: ${it.message}"
             return
         }
+        activeRawFile = file
         appState.rawRecording = true
         appState.rawRecordingSaveable = false
         appState.rawRecordingRows = 0
-        appState.rawRecordingStatus = "Recording · request Wi-Fi scans as you walk; navigation can run at the same time"
-        recordRaw { rawRecorder?.marker("Floor sources: ${appState.floorSources.describe()}", System.currentTimeMillis()) }
+        appState.rawMarkerFeedback = null
+        appState.backgroundStop = appState.backgroundStop?.takeIf { it.navigation && !it.recording }
+        appState.rawRecordingStatus = "Recording to ${file.name} · navigation can run at the same time"
+        recordRaw { rawRecorder?.marker("Build: ${com.turn.fieldtest.BuildInfo.label}", now) }
+        recordRaw { rawRecorder?.marker("Floor sources: ${appState.floorSources.describe()}", now) }
+        if (missingMotionPermissions().isNotEmpty()) recordRaw { rawRecorder?.marker("No Physical activity permission: no step events", now) }
+        refreshRawRecordings()
         if (foreground) startRealSources()
     }
 
@@ -967,7 +1039,12 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         recordRaw { recorder.marker(text, System.currentTimeMillis()) }
         if (rawRecorder === recorder) {
             appState.rawRecordingRows = recorder.rows
-            appState.rawRecordingStatus = "Recording · marker added: $text"
+            // Floor ids are internal; the confirmation names the floor as the user knows it.
+            val meaning = com.turn.fieldtest.platform.sensors.TraceMarkers.describe(text) { id ->
+                appState.projects.firstOrNull { it.floorId == id }?.floorName
+            }
+            appState.rawMarkerFeedback = "Marked: $meaning"
+            appState.rawRecordingStatus = "Recording · marker added: $meaning"
         }
     }
 
@@ -981,20 +1058,33 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    private fun stopRawRecording(status: String) {
-        val recorder = rawRecorder ?: return
+    /** Finishes the running recording; [interrupted] marks one cut short because TURN left the screen. Returns its file. */
+    private fun stopRawRecording(status: String, interrupted: Boolean = false): java.io.File? {
+        val recorder = rawRecorder ?: return null
+        val file = activeRawFile
         rawRecorder = null
+        activeRawFile = null
         appState.rawRecordingRows = recorder.rows
         val closed = runCatching { recorder.close() }.isSuccess
+        file?.let { runCatching { com.turn.fieldtest.platform.sensors.RawRecordingFiles.markFinished(it, interrupted || !closed) } }
         appState.rawRecording = false
-        appState.rawRecordingSaveable = closed && recorder.rows > 0 && rawRecordingFile.exists()
+        appState.rawMarkerFeedback = null
         appState.rawRecordingStatus = if (closed) status else "Recording stopped but the file could not be finished"
+        refreshRawRecordings()
+        return file
     }
 
-    /** Copies the latest finished recording to a document the user picked. */
-    fun saveRawRecording(uri: android.net.Uri) {
-        if (rawRecorder != null || appState.rawRecordingSaving) return
-        // A new recording reuses the same file, so starting one is refused until this copy has finished.
+    /** The recording file called [name], or the newest finished one when [name] is null. */
+    fun rawRecordingFileFor(name: String?): java.io.File? = if (name != null)
+        com.turn.fieldtest.platform.sensors.RawRecordingFiles.find(rawRecordingDir, name)?.takeIf { it != activeRawFile }
+    else com.turn.fieldtest.platform.sensors.RawRecordingFiles.list(rawRecordingDir, activeRawFile)
+        .firstOrNull { it.status != com.turn.fieldtest.platform.sensors.RawRecordingStatus.RECORDING }
+        ?.let { java.io.File(rawRecordingDir, it.name) }
+
+    /** Copies recording [name] (the newest finished one when null) to a document the user picked. */
+    fun saveRawRecording(uri: android.net.Uri, name: String? = null) {
+        if (appState.rawRecordingSaving) return
+        val source = rawRecordingFileFor(name) ?: run { appState.rawRecordingStatus = "That recording is no longer on this phone"; return }
         appState.rawRecordingSaving = true
         appState.rawRecordingStatus = "Saving recording…"
         viewModelScope.launch {
@@ -1004,7 +1094,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                     val rows = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                         val output = requireNotNull(app.contentResolver.openOutputStream(uri, "wt")) { "Could not open the chosen file" }
                         var lines = 0L
-                        output.use { out -> rawRecordingFile.inputStream().use { input ->
+                        output.use { out -> source.inputStream().use { input ->
                             val buffer = ByteArray(64 * 1024)
                             while (true) {
                                 val n = input.read(buffer); if (n < 0) break
@@ -1014,10 +1104,11 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                         } }
                         (lines - 1).coerceAtLeast(0) // minus the header
                     }
-                    appState.rawRecordingRows = rows
-                    "Recording saved ($rows rows)"
+                    if (rawRecorder == null) appState.rawRecordingRows = rows
+                    runCatching { com.turn.fieldtest.platform.sensors.RawRecordingFiles.markExported(source) }
+                    "${source.name} saved ($rows rows)"
                 }.getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it; "Could not save recording: ${it.message}" }
-            } finally { appState.rawRecordingSaving = false }
+            } finally { appState.rawRecordingSaving = false; refreshRawRecordings() }
         }
     }
 
@@ -1100,7 +1191,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                     deviceManufacturer = Build.MANUFACTURER,
                     deviceModel = Build.MODEL,
                     androidVersion = Build.VERSION.RELEASE,
-                    appVersion = BuildConfig.VERSION_NAME,
+                    appVersion = com.turn.fieldtest.BuildInfo.appVersion,
                     researcherNotes = metadata.researcherNotes?.trim()?.takeIf(String::isNotEmpty),
                     orientationLabel = metadata.orientationLabel,
                     crowdConditionLabel = metadata.crowdConditionLabel,
@@ -1233,6 +1324,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         if (appState.liveRunning || activePositioningSession != null) {
             viewModelScope.launch { eventMutex.withLock { finishActiveLive("Researcher stopped the physical session") } }
         } else {
+            appState.backgroundStop = appState.backgroundStop?.takeIf { it.recording && !it.navigation }
             beginRealLive()
         }
     }
@@ -1441,7 +1533,8 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                 }
                 val coordinator = if (loaded.multiFloor) com.turn.fieldtest.core.FloorTrackingCoordinator.createOrNull(
                     loaded.topology, detection.config, barometerPresent, context.floorId,
-                    elevations = loaded.elevations, configOverrides = detection.used, sources = sources, presence = presenceText) else null
+                    elevations = loaded.elevations, configOverrides = detection.used, sources = sources, presence = presenceText,
+                    build = com.turn.fieldtest.BuildInfo.label) else null
                 appState.sessionFloorSources = if (coordinator != null) sources else null
                 // The accelerometer runs only while it is needed: a multi-floor session with lift motion on.
                 sensorSource.setLiftMotionSampling(coordinator != null && sources.liftMotion)

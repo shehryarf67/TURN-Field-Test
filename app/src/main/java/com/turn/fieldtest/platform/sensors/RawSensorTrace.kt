@@ -59,6 +59,14 @@ object TraceMarkers {
         return "ARRIVED $floorId"
     }
 
+    /** What a marker means, for the confirmation after tapping it ("Arrived on C-F3"), using [floorName] for floor ids. */
+    fun describe(text: String, floorName: (String) -> String?): String = when (val m = parse(text)) {
+        is TraceMarker.Arrived -> "Arrived on ${floorName(m.floorId) ?: m.floorId}"
+        is TraceMarker.VerticalStart -> "${if (m.kind == ConnectorKind.LIFT) "Lift" else m.kind.name.lowercase().replaceFirstChar { it.uppercase() }} ${if (m.up) "up" else "down"}"
+        TraceMarker.Still -> "Standing still"
+        null -> text
+    }
+
     fun parse(text: String): TraceMarker? {
         val trimmed = text.trim()
         val tokens = trimmed.split(whitespace)

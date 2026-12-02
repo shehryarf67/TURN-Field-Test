@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Only raw sensor recordings can be shared from TURN. -->
+<paths>
+    <files-path name="raw_recordings" path="raw-recordings/" />
+</paths>

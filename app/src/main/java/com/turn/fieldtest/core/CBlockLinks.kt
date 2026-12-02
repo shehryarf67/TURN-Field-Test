@@ -131,4 +131,27 @@ object CBlockLinks {
     /** Height uncertainty per floor: σ grows with the storeys from the ground floor, σₙ = √n · σ_storey. */
     fun elevationSigmas(floors: List<CBlockFloor>, table: CBlockLinkTable): Map<String, Double> =
         cBlockFloors(floors, table).values.associate { it.floorId to Math.round(sqrt(abs(it.level).toDouble()) * table.storeySigmaMetres * 1000.0) / 1000.0 }
+
+    /** The seven bundled C block floors (package floor id -> level), lowest first. */
+    val FLOORS: List<Pair<String, Int>> = listOf("C-B1" to -1, "C-GF" to 0, "C-F1" to 1, "C-F2" to 2, "C-F3" to 3, "C-F4" to 4, "C-F5" to 5)
+
+    /**
+     * What "Import all 7 C block floors" does with [floors] (every saved floor of every building): it fills the building
+     * that already holds the most C block floors (or a new building when none does) with the C floors it lacks. A floor
+     * whose level that building already uses for another floor is [CBlockImportPlan.blocked], never replaced.
+     */
+    fun importPlan(floors: List<ImportFloor>): CBlockImportPlan {
+        val target = floors.filter { isCBlockFloor(it.floorName, null) }.groupBy { it.venueId }
+            .maxByOrNull { (_, f) -> f.map { it.floorName.uppercase() }.distinct().size }?.key
+        val inTarget = floors.filter { it.venueId == target }
+        val missing = FLOORS.filter { (name, _) -> inTarget.none { it.floorName.equals(name, ignoreCase = true) } }
+        val (blocked, free) = missing.partition { (_, level) -> inTarget.any { it.level == level } }
+        return CBlockImportPlan(target, inTarget.firstOrNull()?.venueName, free.map { it.first }, blocked.map { it.first })
+    }
 }
+
+/** A saved floor as "Import all 7 C block floors" sees it. */
+data class ImportFloor(val venueId: String, val venueName: String, val floorName: String, val level: Int)
+
+/** C floors to import into [venueId] (null: a new building), lowest first; [blocked] ones clash with another floor's level. */
+data class CBlockImportPlan(val venueId: String?, val venueName: String?, val missing: List<String>, val blocked: List<String>)

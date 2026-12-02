@@ -231,7 +231,7 @@ class TurnAppState {
     val canChangeAlgorithmSettings get() = !startupLoading && !projectBusy && !sessionLocked &&
         !liveStarting && !liveRunning && !surveyStarting && !surveyRunning && !diagnosticWalkRunning
     val keepScreenAwake get() = mode == DataMode.REAL_DEVICE &&
-        (liveStarting || liveRunning || surveyStarting || surveyRunning || diagnosticWalkRunning || magneticWalkRunning)
+        (liveStarting || liveRunning || surveyStarting || surveyRunning || diagnosticWalkRunning || magneticWalkRunning || rawRecording)
     private data class DraftSnapshot(val map: List<Any?>, val surveyPoints: List<MapPointUi>)
     private var savedDraft by mutableStateOf<DraftSnapshot?>(null)
     private fun draftSnapshot() = DraftSnapshot(listOf(venueName, floorName, floorLevel,
@@ -327,6 +327,12 @@ class TurnAppState {
     var rawRecordingSaveable by mutableStateOf(false)
     var rawRecordingSaving by mutableStateOf(false)
     var rawRecordingStatus by mutableStateOf("Records barometer, motion, magnetic and Wi-Fi data to a CSV file")
+    /** Every raw recording kept on the phone, newest first (one file per recording). */
+    var rawRecordings by mutableStateOf<List<com.turn.fieldtest.platform.sensors.RawRecordingInfo>>(emptyList())
+    /** Short confirmation after a marker was added ("Marked: arrived on C-F3"); null when there is none. */
+    var rawMarkerFeedback by mutableStateOf<String?>(null)
+    /** Why navigation or a recording stopped while TURN was off screen, shown on return; null when nothing stopped. */
+    var backgroundStop by mutableStateOf<BackgroundStop?>(null)
 
     var surveyRunning by mutableStateOf(false)
     var surveyStarting by mutableStateOf(false)
@@ -575,6 +581,8 @@ class TurnAppState {
     var buildingFloorMaps by mutableStateOf<Map<String, com.turn.fieldtest.data.repository.SavedFloorMap>>(emptyMap())
     var floorLinksStatus by mutableStateOf(FLOOR_LINKS_IDLE_STATUS)
     var floorLinksBusy by mutableStateOf(false)
+    /** Progress of "Import all 7 C block floors" ("Importing C-F2 · 3 of 5"); null when it is not running. */
+    var cBlockImportProgress by mutableStateOf<String?>(null)
 
     // Magnetic fingerprinting: path survey walks, the floor's coverage and live correction status.
     var magneticWalkRunning by mutableStateOf(false)
@@ -862,6 +870,9 @@ fun rememberTurnAppState(): TurnAppState = remember { TurnAppState() }
 data class SurveyPointProgress(val status: String, val freshCount: Int, val target: Int?, val accessPointCount: Int)
 
 enum class NavigationViewOrientation { AUTO, PORTRAIT, LANDSCAPE }
+
+/** What stopped when TURN left the screen: [navigation] and/or a raw [recording], explained by [message]. */
+data class BackgroundStop(val message: String, val navigation: Boolean, val recording: Boolean)
 
 /** Floor links screen status when nothing is running. */
 const val FLOOR_LINKS_IDLE_STATUS = "Link floors where people can move between them"

@@ -62,17 +62,31 @@ class BuildingFloorsUiTest {
         compose.runOnIdle { assertEquals("C-F5" to "uni", intoBuilding); assertFalse(replaced) }
     }
 
-    @Test fun reimportingAFloorTheBuildingHasDefaultsToANewBuilding() {
+    @Test fun anAddedFloorIsNotOfferedAgainAndPickingItNeverReplaces() {
         val s = state().apply { destination = TurnDestination.VENUES }
-        var intoBuilding: Pair<String, String>? = null; var imported: String? = null
+        var intoBuilding: Pair<String, String>? = null; var imported: Pair<String, Boolean>? = null
         compose.setContent { TurnApp(s, TurnAppActions(onBundledFloorAddedToBuilding = { f, v -> intoBuilding = f to v },
-            onBundledMapperImport = { f, _ -> imported = f })) }
+            onBundledMapperImport = { f, r -> imported = f to r })) }
         compose.onNodeWithText(com.turn.fieldtest.ui.screens.UNIVERSITY_FLOORS).performScrollTo().performClick()
-        compose.onAllNodesWithText("Re-import").onFirst().performScrollTo().performClick() // C-F4
+        compose.onNodeWithText("Re-import").assertDoesNotExist()
+        compose.onAllNodesWithText("Added").assertCountEquals(2) // C-F4 and C-F3
+        // Choosing an added floor from the picker falls back to a new building, still without replacing anything.
+        compose.onAllNodesWithText("Add").onFirst().performScrollTo().performClick()
+        compose.onNodeWithText("Floor: B-GF · Change").performClick()
+        compose.onAllNodesWithText("C-F4").filterToOne(hasClickAction() and hasAnyAncestor(isPopup())).performClick()
         compose.onNodeWithText("New building").assertIsSelected()
         compose.onNodeWithText("Add to University (already has C-F4)").assertIsNotEnabled()
         compose.onNodeWithText("Import C-F4").performClick()
-        compose.runOnIdle { assertEquals("C-F4", imported); assertNull(intoBuilding) }
+        compose.runOnIdle { assertEquals("C-F4" to false, imported); assertNull(intoBuilding) }
+    }
+
+    @Test fun importAllCBlockFloorsFillsTheBuildingThatHasThem() {
+        val s = state().apply { destination = TurnDestination.VENUES }
+        var requested = false
+        compose.setContent { TurnApp(s, TurnAppActions(onCBlockImportAll = { requested = true })) }
+        compose.onNodeWithText("Adds C-B1, C-GF, C-F1, C-F2, C-F5 to University", substring = true).assertExists()
+        compose.onNodeWithText(com.turn.fieldtest.ui.screens.IMPORT_ALL_C_BLOCK).performScrollTo().performClick()
+        compose.runOnIdle { assertTrue(requested) }
     }
 
     @Test fun addFloorFlagsATakenLevel() {

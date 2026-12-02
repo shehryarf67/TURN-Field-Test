@@ -1,3 +1,7 @@
+import java.time.ZoneOffset
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -5,6 +9,21 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
     id("com.google.devtools.ksp")
 }
+
+/** Build time to the minute (UTC); a ValueSource so the configuration cache does not freeze it. */
+abstract class BuildTimeSource : ValueSource<String, ValueSourceParameters.None> {
+    override fun obtain(): String = ZonedDateTime.now(ZoneOffset.UTC)
+        .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm'Z'"))
+}
+
+// Which commit a phone runs: CI's GITHUB_SHA, else the local checkout's HEAD, else "local".
+val gitSha: String = providers.environmentVariable("GITHUB_SHA").map { it.take(7) }.orNull
+    ?: runCatching {
+        providers.exec { commandLine("git", "rev-parse", "--short", "HEAD"); isIgnoreExitValue = true }
+            .standardOutput.asText.get().trim()
+    }.getOrNull()?.takeIf { it.isNotEmpty() && it.all(Char::isLetterOrDigit) } ?: "local"
+val buildTime: String = providers.of(BuildTimeSource::class) {}.get()
+val ciRunNumber: Int? = providers.environmentVariable("GITHUB_RUN_NUMBER").orNull?.toIntOrNull()
 
 android {
     namespace = "com.turn.fieldtest"
@@ -14,8 +33,10 @@ android {
         applicationId = "com.turn.fieldtest"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
+        versionCode = ciRunNumber ?: 1
         versionName = "0.1.0"
+        buildConfigField("String", "GIT_SHA", "\"$gitSha\"")
+        buildConfigField("String", "BUILD_TIME", "\"$buildTime\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true

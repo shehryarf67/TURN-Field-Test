@@ -32,12 +32,19 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.TurnFieldTest">
         <meta-data android:name="com.google.ar.core" android:value="optional" />
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.rawrecordings"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/raw_recording_paths" />
+        </provider>
         <activity android:name=".mapper.WalkMapperActivity" android:exported="false"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize" />
         <activity
             android:name=".MainActivity"
             android:theme="@style/Theme.TurnFieldTest.Starting"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

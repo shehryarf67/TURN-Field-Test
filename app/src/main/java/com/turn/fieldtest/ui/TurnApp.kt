@@ -29,6 +29,9 @@ data class TurnAppActions(
     val onDiagnosticWalkToggled: () -> Unit = {},
     val onRawRecordingToggled: () -> Unit = {},
     val onRawRecordingSaveRequested: () -> Unit = {},
+    /** Save… and Share on one recording of the Diagnostics list (its file name). */
+    val onRawRecordingFileSaveRequested: (String) -> Unit = {},
+    val onRawRecordingShareRequested: (String) -> Unit = {},
     val onRawMarker: (String) -> Unit = {},
     val onRealSurveyStarted: (SurveyCaptureMetadata) -> Unit = {},
     val onRealSurveyFinished: () -> Unit = {},
@@ -39,6 +42,8 @@ data class TurnAppActions(
     val onConnectorSuggestionsRequested: () -> Unit = {},
     /** Links the open building's C block floors (both staircases and the lift) from the bundled landing table. */
     val onCBlockLinkRequested: () -> Unit = {},
+    /** Imports every missing C block floor (never replacing anything) into one building, then links the block. */
+    val onCBlockImportAll: () -> Unit = {},
     /** Quick floor survey (5 Wi-Fi spots) on every C block floor of the open building, saved at once. */
     val onQuickSurveyAllCBlock: () -> Unit = {},
     /** Banner action "I'm in the building" while the presence check says you are not. */
@@ -95,6 +100,8 @@ internal fun TurnScreen(state: TurnAppState, actions: TurnAppActions, compact: B
             onToggleDiagnosticWalk = actions.onDiagnosticWalkToggled,
             onToggleRawRecording = actions.onRawRecordingToggled,
             onSaveRawRecording = actions.onRawRecordingSaveRequested,
+            onSaveRawRecordingFile = actions.onRawRecordingFileSaveRequested,
+            onShareRawRecording = actions.onRawRecordingShareRequested,
             onRawMarker = actions.onRawMarker,
         )
         TurnDestination.SURVEY -> if (state.mode == DataMode.REAL_DEVICE) com.turn.fieldtest.ui.screens.FieldSurveyScreen(state, actions) else SurveyScreen(

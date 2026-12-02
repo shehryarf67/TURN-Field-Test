@@ -44,7 +44,9 @@ fun ProjectsScreen(state: TurnAppState, actions: TurnAppActions) {
     var opening by remember { mutableStateOf<ProjectContext?>(null) }
     var mapperImport by remember { mutableStateOf(false) }
     var floorPackage by remember { mutableStateOf("C-F4") }
-    var replaceOld by remember { mutableStateOf(true) }
+    // Replacing deletes every building on the phone, so it is never the default and needs a second confirmation.
+    var replaceOld by remember { mutableStateOf(false) }
+    var confirmReplace by remember { mutableStateOf<String?>(null) }
     var floorChoices by remember { mutableStateOf(false) }
     /** Building the imported floor joins; null means a new building. */
     var importInto by remember { mutableStateOf<String?>(null) }
@@ -63,6 +65,7 @@ fun ProjectsScreen(state: TurnAppState, actions: TurnAppActions) {
     }
     fun startImport(f: String) {
         floorPackage = f
+        replaceOld = false
         // Default to the building that already holds this block's floors (e.g. C-F3 joins the building with C-F4).
         importInto = buildings.firstOrNull { b -> canJoin(b, f) && b.any { it.floorName.substringBefore('-') == f.substringBefore('-') } }
             ?.first()?.venueId
@@ -93,10 +96,11 @@ fun ProjectsScreen(state: TurnAppState, actions: TurnAppActions) {
                     }
                 }
             }
-            if (importInto == null) {
+            // With no saved buildings there is nothing to replace, so the option is not offered.
+            if (importInto == null && buildings.isNotEmpty()) {
                 Row(verticalAlignment=Alignment.CenterVertically) {Checkbox(replaceOld,{replaceOld=it});Text("Replace all existing maps and fingerprints")}
                 if(replaceOld) Text("This also deletes linked survey/positioning recordings and AR drafts on this device. Export anything you want to keep first.",color=MaterialTheme.colorScheme.error)
-            } else Text("Other floors, fingerprints and recordings are kept. Floors stay separate until stairs and lifts are linked.",
+            } else if (importInto != null) Text("Other floors, fingerprints and recordings are kept. Floors stay separate until stairs and lifts are linked.",
                 style = MaterialTheme.typography.bodySmall)
             Text("Room and door names were added automatically — check them on site. Some floors' sizes are estimates; C-F4 was checked against measured rooms.",
                 style = MaterialTheme.typography.bodySmall)
@@ -104,9 +108,26 @@ fun ProjectsScreen(state: TurnAppState, actions: TurnAppActions) {
     },confirmButton={TextButton(enabled = importInto == null || buildings.any { b -> b.first().venueId == importInto && canJoin(b, floorPackage) }, onClick={
         mapperImport=false
         val into = importInto
-        if (into == null) actions.onBundledMapperImport(floorPackage,replaceOld) else actions.onBundledFloorAddedToBuilding(floorPackage, into)
+        when {
+            into != null -> actions.onBundledFloorAddedToBuilding(floorPackage, into)
+            replaceOld && buildings.isNotEmpty() -> confirmReplace = floorPackage
+            else -> actions.onBundledMapperImport(floorPackage, false)
+        }
     }) {Text(if (importInto == null) "Import $floorPackage" else "Add $floorPackage")}},
       dismissButton={TextButton(onClick={mapperImport=false}) {Text("Cancel")}})
+    confirmReplace?.let { f ->
+        val names = buildings.joinToString(", ") { it.first().venueName }
+        val floorCount = buildings.sumOf { it.size }
+        com.turn.fieldtest.ui.components.ConfirmDialog(
+            title = "Delete everything?",
+            message = "Importing $f this way permanently deletes ${buildings.size} building${if (buildings.size == 1) "" else "s"} " +
+                "($names) with $floorCount floor${if (floorCount == 1) "" else "s"}, their Wi-Fi fingerprints, recordings and AR drafts. This cannot be undone.",
+            confirmLabel = "Delete all and import $f",
+            onConfirm = { actions.onBundledMapperImport(f, true) },
+            onDismiss = { confirmReplace = null },
+            dismissLabel = "Keep my buildings",
+        )
+    }
     addFloorTo?.let { venueId ->
         var name by remember(venueId) { mutableStateOf("") }
         var level by remember(venueId) { mutableStateOf("") }
@@ -168,6 +189,7 @@ fun ProjectsScreen(state: TurnAppState, actions: TurnAppActions) {
         Text(state.projectStatus, style = MaterialTheme.typography.bodyMedium)
         if (state.hasUnsavedMapChanges) Text("Your map has unsaved changes. Save them in Map setup — opening another floor would throw them away.")
         if (state.sessionLocked) Text("You can switch floors once the current recording has finished saving.")
+        if (state.mode == com.turn.fieldtest.ui.model.DataMode.REAL_DEVICE) CBlockImportCard(state, importAllowed, actions.onCBlockImportAll)
         if (state.projects.isEmpty() && !state.startupLoading) {
             PremiumCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(0.dp)) {
                 EmptyState("No buildings yet", "Tap Add a building to start. Then map each floor with your phone (Tools → Map a floor with your phone), " +
@@ -255,7 +277,8 @@ fun ProjectsScreen(state: TurnAppState, actions: TurnAppActions) {
                     Text(floorLabel(f), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                     if (added) Text("Added", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 12.dp))
-                    TextButton(onClick = { startImport(f) }, enabled = importAllowed) { Text(if (added) "Re-import" else "Add") }
+                    // An added floor is not offered again: re-importing it could only make a duplicate building.
+                    if (!added) TextButton(onClick = { startImport(f) }, enabled = importAllowed) { Text("Add") }
                 }
             }
         }
@@ -315,6 +338,43 @@ private fun MoveScanDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
+}
+
+/** Label of the Buildings action that imports every missing C block floor into one building. */
+internal const val IMPORT_ALL_C_BLOCK = "Import all 7 C block floors"
+
+/** "Import all 7 C block floors": adds the missing C floors to one building (never replacing anything), then links them. */
+@Composable
+private fun CBlockImportCard(state: TurnAppState, enabled: Boolean, onImport: () -> Unit) {
+    val plan = com.turn.fieldtest.core.CBlockLinks.importPlan(state.projects.map {
+        com.turn.fieldtest.core.ImportFloor(it.venueId, it.venueName, it.floorName, it.floorLevel)
+    })
+    val progress = state.cBlockImportProgress
+    // Once the block is complete the card is no longer needed.
+    if (progress == null && plan.missing.isEmpty() && plan.blocked.isEmpty()) return
+    PremiumCard(Modifier.fillMaxWidth()) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                IconChip(Icons.Outlined.Layers)
+                Column(Modifier.weight(1f)) {
+                    Text("C block field test", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(when {
+                        plan.venueId == null -> "Adds B1, GF and F1–F5 as one new building, then links the stairs and lift."
+                        plan.missing.isEmpty() -> "${plan.venueName} has every C floor it can hold."
+                        else -> "Adds ${plan.missing.joinToString(", ")} to ${plan.venueName}, then links the stairs and lift. Nothing is replaced."
+                    }, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            if (plan.blocked.isNotEmpty()) Text("Skipped ${plan.blocked.joinToString(", ")}: another floor of ${plan.venueName} uses that level.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (progress != null) {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+                Text(progress, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+            }
+            if (plan.missing.isNotEmpty()) com.turn.fieldtest.ui.components.PrimaryButton(onClick = onImport, enabled = enabled && progress == null,
+                modifier = Modifier.fillMaxWidth()) { Text(IMPORT_ALL_C_BLOCK) }
+        }
+    }
 }
 
 /** Title of the collapsed section holding the bundled university floors (tests expand it by this name). */
