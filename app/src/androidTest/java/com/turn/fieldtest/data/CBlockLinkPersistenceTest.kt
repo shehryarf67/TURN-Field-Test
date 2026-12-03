@@ -70,6 +70,9 @@ class CBlockLinkPersistenceTest {
         repo.linkCBlock(venue, table, 10L)
         // What the earlier linker saved: estimated links unchecked at 2 m.
         repo.connectors(venue).forEach { database.floorPlanDao().upsertTransition(it.entity.copy(verifiedOnSite = false, activationRadiusMetres = 2.0)) }
+        // Linking again never re-checks a link (it may have been unticked on purpose); only the one-time upgrade does.
+        assertEquals(0, repo.linkCBlock(venue, table, 20L).upgraded)
+        assertTrue(repo.connectors(venue).none { it.entity.verifiedOnSite })
         assertEquals(3, repo.upgradeCBlockLinks(venue, table))
         val links = repo.connectors(venue)
         assertTrue(links.all { it.entity.verifiedOnSite })

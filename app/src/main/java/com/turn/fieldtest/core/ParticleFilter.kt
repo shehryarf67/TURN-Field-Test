@@ -673,15 +673,19 @@ class ParticleFilter(
     }
 
     /**
-     * Multi-floor only: the share of the weight in (or recently in) a staircase, escalator or ramp link, each particle
+     * Multi-floor only: the share of the weight inside a staircase link's radius (not escalators or ramps), each particle
      * counted once. 0 without a topology or particles.
      */
     fun stairsWeight(): Double {
         if (!multiFloor || mutableParticles.isEmpty()) return 0.0
         val total = mutableParticles.sumOf { it.weight }
         if (!total.isFinite() || total <= 0.0) return 0.0
-        return mutableParticles.filter { p -> eligiblePortals(p).any { kindMatches(VerticalKindHint.STAIRS, it.kind) } }
-            .sumOf { it.weight } / total
+        // Inside a staircase link's own radius only: no slack, no portal memory, no ramps or escalators, so a corridor
+        // passing a landing does not count as climbing.
+        return mutableParticles.filter { p ->
+            val floor = metricMap.floors[p.floorId] ?: return@filter false
+            floorTopology.capture(floor, p.position, 0.0).any { it.kind == ConnectorKind.STAIRS }
+        }.sumOf { it.weight } / total
     }
 
     /**

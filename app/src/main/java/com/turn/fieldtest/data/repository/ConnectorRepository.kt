@@ -101,12 +101,11 @@ class ConnectorRepository(private val database: TurnDatabase, private val projec
 
     /**
      * Saves every missing C block link (east and west stairs between adjacent levels, the lift between every pair of
-     * floors) from [table], validated like [save]; existing links are never duplicated. Links the linker saved earlier
-     * as unchecked are upgraded first ([upgradeCBlockLinks]). C block floors without a height get the table's storey
-     * heights when that leaves every floor of the building with one.
+     * floors) from [table], validated like [save]; existing links are never duplicated or re-checked (a tester may have
+     * unticked one on purpose; earlier installs are upgraded once at app start by [upgradeCBlockLinks]). C block floors
+     * without a height get the table's storey heights when that leaves every floor of the building with one.
      */
     suspend fun linkCBlock(venueId: String, table: CBlockLinkTable, now: Long): CBlockLinkResult = database.withTransaction {
-        val upgraded = upgradeCBlockLinks(venueId, table)
         val entities = floors.observeFloors(venueId).first()
         val building = entities.map { CBlockFloor(it.id, it.name, it.levelNumber, CBlockLinks.mapperVenueId(it.mapperSourceJson)) }
         val cBlock = CBlockLinks.cBlockFloors(building, table)
@@ -134,7 +133,7 @@ class ConnectorRepository(private val database: TurnDatabase, private val projec
             projects.setFloorElevations(venueId, filled!!, now, sigmas)
         }
         CBlockLinkResult(cBlock.size, created, estimated, problems, heightsSet, table.storeyMetres, table.storeySigmaMetres,
-            upgraded = upgraded, heightsProblem = heightsProblem)
+            heightsProblem = heightsProblem)
     }
 
     /**

@@ -81,7 +81,7 @@ internal fun LiveNoticeBanner(text: String, actionLabel: String, onAction: () ->
             .semantics { liveRegion = LiveRegionMode.Polite }, verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Outlined.Stairs, null, tint = ink)
             Text(text, Modifier.weight(1f).padding(horizontal = 12.dp), style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold, color = ink, maxLines = 4)
+                fontWeight = FontWeight.SemiBold, color = ink, maxLines = 6)
             TextButton(onClick = onAction, colors = ButtonDefaults.textButtonColors(contentColor = ink)) { Text(actionLabel) }
         }
     }

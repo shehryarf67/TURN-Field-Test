@@ -108,8 +108,31 @@ class ParticleFilterFieldFixesTest {
         val s = 1_000_000_000L
         assertFalse(coordinator.stairsActive(onStairs, 10 * s), "no steps yet")
         listOf(10 * s, 10 * s + s / 2, 11 * s).forEach { coordinator.onStep(it, onStairs) }
-        assertTrue(coordinator.stairsActive(onStairs, 11 * s + s / 4))
-        assertFalse(coordinator.stairsActive(away, 11 * s + s / 4), "steps alone are not stairs")
+        assertFalse(coordinator.stairsActive(onStairs, 11 * s + s / 4), "3 steps on the stairs are not yet enough")
+        coordinator.onStep(11 * s + s / 2, onStairs)
+        assertTrue(coordinator.stairsActive(onStairs, 11 * s + 3 * s / 4))
+        assertFalse(coordinator.stairsActive(away, 11 * s + 3 * s / 4), "steps alone are not stairs")
         assertFalse(coordinator.stairsActive(onStairs, 30 * s), "steps have stopped")
+    }
+
+    @Test
+    fun walkingPastALandingDoesNotShortenTheStride() {
+        val ramp = link("ramp-12", ConnectorKind.RAMP, "F1", MetricPoint(8.0, 8.0), "F2", MetricPoint(20.0, 10.0))
+        val topology = topology(twoFloorMap, stairs12, ramp)
+        val s = 1_000_000_000L
+        // A corridor 2.5 m from the stairs' centre: outside its 2 m radius (the old 1 m slack counted it).
+        val passing = ParticleFilter(twoFloorMap, ParticleFilterConfig(particleCount = 100), 1L, topology).start(2.0, 4.5, std = 0.1)
+        assertEquals(0.0, passing.stairsWeight())
+        // On the ramp: not a staircase.
+        assertEquals(0.0, ParticleFilter(twoFloorMap, ParticleFilterConfig(particleCount = 100), 1L, topology).start(8.0, 8.0).stairsWeight())
+        // Two steps across the landing itself, then on along the corridor: never active.
+        val onLanding = ParticleFilter(twoFloorMap, ParticleFilterConfig(particleCount = 100), 1L, topology).start(2.0, 2.0)
+        val coordinator = FloorTrackingCoordinator(topology, barometerPresent = false, startFloorId = "F1")
+        coordinator.onStep(10 * s, onLanding); coordinator.onStep(10 * s + s / 2, onLanding)
+        listOf(11 * s, 11 * s + s / 2, 12 * s, 12 * s + s / 2).forEach {
+            coordinator.onStep(it, passing)
+            assertFalse(coordinator.stairsActive(passing, it + s / 4))
+            assertFalse(coordinator.stairsActive(onLanding, it + s / 4), "the run on the landing was too short")
+        }
     }
 }

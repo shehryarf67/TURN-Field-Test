@@ -83,7 +83,7 @@ import kotlin.math.sin
 /** "I'm here": re-seed the live position where you tap (also offered when the dot is off the map). */
 internal const val IM_HERE = "I'm here"
 internal const val IM_HERE_PROMPT = "Tap where you are standing"
-internal const val OFF_MAP_NOTICE = "Your steps leave the map here, so the dot is held. Tap I'm here, or walk back to a mapped area."
+internal const val OFF_MAP_NOTICE = "Off the map · dot held. Tap I'm here to set your position."
 
 /** Room categories offered as search shortcuts; a category only appears when a place matches it. */
 private val placeCategories = listOf(

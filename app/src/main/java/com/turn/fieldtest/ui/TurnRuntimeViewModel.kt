@@ -815,7 +815,11 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
     private suspend fun loadProject(context: ProjectContext) {
         val savedMap = projects.load(context)
         val switchingFloor = appState.activeProject != context
-        if (switchingFloor) appState.mapSetupSection = "Scale"
+        if (switchingFloor) {
+            appState.mapSetupSection = "Scale"
+            // Edit outline / Add spot belong to the floor they were switched on for.
+            appState.outlineEditing = null; appState.spotAdding = false
+        }
         val venue = savedMap.venue
         val floor = savedMap.floor
         app.settings.update { it.copy(activeVenueId = context.venueId, activeFloorId = context.floorId) }
@@ -1092,7 +1096,13 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         appState.rawRecordingStatus = "Recording to ${file.name} · navigation can run at the same time"
         recordRaw { rawRecorder?.marker("Build: ${com.turn.fieldtest.BuildInfo.label}", now) }
         recordRaw { rawRecorder?.marker("Floor sources: ${appState.floorSources.describe()}", now) }
-        if (missingMotionPermissions().isNotEmpty()) recordRaw { rawRecorder?.marker("No Physical activity permission: no step events", now) }
+        if (missingMotionPermissions().isNotEmpty()) {
+            recordRaw { rawRecorder?.marker("No Physical activity permission: no step events", now) }
+            // Say so where the tester looks, not only in the CSV.
+            appState.rawRecordingStatus += " · $NO_STEP_EVENTS_TEXT"
+            appState.permissionNotice = PermissionNotice(PermissionSource.DIAGNOSTICS,
+                "$NO_STEP_EVENTS_TEXT in this recording. Allow Physical activity to record steps.", openSettings = true)
+        }
         refreshRawRecordings()
         if (foreground) startRealSources()
     }
@@ -1676,7 +1686,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                 floorEventLog.reset()
                 coordinator?.let { drainFloorEvents() }
                 appState.floorLinkNotice = if (coordinator != null) com.turn.fieldtest.core.linksOffSummary(building.excluded, building.links,
-                    building.names)?.let { "$it · fix them in Floor links" } else null
+                    building.names, max = 2)?.let { "$it · fix them in Floor links" } else null
                 appState.liveOffMap = false; appState.pickingHere = false; appState.liveLastKnown = false; wifiRelocalizationGate.reset()
                 appState.floorTrackingStatus = floorTrackingStartStatus(building, appState.floorTrackingEnabled, barometerPresent)
                     ?.let { if (coordinator != null && detection.used.isNotEmpty()) "$it · custom thresholds" else it }
@@ -2538,7 +2548,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             // A healthy cloud jumps to a distant match only once a second scan agrees; until then the scan only reweights.
             // A jump to another floor is already gated by the floor coordinator's own count of agreeing scans.
             val jumpAllowed = (coordinator != null && prior != null && match.estimatedFloorId != prior.floorId) ||
-                wifiRelocalizationGate.allow(match, prior, userRequested = userRelocalizePending)
+                wifiRelocalizationGate.allow(match, prior, userRequested = userRelocalizePending || appState.liveOffMap)
             val correction = withContext(Dispatchers.Default) {
                 val filter = requireNotNull(particleFilter)
                 if (!jumpAllowed) filter.correctWithWifi(match, preserveFloorWeights = coordinator != null, reweightOnly = true)
@@ -3543,6 +3553,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         const val MAX_TRAIL_POINTS = 500
         private const val C_LINK_UPGRADE_KEY = "c_block_links_checked_v1"
         const val OFF_MAP_TEXT = "Off the map here · tap I'm here, or keep walking to a mapped area"
+        const val NO_STEP_EVENTS_TEXT = "No step events: Physical activity not allowed"
         private val BURST_EVENTS = setOf(com.turn.fieldtest.core.FloorTrackingEventType.VERTICAL_EVENT,
             com.turn.fieldtest.core.FloorTrackingEventType.APPLIED, com.turn.fieldtest.core.FloorTrackingEventType.REJECTED)
         const val SURVEY_NEEDS_MAP_SAVE = "Collection not started: save or discard your map changes in Map setup first (only Wi-Fi spot changes are saved automatically)"

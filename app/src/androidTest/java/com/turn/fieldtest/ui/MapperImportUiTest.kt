@@ -35,7 +35,7 @@ class MapperImportUiTest {
   compose.onAllNodesWithText("Add").onFirst().performScrollTo().performClick()
   compose.onNodeWithText("New building").performClick()
   compose.onNodeWithText("Replace all existing maps and fingerprints").performClick()
-  compose.onNodeWithText("This also deletes linked survey/positioning recordings and AR drafts on this device. Export anything you want to keep first.").assertIsDisplayed()
+  compose.onNodeWithText("This also deletes linked survey/positioning recordings and AR drafts on this device. Export anything you want to keep first.").performScrollTo().assertIsDisplayed()
   compose.onNodeWithText("Import C-F4").performClick()
   compose.runOnIdle {assertNull(replace)}
   compose.onNodeWithText("(Library)",substring=true).assertExists()

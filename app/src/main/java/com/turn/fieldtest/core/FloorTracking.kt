@@ -109,6 +109,8 @@ class FloorTrackingCoordinator(
     )
     private val decision = FloorDecision(topology, config.decision, startFloorId)
     private val stepTimes = ArrayDeque<Long>()
+    /** Consecutive accepted steps with most of the weight inside a staircase link (no healthy barometer only). */
+    private var stairsSteps = 0
     private val events = mutableListOf<FloorTrackingEvent>()
 
     private var lastNanos = Long.MIN_VALUE
@@ -158,14 +160,16 @@ class FloorTrackingCoordinator(
 
     /**
      * [stairsActive] for a phone without a healthy barometer, where the detector never opens a vertical segment: stairs
-     * also count as active while most of [filter]'s weight is in (or just left) a staircase link and steps continue
-     * (at least [STAIRS_MIN_STEPS] in the rate window before [nowNanos]). Short stair strides then keep the cloud near
-     * the link until a dwell cue seeds the other floor.
+     * also count as active once most of [filter]'s weight has stayed inside a staircase link's radius for
+     * [STAIRS_MIN_CONSECUTIVE_STEPS] steps in a row, is still there, and steps continue (at least [STAIRS_MIN_STEPS] in
+     * the rate window before [nowNanos]). Short stair strides then keep the cloud near the link until a dwell cue seeds
+     * the other floor; walking past a landing never shortens the stride.
      */
     fun stairsActive(filter: ParticleFilter?, nowNanos: Long): Boolean {
         if (detector.moving) return true
         if (filter == null || filter.isLost || barometer.health(nowNanos) == BarometerHealth.OK) return false
-        return stepsInWindow(nowNanos) >= STAIRS_MIN_STEPS && filter.stairsWeight() > STAIRS_WEIGHT
+        return stairsSteps >= STAIRS_MIN_CONSECUTIVE_STEPS && stepsInWindow(nowNanos) >= STAIRS_MIN_STEPS &&
+            filter.stairsWeight() > STAIRS_WEIGHT
     }
 
     /** Logs a building-presence change (the floor itself is untouched; a return re-fixes by Wi-Fi or Relocalise). */
@@ -214,6 +218,8 @@ class FloorTrackingCoordinator(
         stepTimes.addLast(tsNanos)
         pruneSteps(tsNanos)
         lift.onStep(tsNanos)
+        stairsSteps = if (filter != null && !filter.isLost && barometer.health(tsNanos) != BarometerHealth.OK &&
+            filter.stairsWeight() > STAIRS_WEIGHT) stairsSteps + 1 else 0
         if (filter == null || filter.isLost) return null
         if (barometer.health(tsNanos) == BarometerHealth.OK || !sources.stepCues) {
             cues.reset() // the barometer is authoritative; dwell cues start afresh if it goes away
@@ -568,6 +574,8 @@ class FloorTrackingCoordinator(
         /** Without a barometer: steps in the rate window, and staircase weight, that make stairs count as active. */
         const val STAIRS_MIN_STEPS = 2
         const val STAIRS_WEIGHT = 0.5
+        /** Consecutive steps in a staircase before stairs count as active, so walking past a landing does not. */
+        const val STAIRS_MIN_CONSECUTIVE_STEPS = 4
 
         /** Null for [FloorTopology.NONE]: the session is single-floor and runs today's code (invariant I1). */
         fun createOrNull(
