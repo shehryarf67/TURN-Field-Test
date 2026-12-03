@@ -1,9 +1,21 @@
 package com.turn.fieldtest.ui
 
 /** Spots recorded on one floor of the open building, for "C-F3: 5/5 spots recorded" and the building summary. */
-data class FloorSurveyProgress(val floorId: String, val floorName: String, val level: Int, val recorded: Int, val spots: Int) {
+data class FloorSurveyProgress(val floorId: String, val floorName: String, val level: Int, val recorded: Int, val spots: Int,
+    /** Optional spots (landings, mapper anchors) recorded as well; they never count towards [spots]. */
+    val optionalRecorded: Int = 0) {
     val done: Boolean get() = spots > 0 && recorded >= spots
-    fun text(): String = "$floorName: $recorded/$spots spots recorded"
+    /** "C-F3: 5/5 spots recorded (+2 optional)". */
+    fun text(): String = "$floorName: $recorded/$spots spots recorded" + if (optionalRecorded > 0) " (+$optionalRecorded optional)" else ""
+}
+
+/**
+ * Progress over required spots only, from the floor's spots ([name] and [notes] of each) and which are [recorded].
+ */
+fun <T> floorSurveyProgress(floorId: String, floorName: String, level: Int, spots: List<T>, recorded: (T) -> Boolean,
+    name: (T) -> String, notes: (T) -> String? = { null }): FloorSurveyProgress {
+    val (optional, required) = spots.partition { isOptionalSpot(name(it), notes(it)) }
+    return FloorSurveyProgress(floorId, floorName, level, required.count(recorded), required.size, optional.count(recorded))
 }
 
 /** "4 of 7 floors fully recorded · 23/35 spots", or null with no spots anywhere. */
@@ -43,6 +55,30 @@ const val QUICK_SURVEY_SPOTS = 5
 /** Automatic mapper landing spots ("Stairs landing, C-F3 (1)", "Lift landing, …"): landings, not survey spots. */
 fun isLandingName(name: String): Boolean = name.trim().let { it.startsWith("Stairs landing", true) || it.startsWith("Lift landing", true) }
 
+private val MAPPER_ANCHOR_NAME = Regex("Anchor-\\d+")
+
+/**
+ * Spots that help but are not part of a floor's survey: automatic stair and lift landings, and mapper manual anchors
+ * ("Anchor-3", notes "Mapper manual anchor; …"). They never count towards "5/5" or the quick survey's 5.
+ */
+fun isOptionalSpot(name: String, notes: String? = null): Boolean =
+    isLandingName(name) || MAPPER_ANCHOR_NAME.matches(name.trim()) || notes?.trim()?.startsWith("Mapper manual anchor", true) == true
+
+/** Per C block floor result of "Apply to all C block floors". */
+data class QuickSurveyFloorOutcome(val floorName: String, val added: Int = 0, val alreadyHad: Int = 0, val skipped: String? = null)
+
+/** "Quick survey: C-F3 added 3 · C-F4 already had 5 · C-B1 skipped: no walkable map" (required spots only). */
+fun quickSurveyOutcomeText(outcomes: List<QuickSurveyFloorOutcome>): String {
+    if (outcomes.isEmpty()) return "No C block floors found in this building"
+    val added = outcomes.sumOf { it.added }
+    val parts = outcomes.joinToString(" · ") { o -> when {
+        o.skipped != null -> "${o.floorName} skipped: ${o.skipped}"
+        o.added > 0 -> "${o.floorName} added ${o.added}" + if (o.alreadyHad > 0) " (had ${o.alreadyHad})" else ""
+        else -> "${o.floorName} already had ${o.alreadyHad}"
+    } }
+    return (if (added == 0) "Quick survey: nothing added · " else "Quick survey: $added spots added · ") + parts
+}
+
 /**
  * Stairs and lift positions on [floorId]: saved link ends first (stairs, then lifts), then mapper landing spots, without
  * near-duplicates.
@@ -59,6 +95,12 @@ fun quickSurveyLandings(floorId: String, links: List<com.turn.fieldtest.data.rep
     return out
 }
 
-/** The nearest spot not recorded yet, so the walk between spots stays short; null when every spot is recorded. */
-fun <T> nextSurveySpot(spots: List<T>, recorded: Set<T>, from: T?, distance: (T, T) -> Float): T? =
-    spots.filter { it !in recorded && it != from }.minByOrNull { p -> from?.let { distance(it, p) } ?: 0f }
+/**
+ * The nearest spot not recorded yet, so the walk between spots stays short; required spots come before [optional]
+ * ones. Null when every spot is recorded.
+ */
+fun <T> nextSurveySpot(spots: List<T>, recorded: Set<T>, from: T?, optional: (T) -> Boolean = { false }, distance: (T, T) -> Float): T? {
+    val left = spots.filter { it !in recorded && it != from }
+    val pool = left.filterNot(optional).ifEmpty { left }
+    return pool.minByOrNull { p -> from?.let { distance(it, p) } ?: 0f }
+}

@@ -41,7 +41,8 @@ fun FieldSurveyScreen(state: TurnAppState, actions: TurnAppActions) {
     val collecting = state.surveyRunning || state.surveyCloseFailed
     val locked = state.sessionLocked || state.surveyStarting || collecting || state.projectBusy
     val surveyed = state.referencePoints.filter { state.surveyPointProgress[it.id]?.status in setOf("COMPLETED", "LEGACY") }.toSet()
-    val next = nextSurveySpot(state.referencePoints, surveyed, selected) { a, b -> (a.metres - b.metres).getDistance() }
+    val next = nextSurveySpot(state.referencePoints, surveyed, selected, { isOptionalSpot(it.label) }) { a, b -> (a.metres - b.metres).getDistance() }
+    val floorProgress = floorSurveyProgress("", state.floorName, 0, state.referencePoints.toList(), { it in surveyed }, { it.label })
     val advancedFrom = state.surveyAdvancedFrom
     val advancing = advancedFrom != null && selected != null && !collecting && selected !in surveyed
     val openMapSetup = {
@@ -119,6 +120,8 @@ fun FieldSurveyScreen(state: TurnAppState, actions: TurnAppActions) {
             state.realWifiIssue?.takeUnless { it in summary }?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
+            PermissionNoticeCard(state, com.turn.fieldtest.platform.permissions.PermissionSource.SURVEY,
+                actions.onOpenAppSettings, actions.onOpenLocationSettings)
             if (selected != null) {
                 if (collecting) LinearProgressIndicator(
                     progress = { (fresh.toFloat() / target.coerceAtLeast(1)).coerceIn(0f, 1f) },
@@ -143,7 +146,7 @@ fun FieldSurveyScreen(state: TurnAppState, actions: TurnAppActions) {
             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FloorSwitcher(state, actions)
-                Text(if (magneticMode) "Magnetic paths" else "${state.floorName}: ${surveyed.size}/${state.referencePoints.size} spots recorded",
+                Text(if (magneticMode) "Magnetic paths" else floorProgress.text(),
                     modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
                 var menuOpen by remember { mutableStateOf(false) }
                 Box {

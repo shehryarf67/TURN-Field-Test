@@ -399,9 +399,12 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
             Column(Modifier.padding(horizontal = 18.dp).padding(top = if (landscape) 16.dp else 0.dp, bottom = 14.dp)
                 .heightIn(max = sheetMaxHeight)
                 .verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                PermissionNoticeCard(state, com.turn.fieldtest.platform.permissions.PermissionSource.NAVIGATION,
+                    actions.onOpenAppSettings, actions.onOpenLocationSettings)
                 if (live) LiveCard(state, selectedName, confidence, age, busy, onDirection = { sheet = "direction" },
                     onDestination = { openDestinations() }, onStop = actions.onRealLiveToggled,
-                    onImHere = { state.pickingHere = true; sheetCollapsed = true; sheetDrag = maxSheetDrag })
+                    onImHere = { state.pickingHere = true; sheetCollapsed = true; sheetDrag = maxSheetDrag },
+                    onMarker = actions.onRawMarker)
                 else {
                     Text("Plan your route", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     FromToCard(
@@ -625,7 +628,7 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
 @Composable
 @OptIn(ExperimentalLayoutApi::class)
 private fun LiveCard(state: TurnAppState, destination: String?, confidence: String, age: Long?, busy: Boolean,
-    onDirection: () -> Unit, onDestination: () -> Unit, onStop: () -> Unit, onImHere: () -> Unit) {
+    onDirection: () -> Unit, onDestination: () -> Unit, onStop: () -> Unit, onImHere: () -> Unit, onMarker: (String) -> Unit = {}) {
     val (pill, pillColor) = when {
         state.liveStarting -> "Starting" to TurnAmber
         !state.realLiveInitialized -> "Locating" to TurnAmber
@@ -665,6 +668,7 @@ private fun LiveCard(state: TurnAppState, destination: String?, confidence: Stri
             Icon(Icons.Outlined.TouchApp, null); Spacer(Modifier.width(6.dp)); Text(IM_HERE)
         }
     }
+    if (state.rawRecording) LiveMarkerStrip(state, onMarker)
     if (state.destinationReached) Text("You have arrived", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary,
         fontWeight = FontWeight.Bold)
     if (!state.realLiveInitialized || state.realWifiIssue != null || state.liveCloseFailed)
@@ -676,6 +680,37 @@ private fun LiveCard(state: TurnAppState, destination: String?, confidence: Stri
         FilledTonalButton(onClick = onStop, enabled = !busy || state.liveCloseFailed, modifier = Modifier.weight(1f), shape = CircleShape) {
             Text(if (state.liveCloseFailed) "Retry saving" else if (state.liveStarting) "Starting…" else "End navigation")
         }
+    }
+}
+
+/**
+ * While a raw recording runs: ground-truth markers at hand on the navigation card (same grammar as Diagnostics). Each
+ * tap buzzes and the line below names what was marked, with the floor as the user knows it.
+ */
+@Composable
+private fun LiveMarkerStrip(state: TurnAppState, onMarker: (String) -> Unit) {
+    val haptics = rememberHaptics()
+    val markers = com.turn.fieldtest.platform.sensors.TraceMarkers
+    val stairs = com.turn.fieldtest.core.ConnectorKind.STAIRS
+    val lift = com.turn.fieldtest.core.ConnectorKind.LIFT
+    val venueId = state.activeProject?.venueId
+    val floors = state.projects.filter { it.venueId == venueId }.sortedByDescending { it.floorLevel }
+        .mapNotNull { f -> runCatching { markers.arrived(f.floorId) }.getOrNull()?.let { "Arrived on ${f.floorName}" to it } }
+    val chips = listOf(
+        "Stairs ↑" to markers.verticalStart(stairs, up = true), "Stairs ↓" to markers.verticalStart(stairs, up = false),
+        "Lift ↑" to markers.verticalStart(lift, up = true), "Lift ↓" to markers.verticalStart(lift, up = false),
+        "Standing still" to markers.STILL,
+    ) + floors
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("Recording · mark what happens", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold,
+            color = TurnColors.current.danger)
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            chips.forEach { (label, text) ->
+                androidx.compose.material3.AssistChip(onClick = { haptics.confirm(); onMarker(text) }, label = { Text(label, maxLines = 1) })
+            }
+        }
+        state.rawMarkerFeedback?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
     }
 }
 

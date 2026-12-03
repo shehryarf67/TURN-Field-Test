@@ -81,6 +81,9 @@ import com.turn.fieldtest.core.WifiNormalization
 import com.turn.fieldtest.core.WifiScanFreshness as CoreWifiFreshness
 import com.turn.fieldtest.core.normalizeRadians
 import com.turn.fieldtest.platform.permissions.TurnCapability
+import com.turn.fieldtest.platform.permissions.PermissionNotice
+import com.turn.fieldtest.platform.permissions.PermissionSource
+import com.turn.fieldtest.platform.permissions.PermissionText
 import com.turn.fieldtest.platform.sensors.SensorAvailability
 import com.turn.fieldtest.platform.sensors.SensorSample
 import com.turn.fieldtest.platform.sensors.SensorSampleKind
@@ -97,6 +100,7 @@ import java.util.UUID
 import kotlin.math.PI
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -138,6 +142,8 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
     private data class SurveyResume(val freshCount: Int, val nextSequence: Long)
     private var surveyScanJob: Job? = null
     private var liveScanJob: Job? = null
+    /** Wakes the live scan loop when a floor change allowed an early scan. */
+    private val liveScanWake = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
     private val surveyBssids = linkedSetOf<String>()
     private val latestSensorValues = linkedMapOf<TurnSensorType, String>()
     private val lastDiagnosticValueNanos = mutableMapOf<TurnSensorType, Long>()
@@ -333,6 +339,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             appState.magneticCorrectionsEnabled = saved.magneticCorrectionsEnabled
             appState.surveyTargetSnapshots = saved.surveyScanTarget
             appState.presenceCheckEnabled = saved.buildingPresenceCheck
+            appState.showArMapper = saved.showArMapper
             appState.mode = DataMode.valueOf(saved.dataMode.name)
             try {
                 if (appState.mode == DataMode.REAL_DEVICE) {
@@ -364,6 +371,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                     magneticCorrectionsEnabled = appState.magneticCorrectionsEnabled,
                     surveyScanTarget = appState.surveyTargetSnapshots,
                     buildingPresenceCheck = appState.presenceCheckEnabled,
+                    showArMapper = appState.showArMapper,
                 )
             }.distinctUntilChanged().collect { settings ->
                 try {
@@ -376,6 +384,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                         stepFreeRouting = settings.stepFreeRouting, floorDetectionOverrides = settings.floorDetectionOverrides,
                         floorSources = settings.floorSources, magneticCorrectionsEnabled = settings.magneticCorrectionsEnabled,
                         surveyScanTarget = settings.surveyScanTarget, buildingPresenceCheck = settings.buildingPresenceCheck,
+                        showArMapper = settings.showArMapper,
                     ) }
                 } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                 catch (error: Exception) { appState.projectStatus = "Could not save preferences: ${error.message}" }
@@ -951,10 +960,27 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun onMotionPermissionDenied() {
+    /** The card that asked for the permission being requested now (set by the activity before asking). */
+    var permissionSource: PermissionSource = PermissionSource.NAVIGATION
+
+    fun onMotionPermissionDenied(blocked: Boolean = false) {
         appState.realDiagnosticStatus = "Physical activity permission denied; step tracking unavailable"
         appState.realLiveStatus = "Allow Physical activity for TURN so it can count your steps"
+        appState.permissionNotice = PermissionNotice(permissionSource, PermissionText.motionDenied(blocked), openSettings = blocked)
+        refreshPermissionRows()
     }
+
+    /** Settings → Permissions with what Android reports now. */
+    fun refreshPermissionRows() {
+        val context = getApplication<Application>()
+        appState.permissionRows = PermissionText.rows({ androidx.core.content.ContextCompat.checkSelfPermission(context, it) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED }, Build.VERSION.SDK_INT, locationServicesOn())
+    }
+
+    private fun locationServicesOn(): Boolean = runCatching {
+        val manager = getApplication<Application>().getSystemService(android.location.LocationManager::class.java)
+        androidx.core.location.LocationManagerCompat.isLocationEnabled(manager)
+    }.getOrDefault(true)
 
     fun exportRealData(uri: Uri, dataset: ResearchDataset) {
         if (appState.realExportBusy) return
@@ -990,6 +1016,10 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun refreshWifiPermissionStatus() {
+        refreshPermissionRows()
+        // Back from Android settings with everything fixed: the card's notice has done its job.
+        if (missingWifiPermissions().isEmpty() && locationServicesOn() && appState.permissionNotice?.text?.startsWith("Allow Physical") != true)
+            appState.permissionNotice = null
         appState.wifiPermissionStatus = when {
             appState.mode == DataMode.DEMO -> "Not needed in DEMO mode"
             missingWifiPermissions().isEmpty() -> "Granted for Wi-Fi-derived location"
@@ -997,11 +1027,13 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun onWifiPermissionDenied() {
+    fun onWifiPermissionDenied(blocked: Boolean = false) {
         val missing = missingWifiPermissions()
         appState.wifiPermissionStatus = "Denied or incomplete (${missing.size} permission${if (missing.size == 1) "" else "s"})"
         appState.realWifiIssue = WifiScanIssue.PERMISSION_DENIED.displayName()
         appState.surveyRuntimeStatus = "Collection not started: Wi-Fi permissions were not granted"
+        appState.permissionNotice = PermissionNotice(permissionSource, PermissionText.wifiDenied(missing.toSet(), blocked), openSettings = blocked)
+        refreshPermissionRows()
     }
 
     fun requestDiagnosticScan() {
@@ -1158,6 +1190,11 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         }
         if (appState.liveRunning || activePositioningSession != null) {
             appState.surveyRuntimeStatus = "End navigation before recording Wi-Fi"
+            return
+        }
+        // Only new or moved Wi-Fi spots are saved on the way in; outline, wall or path edits wait for Save map.
+        if (appState.hasUnsavedMapChanges && !appState.hasOnlySurveyPointChanges()) {
+            appState.surveyRuntimeStatus = SURVEY_NEEDS_MAP_SAVE
             return
         }
         if (!realWifiReady("Survey")) {
@@ -1748,11 +1785,17 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         liveScanJob?.cancel()
         liveScanJob = viewModelScope.launch {
             while (isActive && foreground && appState.liveRunning && activePositioningSession != null) {
+                // Wait until the scanner may scan again (a floor change can move that earlier and wake the loop).
+                val before = wifiScanner.state.value.nextPermittedRequestAtEpochMillis
+                if (before != null && before > System.currentTimeMillis()) {
+                    withTimeoutOrNull(before - System.currentTimeMillis() + 250L) { liveScanWake.receive() }
+                    continue
+                }
                 requestRealScan("Live locate")
                 val now = System.currentTimeMillis()
                 val next = wifiScanner.state.value.nextPermittedRequestAtEpochMillis
                 val waitMillis = if (next == null) 30_000L else (next - now).coerceAtLeast(1_000L)
-                delay(waitMillis + 250L)
+                withTimeoutOrNull(waitMillis + 250L) { liveScanWake.receive() }
             }
         }
     }
@@ -1775,6 +1818,11 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         refreshWifiPermissionStatus()
         if (missingWifiPermissions().isNotEmpty()) {
             appState.realWifiIssue = WifiScanIssue.PERMISSION_DENIED.displayName()
+            return false
+        }
+        if (!locationServicesOn()) {
+            appState.realWifiIssue = WifiScanIssue.LOCATION_SERVICES_DISABLED.displayName()
+            appState.permissionNotice = PermissionNotice(permissionSource, PermissionText.LOCATION_OFF, turnOnLocation = true)
             return false
         }
         startRealSources()
@@ -1956,17 +2004,23 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             try {
                 val now = System.currentTimeMillis()
                 val links = connectorRepository.connectors(venueId)
-                var added = 0; var floorsDone = 0
+                val outcomes = mutableListOf<QuickSurveyFloorOutcome>()
                 app.database.withTransaction {
                     app.database.floorPlanDao().observeFloors(venueId).first()
                         .filter { com.turn.fieldtest.core.CBlockLinks.isCBlockFloor(it.name, com.turn.fieldtest.core.CBlockLinks.mapperVenueId(it.mapperSourceJson)) }
+                        .sortedBy { it.levelNumber }
                         .forEach { f ->
-                            val saved = projects.load(ProjectContext(venueId, f.id), persistRepairs = false)
-                            val floor = runCatching { saved.metricMap().floors.getValue(f.id) }.getOrNull() ?: return@forEach
-                            val (landingSpots, others) = saved.points.partition { isLandingName(it.name) || it.notes?.startsWith("Mapper manual anchor") == true }
+                            val saved = runCatching { projects.load(ProjectContext(venueId, f.id), persistRepairs = false) }.getOrElse {
+                                outcomes += QuickSurveyFloorOutcome(f.name, skipped = "could not be loaded"); return@forEach
+                            }
+                            val floor = runCatching { saved.metricMap().floors.getValue(f.id) }.getOrNull() ?: run {
+                                outcomes += QuickSurveyFloorOutcome(f.name, skipped = "no walkable map"); return@forEach
+                            }
+                            val (landingSpots, others) = saved.points.partition { isOptionalSpot(it.name, it.notes) }
                             val existing = others.map { MetricPoint(it.xMetres, it.yMetres) }
                             val count = (QUICK_SURVEY_SPOTS - existing.size).coerceAtLeast(0)
-                            if (count == 0) return@forEach
+                            if (count == 0) { outcomes += QuickSurveyFloorOutcome(f.name, alreadyHad = existing.size); return@forEach }
+                            var added = 0
                             val landings = quickSurveyLandings(f.id, links, landingSpots.map { MetricPoint(it.xMetres, it.yMetres) })
                             val plan = com.turn.fieldtest.core.QuickSurveyPlanner.plan(floor, saved.nodes.map { it.core() }, saved.edges.map { it.core() },
                                 landings, existing, count)
@@ -1979,13 +2033,13 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                                     spot.position.x, spot.position.y, true, notes = "Quick floor survey", updatedAtEpochMillis = now))
                                 added++
                             }
-                            floorsDone++
+                            outcomes += if (plan.isEmpty()) QuickSurveyFloorOutcome(f.name, alreadyHad = existing.size, skipped = "no room for more spots")
+                                else QuickSurveyFloorOutcome(f.name, added = added, alreadyHad = existing.size)
                         }
                 }
                 appState.projects = projects.observeProjects().first()
                 appState.activeProject?.let { loadProject(it) }
-                appState.editorStatus = if (added == 0) "Every C block floor already has $QUICK_SURVEY_SPOTS Wi-Fi spots"
-                    else "Quick survey: $added spots on $floorsDone C block floors · record ${QUICK_SURVEY_SPOTS} per floor in Record Wi-Fi"
+                appState.editorStatus = quickSurveyOutcomeText(outcomes)
             } catch (error: Exception) {
                 appState.editorStatus = "Quick survey not saved: ${error.message}"
             } finally { appState.projectBusy = false }
@@ -2000,7 +2054,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         if (appState.surveyPointProgress[finishedId]?.status !in setOf("COMPLETED", "LEGACY")) return
         val recorded = appState.referencePoints.filter { appState.surveyPointProgress[it.id]?.status in setOf("COMPLETED", "LEGACY") }.toSet()
         val finished = appState.referencePoints.firstOrNull { it.id == finishedId }
-        val next = nextSurveySpot(appState.referencePoints.toList(), recorded, finished) { a, b -> (a.metres - b.metres).getDistance() }
+        val next = nextSurveySpot(appState.referencePoints.toList(), recorded, finished, { isOptionalSpot(it.label) }) { a, b -> (a.metres - b.metres).getDistance() }
         appState.surveyAdvancedFrom = finished?.label
         if (next != null) appState.selectedSurveyReferencePointId = next.id
     }
@@ -2705,6 +2759,8 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         val events = floorCoordinator?.drainEvents().orEmpty()
         events.lastOrNull()?.let { lastFloorEvent = it }
         if (floorCoordinator == null) return
+        // A floor change (or a rejected one): scan again soon, at survey pacing within Android's budget.
+        if (appState.liveRunning && events.any { it.type in BURST_EVENTS } && wifiScanner.allowBurst()) liveScanWake.trySend(Unit)
         // A floor change that was not followed: name the link to look at (off, or too far from where you were).
         if (events.any { it.type == com.turn.fieldtest.core.FloorTrackingEventType.REJECTED }) sessionBuilding?.let { b ->
             val floorId = floorCoordinator?.confirmedFloorId ?: return@let
@@ -3018,7 +3074,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         val recordedIds = sessions(context.venueId).filter { it.completionStatus in setOf("COMPLETED", "LEGACY") }.map { it.referencePointId }.toSet()
         val building = app.database.floorPlanDao().observeFloors(context.venueId).first().map { f ->
             val points = repositories.floorPlans.observeReferencePoints(f.id).first()
-            FloorSurveyProgress(f.id, f.name, f.levelNumber, points.count { it.id in recordedIds }, points.size)
+            floorSurveyProgress(f.id, f.name, f.levelNumber, points, { it.id in recordedIds }, { it.name }, { it.notes })
         }.sortedBy { it.level }
         if (appState.activeProject?.venueId == context.venueId) appState.buildingSurveyProgress = building
     }
@@ -3457,6 +3513,9 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         const val MAX_TRAIL_POINTS = 500
         private const val C_LINK_UPGRADE_KEY = "c_block_links_checked_v1"
         const val OFF_MAP_TEXT = "Off the map here · tap I'm here, or keep walking to a mapped area"
+        private val BURST_EVENTS = setOf(com.turn.fieldtest.core.FloorTrackingEventType.VERTICAL_EVENT,
+            com.turn.fieldtest.core.FloorTrackingEventType.APPLIED, com.turn.fieldtest.core.FloorTrackingEventType.REJECTED)
+        const val SURVEY_NEEDS_MAP_SAVE = "Collection not started: save or discard your map changes in Map setup first (only Wi-Fi spot changes are saved automatically)"
     }
 }
 

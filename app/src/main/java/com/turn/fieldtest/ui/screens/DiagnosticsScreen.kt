@@ -57,6 +57,8 @@ fun DiagnosticsScreen(
     onToggleRawRecording: () -> Unit = {},
     onSaveRawRecording: () -> Unit = {},
     onRawMarker: (String) -> Unit = {},
+    onOpenAppSettings: () -> Unit = {},
+    onOpenLocationSettings: () -> Unit = {},
     onSaveRawRecordingFile: (String) -> Unit = {},
     onShareRawRecording: (String) -> Unit = {},
 ) {
@@ -96,6 +98,10 @@ fun DiagnosticsScreen(
                 }
             }
         )
+        // Which build this phone runs, to match recordings and bug reports to a commit.
+        Text("Build ${com.turn.fieldtest.BuildInfo.label}", style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        PermissionNoticeCard(state, com.turn.fieldtest.platform.permissions.PermissionSource.DIAGNOSTICS, onOpenAppSettings, onOpenLocationSettings)
 
         FlowRow(
             modifier = Modifier.fillMaxWidth(),

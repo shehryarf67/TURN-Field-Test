@@ -97,6 +97,12 @@ interface WifiScanner {
     /** Wi-Fi survey: use the whole foreground scan budget (a scan every few seconds) instead of even 30 s pacing. */
     fun setFastPacing(enabled: Boolean) {}
 
+    /**
+     * After a floor change, let the next scan go early (at survey pacing, inside Android's budget). True when the next
+     * permitted time moved earlier.
+     */
+    fun allowBurst(): Boolean = false
+
     suspend fun requestScan(): WifiScanRequestResult
 }
 
@@ -121,6 +127,15 @@ class AndroidWifiScanner(
     @Volatile private var fastPacing = false
 
     override fun setFastPacing(enabled: Boolean) { fastPacing = enabled }
+
+    override fun allowBurst(): Boolean {
+        val history = synchronized(acceptedRequests) { acceptedRequests.toList() }
+        val current = mutableState.value.nextPermittedRequestAtEpochMillis ?: return true
+        val burst = throttlePolicy.burstPermittedEpochMillis(history, readThrottleSetting()) ?: return true
+        if (burst >= current) return false
+        mutableState.value = mutableState.value.copy(nextPermittedRequestAtEpochMillis = burst)
+        return true
+    }
 
     override val batches: SharedFlow<WifiScanBatch> = mutableBatches.asSharedFlow()
     override val state: StateFlow<WifiScannerState> = mutableState.asStateFlow()
@@ -186,9 +201,10 @@ class AndroidWifiScanner(
             lastRequestAccepted = accepted,
             lastIssue = if (accepted) null else WifiScanIssue.REQUEST_REJECTED_OR_THROTTLED,
             scanThrottlingEnabled = readThrottleSetting(),
-            nextPermittedRequestAtEpochMillis = throttlePolicy.nextPermittedEpochMillis(now, acceptedRequests.toList(), readThrottleSetting(), fastPacing),
+            nextPermittedRequestAtEpochMillis = throttlePolicy.nextPermittedEpochMillis(now,
+                synchronized(acceptedRequests) { acceptedRequests.toList() }, readThrottleSetting(), fastPacing),
         )
-        if (accepted) { acceptedRequests.addLast(now); while (acceptedRequests.size > 8) acceptedRequests.removeFirst() }
+        if (accepted) synchronized(acceptedRequests) { acceptedRequests.addLast(now); while (acceptedRequests.size > 8) acceptedRequests.removeFirst() }
         return if (accepted) {
             WifiScanRequestResult.Accepted(now)
         } else {
@@ -374,8 +390,10 @@ data class WifiScanThrottlePolicy(
     val budgetWindowMillis: Long = 120_000L,
     /** Fast (survey) pacing: the gap between scans while budget remains, so the radio can finish and the user can turn. */
     val burstIntervalMillis: Long = 6_500L,
-    /** Gap between scans when Developer options turned scan throttling off. */
+    /** Gap between survey scans when Developer options turned scan throttling off. */
     val unthrottledIntervalMillis: Long = 5_000L,
+    /** Gap between navigation scans when Developer options turned scan throttling off (within 5-10 s). */
+    val navigationUnthrottledIntervalMillis: Long = 8_000L,
     /** Slack after the window frees up, so Android's own clock never sees a fifth scan inside two minutes. */
     val windowMarginMillis: Long = 1_000L,
 ) {
@@ -392,18 +410,32 @@ data class WifiScanThrottlePolicy(
      * When the next scan may be requested after one at [requestedAtEpochMillis], given the earlier accepted requests
      * ([history], any order). [fast] (Wi-Fi survey) uses the whole budget: a scan every [burstIntervalMillis] until
      * [budgetRequests] fall inside the window, then waits until the oldest leaves it; with throttling off ([throttlingEnabled]
-     * false) every [unthrottledIntervalMillis]. Navigation (not [fast]) keeps the even pacing of today.
+     * false) every [unthrottledIntervalMillis]. Navigation (not [fast]) scans every [minimumIntervalMillis], never past
+     * the budget (a burst may have used some of it), or every [navigationUnthrottledIntervalMillis] with throttling off.
      */
     fun nextPermittedEpochMillis(requestedAtEpochMillis: Long, history: List<Long>, throttlingEnabled: Boolean?, fast: Boolean): Long {
-        // Navigation keeps today's even pacing whatever the throttling setting.
-        if (!fast) return nextPermittedEpochMillis(requestedAtEpochMillis)
+        if (!fast) {
+            if (throttlingEnabled == false) return requestedAtEpochMillis + navigationUnthrottledIntervalMillis
+            return maxOf(nextPermittedEpochMillis(requestedAtEpochMillis), budgetFreeAt(requestedAtEpochMillis, history) ?: Long.MIN_VALUE)
+        }
         if (throttlingEnabled == false) return requestedAtEpochMillis + unthrottledIntervalMillis
-        val recent = (history + requestedAtEpochMillis).filter { it > requestedAtEpochMillis - budgetWindowMillis }.sorted()
-        val burst = requestedAtEpochMillis + burstIntervalMillis
-        if (recent.size < budgetRequests) return burst
-        // The budget is used: the next scan must wait until the oldest of the last [budgetRequests] leaves the window.
-        val oldest = recent[recent.size - budgetRequests]
-        return maxOf(burst, oldest + budgetWindowMillis + windowMarginMillis)
+        return maxOf(requestedAtEpochMillis + burstIntervalMillis, budgetFreeAt(requestedAtEpochMillis, history) ?: Long.MIN_VALUE)
+    }
+
+    /** When the budget allows another scan after one at [requestedAt] (the oldest of the last few leaves the window); null while it is not used up. */
+    private fun budgetFreeAt(requestedAt: Long, history: List<Long>): Long? {
+        val recent = (history + requestedAt).filter { it > requestedAt - budgetWindowMillis }.sorted()
+        if (recent.size < budgetRequests) return null
+        return recent[recent.size - budgetRequests] + budgetWindowMillis + windowMarginMillis
+    }
+
+    /**
+     * After a floor change: the earliest the next navigation scan may go, at survey pacing and inside the budget, given
+     * the accepted requests so far ([history]). Null with no scan yet (any time).
+     */
+    fun burstPermittedEpochMillis(history: List<Long>, throttlingEnabled: Boolean?): Long? {
+        val last = history.maxOrNull() ?: return null
+        return nextPermittedEpochMillis(last, history - last, throttlingEnabled, fast = true)
     }
 }
 

@@ -22,6 +22,7 @@ import com.turn.fieldtest.ui.TurnApp
 import com.turn.fieldtest.ui.TurnAppActions
 import com.turn.fieldtest.ui.TurnRuntimeViewModel
 import com.turn.fieldtest.ui.model.DataMode
+import com.turn.fieldtest.platform.permissions.PermissionSource
 
 class MainActivity : ComponentActivity() {
     private val runtimeViewModel by viewModels<TurnRuntimeViewModel>()
@@ -72,7 +73,7 @@ class MainActivity : ComponentActivity() {
         afterMotionPermission = null
         runtimeViewModel.refreshMotionSources()
         if (runtimeViewModel.missingMotionPermissions().isEmpty()) pending?.invoke()
-        else runtimeViewModel.onMotionPermissionDenied()
+        else runtimeViewModel.onMotionPermissionDenied(blocked(runtimeViewModel.missingMotionPermissions()))
     }
 
     private val wifiPermissionLauncher = registerForActivityResult(
@@ -82,7 +83,7 @@ class MainActivity : ComponentActivity() {
         val pending = afterWifiPermission
         afterWifiPermission = null
         if (runtimeViewModel.missingWifiPermissions().isEmpty()) pending?.invoke()
-        else runtimeViewModel.onWifiPermissionDenied()
+        else runtimeViewModel.onWifiPermissionDenied(blocked(runtimeViewModel.missingWifiPermissions()))
     }
 
     /** Asked only when "Use my current location as the building location" is tapped. */
@@ -163,18 +164,20 @@ class MainActivity : ComponentActivity() {
                     onModeChanged = { mode ->
                         runtimeViewModel.setMode(mode)
                         if (mode == DataMode.REAL_DEVICE && runtimeViewModel.appState.mode == mode) {
-                            withWifiPermissions { runtimeViewModel.refreshWifiPermissionStatus() }
+                            withWifiPermissions(PermissionSource.SETTINGS) { runtimeViewModel.refreshWifiPermissionStatus() }
                         }
                     },
                     onDiagnosticScanRequested = {
-                        withWifiPermissions(runtimeViewModel::requestDiagnosticScan)
+                        withWifiPermissions(PermissionSource.DIAGNOSTICS, runtimeViewModel::requestDiagnosticScan)
                     },
                     onDiagnosticWalkToggled = {
-                        withMotionPermissions(runtimeViewModel::toggleDiagnosticWalk)
+                        withMotionPermissions(PermissionSource.DIAGNOSTICS, runtimeViewModel::toggleDiagnosticWalk)
                     },
                     // Raw recording does not need Physical activity: without it only step events are missing.
                     onRawRecordingToggled = runtimeViewModel::toggleRawRecording,
                     onRawMarker = runtimeViewModel::addRawMarker,
+                    onOpenAppSettings = ::openAppSettings,
+                    onOpenLocationSettings = ::openLocationSettings,
                     onRawRecordingSaveRequested = {
                         pendingRawSaveName = null
                         rawRecordingLauncher.launch(runtimeViewModel.rawRecordingFileFor(null)?.name
@@ -183,11 +186,11 @@ class MainActivity : ComponentActivity() {
                     onRawRecordingFileSaveRequested = { name -> pendingRawSaveName = name; rawRecordingLauncher.launch(name) },
                     onRawRecordingShareRequested = ::shareRawRecording,
                     onRealSurveyStarted = { metadata ->
-                        withWifiPermissions { runtimeViewModel.beginRealSurvey(metadata) }
+                        withWifiPermissions(PermissionSource.SURVEY) { runtimeViewModel.beginRealSurvey(metadata) }
                     },
                     onRealSurveyFinished = runtimeViewModel::finishRealSurvey,
                     onMagneticWalkStarted = { from, to ->
-                        withMotionPermissions { runtimeViewModel.startMagneticWalk(from, to) }
+                        withMotionPermissions(PermissionSource.SURVEY) { runtimeViewModel.startMagneticWalk(from, to) }
                     },
                     onMagneticWalkFinished = runtimeViewModel::finishMagneticWalk,
                     onMagneticWalkCancelled = runtimeViewModel::cancelMagneticWalk,
@@ -195,14 +198,14 @@ class MainActivity : ComponentActivity() {
                         if (runtimeViewModel.appState.liveRunning || runtimeViewModel.appState.liveCloseFailed) {
                             runtimeViewModel.toggleRealLive()
                         } else {
-                            withWifiPermissions {
-                                withMotionPermissions(runtimeViewModel::toggleRealLive)
+                            withWifiPermissions(PermissionSource.NAVIGATION) {
+                                withMotionPermissions(PermissionSource.NAVIGATION, runtimeViewModel::toggleRealLive)
                             }
                         }
                     },
                     onRealHeadingAligned = runtimeViewModel::alignLiveHeading,
                     onRealLiveScanRequested = {
-                        withWifiPermissions(runtimeViewModel::requestLiveScan)
+                        withWifiPermissions(PermissionSource.NAVIGATION, runtimeViewModel::requestLiveScan)
                     },
                     onRealLiveRelocalizationRequested = runtimeViewModel::relocalizeWithNextWifi,
                     onLiveHereTapped = runtimeViewModel::placeLiveHere,
@@ -240,7 +243,21 @@ class MainActivity : ComponentActivity() {
         super.onStop()
     }
 
-    private fun withWifiPermissions(action: () -> Unit) {
+    /** After a denial: Android will not show the dialog again for one of [missing], so only app settings can grant it. */
+    private fun blocked(missing: Array<String>): Boolean = missing.any { !shouldShowRequestPermissionRationale(it) }
+
+    private fun openAppSettings() {
+        runCatching { startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            android.net.Uri.fromParts("package", packageName, null))) }
+    }
+
+    private fun openLocationSettings() {
+        runCatching { startActivity(Intent(android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS)) }
+    }
+
+    private fun withWifiPermissions(source: PermissionSource, action: () -> Unit) {
+        runtimeViewModel.permissionSource = source
+        runtimeViewModel.appState.permissionNotice = null
         val missing = runtimeViewModel.missingWifiPermissions()
         if (missing.isEmpty()) {
             runtimeViewModel.refreshWifiPermissionStatus()
@@ -251,7 +268,8 @@ class MainActivity : ComponentActivity() {
         wifiPermissionLauncher.launch(missing)
     }
 
-    private fun withMotionPermissions(action: () -> Unit) {
+    private fun withMotionPermissions(source: PermissionSource, action: () -> Unit) {
+        runtimeViewModel.permissionSource = source
         val missing = runtimeViewModel.missingMotionPermissions()
         if (missing.isEmpty()) {
             runtimeViewModel.refreshMotionSources()

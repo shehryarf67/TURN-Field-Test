@@ -104,10 +104,10 @@ class TurnAppState {
     /** Use the same precision for imported outlines that Save map retains. */
     internal fun draftWalkableRegions(): List<MetricPolygon> {
         val primary = draftWalkablePolygon.takeIf { it.isNotEmpty() }?.let { points ->
-            val original = editedRegionOriginal?.let { com.turn.fieldtest.data.repository.decodePolygon(it.polygonJson) }
-            original?.takeIf { polygon ->
-                polygon.vertices.map { Offset(it.x.toFloat(), it.y.toFloat()) } == points
-            } ?: MetricPolygon(points.map { MetricPoint(it.x.toDouble(), it.y.toDouble()) })
+            // Vertex by vertex: an untouched imported corner keeps its saved Double even when another corner moved.
+            val original = editedRegionOriginal?.let { runCatching { com.turn.fieldtest.data.repository.decodePolygon(it.polygonJson) }.getOrNull() }
+            val exact = original?.vertices.orEmpty().associateBy { Offset(it.x.toFloat(), it.y.toFloat()) }
+            MetricPolygon(points.map { exact[it] ?: MetricPoint(it.x.toDouble(), it.y.toDouble()) })
         }
         return listOfNotNull(primary) + otherWalkableRegions.map { com.turn.fieldtest.data.repository.decodePolygon(it.polygonJson) }
     }
@@ -258,6 +258,31 @@ class TurnAppState {
     var compactMenuOpen by mutableStateOf(false)
     var toolsHome by mutableStateOf(false)
     var mapSetupSection by mutableStateOf("Scale")
+    /** A denied permission or Location off, explained on the card that asked; null when nothing to explain. */
+    var permissionNotice by mutableStateOf<com.turn.fieldtest.platform.permissions.PermissionNotice?>(null)
+    /** Settings → Permissions with their real status; empty until first checked. */
+    var permissionRows by mutableStateOf<List<com.turn.fieldtest.platform.permissions.PermissionStatusRow>>(emptyList())
+    /** Settings → Advanced: show the AR floor mapper (labs). Off by default. */
+    var showArMapper by mutableStateOf(false)
+    /** Map setup: taps add outline corners or walls only while "Edit outline" is on (null = on only for an empty outline). */
+    var outlineEditing by mutableStateOf<Boolean?>(null)
+    /** Map setup: taps place Wi-Fi spots only while "Add spot" is on; tapping a suggestion always adds it. */
+    var spotAdding by mutableStateOf(false)
+    val outlineEditingOn: Boolean get() = outlineEditing ?: draftWalkablePolygon.isEmpty()
+
+    /** Map setup tap in the walkable-area or Wi-Fi spot step, honouring the Edit outline and Add spot toggles. */
+    fun mapSetupTap(section: String, point: Offset) {
+        when (section) {
+            "Layout" -> if (outlineEditingOn) addMapPoint(point)
+                else editorStatus = "Tap Edit outline first to change the walkable area"
+            "Points" -> {
+                editorTool = EditorTool.REFERENCE_POINT
+                val onSuggestion = suggestedSurveyPoints.any { (it - point).getDistance() <= 1.2f }
+                if (spotAdding || onSuggestion) addMapPoint(point)
+                else editorStatus = "Tap Add spot first to place a Wi-Fi spot (suggestions can be tapped any time)"
+            }
+        }
+    }
     var selectedVenueId by mutableStateOf(TurnDemoData.venues.first().id)
     var selectedFloorId by mutableStateOf(TurnDemoData.venues.first().floors.first().id)
 
@@ -472,7 +497,7 @@ class TurnAppState {
 
     fun clearMapDraft(force: Boolean = false) {
         if (!force && !requireMapEditing()) return
-        editedRegionOriginal=null
+        editedRegionOriginal=null; outlineEditing = null; spotAdding = false
         navigationNodes.clear(); navigationEdges.clear(); destinations.clear(); selectedNodeId = null
         otherWalkableRegions.clear(); editedRegionId=null; editedRegionName="Walkable area"
         draftWalkablePolygon.clear()
@@ -703,8 +728,10 @@ class TurnAppState {
         }
         val spots = referencePoints.map { it to MetricPoint(it.metres.x.toDouble(), it.metres.y.toDouble()) }
         val landings = quickSurveyLandings(context.floorId, floorConnectors, spots.filter { isLandingName(it.first.label) }.map { it.second })
+        // Landings and mapper anchors keep their distance from new spots but do not count towards the 5.
         val existing = spots.filterNot { isLandingName(it.first.label) }.map { it.second }
-        val count = (QUICK_SURVEY_SPOTS - existing.size).coerceAtLeast(0)
+        val required = spots.count { !isOptionalSpot(it.first.label) }
+        val count = (QUICK_SURVEY_SPOTS - required).coerceAtLeast(0)
         val proposals = if (count == 0) emptyList() else QuickSurveyPlanner.plan(
             graph.floor, graph.nodes, graph.edges, landings, existing, count,
             representPosition = { MetricPoint(it.x.toFloat().toDouble(), it.y.toFloat().toDouble()) },

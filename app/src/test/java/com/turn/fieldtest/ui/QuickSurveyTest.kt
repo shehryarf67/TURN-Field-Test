@@ -141,9 +141,9 @@ class QuickSurveyTest {
         assertEquals(121_000L, policy.nextPermittedEpochMillis(19_500L, listOf(0L, 6_500L, 13_000L), true, fast = true))
         // Old scans outside the window do not count.
         assertEquals(206_500L, policy.nextPermittedEpochMillis(200_000L, listOf(0L, 6_500L, 13_000L, 19_500L), true, fast = true))
-        // Throttling off in Developer options: every 5 s while surveying; navigation keeps its 30 s pacing.
+        // Throttling off in Developer options: every 5 s while surveying, every 8 s while navigating.
         assertEquals(5_000L, policy.nextPermittedEpochMillis(0L, listOf(-1L, -2L, -3L, -4L), false, fast = true))
-        assertEquals(30_000L, policy.nextPermittedEpochMillis(0L, emptyList(), false, fast = false))
+        assertEquals(8_000L, policy.nextPermittedEpochMillis(0L, emptyList(), false, fast = false))
         // Navigation with throttling on (or unknown) keeps today's even 30 s pacing.
         assertEquals(30_000L, policy.nextPermittedEpochMillis(0L, emptyList(), true, fast = false))
         assertEquals(30_000L, policy.nextPermittedEpochMillis(0L, emptyList(), null, fast = false))

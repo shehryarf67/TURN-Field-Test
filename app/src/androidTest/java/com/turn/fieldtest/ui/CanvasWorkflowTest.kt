@@ -148,7 +148,7 @@ class CanvasWorkflowTest {
     }
 
     @Test fun toolsRetainMapperAndAllResearchDestinations() {
-        val state = fixture(); var scans = 0
+        val state = fixture().apply { showArMapper = true }; var scans = 0
         compose.setContent { TurnApp(state, TurnAppActions(onWalkMapperRequested = { scans++ })) }
         compose.onNodeWithText("Tools", useUnmergedTree = true).performClick()
         compose.onNodeWithText("Map a floor with your phone").performScrollTo().performClick()
@@ -354,7 +354,7 @@ class CanvasWorkflowTest {
     }
 
     @Test fun unsavedMapCannotStartOrLaunchAr() {
-        val state = fixture().apply { draftWalkablePolygon[0] = Offset(1f, 1f) }
+        val state = fixture().apply { draftWalkablePolygon[0] = Offset(1f, 1f); showArMapper = true }
         compose.setContent { TurnApp(state) }
         compose.onNodeWithText("Start navigation").assertIsDisplayed().assertIsNotEnabled()
         compose.onNodeWithText("Tools", useUnmergedTree = true).performClick()

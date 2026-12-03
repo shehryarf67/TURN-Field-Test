@@ -8,6 +8,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.turn.fieldtest.ui.*
@@ -58,9 +60,9 @@ fun MapSetupScreen(state: TurnAppState, actions: TurnAppActions) {
             .clip(androidx.compose.foundation.shape.RoundedCornerShape(20.dp)), showGraph = section == "Paths", showReferences = section == "Points", showCalibration = section == "Scale", roomLabels = section == "Points",
             onTap = { point, tolerance ->
                 if (section == "Paths") state.graphTap(point, tolerance)
-                // Arriving here from the survey screen skips the chip that normally selects the point tool.
-                else if (section == "Points") { state.editorTool = EditorTool.REFERENCE_POINT; state.addMapPoint(point) }
-                else if (section == "Layout" || state.editorTool == EditorTool.CALIBRATION) state.addMapPoint(point)
+                // Outline corners and Wi-Fi spots need Edit outline / Add spot first, so a stray tap never changes the map.
+                else if (section == "Points" || (section == "Layout" && state.editorTool != EditorTool.CALIBRATION)) state.mapSetupTap(section, point)
+                else if (state.editorTool == EditorTool.CALIBRATION) state.addMapPoint(point)
             })
         Text(state.editorStatus, style = MaterialTheme.typography.bodySmall, maxLines = 3)
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -77,7 +79,7 @@ fun MapSetupScreen(state: TurnAppState, actions: TurnAppActions) {
             .padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             when (section) {
                 "Scale" -> {
-                    OutlinedButton(onClick=actions.onWalkMapperRequested,enabled=state.canEditMap && state.mode==com.turn.fieldtest.ui.model.DataMode.REAL_DEVICE && state.activeProject!=null && !state.hasUnsavedMapChanges) { Text(MAP_WITH_PHONE) }
+                    if (state.showArMapper) OutlinedButton(onClick=actions.onWalkMapperRequested,enabled=state.canEditMap && state.mode==com.turn.fieldtest.ui.model.DataMode.REAL_DEVICE && state.activeProject!=null && !state.hasUnsavedMapChanges) { Text(MAP_WITH_PHONE) }
                     OutlinedButton(onClick = actions.onFloorPlanImportRequested, enabled = state.canEditMap) { Text(if (state.floorPlanContentUri == null) "Import floor plan picture" else "Replace floor plan picture") }
                     Text("Real size of the plan", style = MaterialTheme.typography.labelLarge)
                     HelpTip("Type the real width and height the whole plan covers, or set the scale from one measurement below.",
@@ -101,8 +103,13 @@ fun MapSetupScreen(state: TurnAppState, actions: TurnAppActions) {
                             state.otherWalkableRegions.toList().forEach { region->OutlinedButton(onClick={state.selectWalkableRegion(region.id)},enabled=state.canEditMap) {Text("Edit ${region.name}")} }
                         }
                     }
-                    Text("Tap the corners of the area people can walk in, then Close outline. Add walls where needed and leave gaps at doors.", style = MaterialTheme.typography.bodySmall)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Turn on Edit outline, tap the corners of the area people can walk in, then Close outline. Add walls where needed and leave gaps at doors.", style = MaterialTheme.typography.bodySmall)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Text("Edit outline", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                        Switch(state.outlineEditingOn, { state.outlineEditing = it; state.pendingWallStart = null }, enabled = state.canEditMap,
+                            modifier = Modifier.semantics { contentDescription = "Edit outline" })
+                    }
+                    if (state.outlineEditingOn) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(EditorTool.WALKABLE, EditorTool.WALL).forEach { tool -> FilterChip(state.editorTool == tool,
                             { state.editorTool = tool; state.pendingWallStart = null }, label = { Text(tool.label) }, enabled = state.canEditMap) }
                     }
@@ -112,7 +119,7 @@ fun MapSetupScreen(state: TurnAppState, actions: TurnAppActions) {
                     }
                     var redraw by remember { mutableStateOf(false) }
                     if (redraw) ConfirmDialog("Redraw the outline?", "The current walkable outline and any suggested Wi-Fi spots are cleared so you can draw it again. Nothing is saved until you tap Save map.",
-                        "Clear and redraw", onConfirm = { state.draftWalkablePolygon.clear(); state.suggestedSurveyPoints.clear(); state.editorTool = EditorTool.WALKABLE; state.editorStatus = "Tap each corner of the new outline" },
+                        "Clear and redraw", onConfirm = { state.draftWalkablePolygon.clear(); state.suggestedSurveyPoints.clear(); state.editorTool = EditorTool.WALKABLE; state.outlineEditing = true; state.editorStatus = "Tap each corner of the new outline" },
                         onDismiss = { redraw = false })
                     OutlinedButton(onClick = { redraw = true }, enabled = state.canEditMap) { Text("Redraw outline…") }
                 }
@@ -153,6 +160,15 @@ fun MapSetupScreen(state: TurnAppState, actions: TurnAppActions) {
                     HelpTip("Mark the spots where you'll stand to record Wi-Fi. Tap the map, or let TURN suggest spots along your paths.",
                         "TURN recognises where you are by comparing Wi-Fi with recordings made at these spots, so cover every room and hallway. " +
                             "Put a removable sticker on the floor at each spot so you can find it again when recording (Tools → Record Wi-Fi).")
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Add spot", style = MaterialTheme.typography.labelLarge)
+                            Text(if (state.spotAdding) "Tap the map to place a Wi-Fi spot" else "Turn on, then tap the map to place spots",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(state.spotAdding, { state.spotAdding = it }, enabled = state.canEditMap,
+                            modifier = Modifier.semantics { contentDescription = "Add spot" })
+                    }
                     QuickSurveyCard(state, actions)
                     Text("Detailed: distance between suggested spots", style = MaterialTheme.typography.labelLarge)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

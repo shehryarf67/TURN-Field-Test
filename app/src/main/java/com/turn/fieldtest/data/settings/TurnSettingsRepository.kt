@@ -43,6 +43,8 @@ data class TurnSettings(
     val surveyScanTarget: Int = 4,
     /** "Check I'm in the building": pause the position when the building's Wi-Fi is not heard. */
     val buildingPresenceCheck: Boolean = false,
+    /** Settings → Advanced: show the AR floor mapper (labs). */
+    val showArMapper: Boolean = false,
 ) {
     fun normalized(): TurnSettings = copy(
         wifiK = wifiK.coerceIn(1, 20),
@@ -112,6 +114,7 @@ class DataStoreTurnSettingsRepository(context: Context) : TurnSettingsRepository
         magneticCorrectionsEnabled = preferences[Keys.MAGNETIC_CORRECTIONS] ?: true,
         surveyScanTarget = preferences[Keys.SURVEY_SCAN_TARGET] ?: 4,
         buildingPresenceCheck = preferences[Keys.PRESENCE_CHECK] ?: false,
+        showArMapper = preferences[Keys.SHOW_AR_MAPPER] ?: false,
     ).normalized()
 
     /** Writes [value] into DataStore preferences (internal for the round-trip test). */
@@ -140,6 +143,7 @@ class DataStoreTurnSettingsRepository(context: Context) : TurnSettingsRepository
         preferences[Keys.MAGNETIC_CORRECTIONS] = value.magneticCorrectionsEnabled
         preferences[Keys.SURVEY_SCAN_TARGET] = value.surveyScanTarget
         preferences[Keys.PRESENCE_CHECK] = value.buildingPresenceCheck
+        preferences[Keys.SHOW_AR_MAPPER] = value.showArMapper
     }
 
     private object Keys {
@@ -166,6 +170,7 @@ class DataStoreTurnSettingsRepository(context: Context) : TurnSettingsRepository
         val MAGNETIC_CORRECTIONS = booleanPreferencesKey("magnetic_corrections")
         val SURVEY_SCAN_TARGET = intPreferencesKey("survey_scan_target")
         val PRESENCE_CHECK = booleanPreferencesKey("building_presence_check")
+        val SHOW_AR_MAPPER = booleanPreferencesKey("show_ar_mapper")
     }
 }
 }

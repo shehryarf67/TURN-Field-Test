@@ -54,6 +54,8 @@ fun SettingsScreen(
     state: TurnAppState,
     compact: Boolean,
     onModeChanged: (DataMode) -> Unit = { state.mode = it },
+    onOpenAppSettings: () -> Unit = {},
+    onOpenLocationSettings: () -> Unit = {},
 ) {
     val editable = state.canChangeAlgorithmSettings
     Column(
@@ -99,6 +101,8 @@ fun SettingsScreen(
                 if (state.mode == DataMode.DEMO) "Using simulated data" else "Using real sensors",
                 if (state.mode == DataMode.DEMO) EventSeverity.WARNING else EventSeverity.GOOD
             )
+            PermissionNoticeCard(state, com.turn.fieldtest.platform.permissions.PermissionSource.SETTINGS, onOpenAppSettings,
+                onOpenLocationSettings, Modifier.padding(top = 10.dp))
         }
 
         AdvancedSection(title = POSITIONING_SETTINGS, subtitle = "Wi-Fi matching, step length and tracking. Only change these if you know why.") {
@@ -169,12 +173,11 @@ fun SettingsScreen(
         }
 
         AdvancedSection(title = "Permissions & hardware", subtitle = "What TURN asks for, and when") {
-            PermissionRow("Wi-Fi state", "Ready", true)
-            PermissionRow("Location", "Needed by Android to read Wi-Fi scans", true)
-            PermissionRow("Nearby Wi-Fi", "Asked on newer Android versions", true)
-            PermissionRow("Physical activity", "Asked when step tracking starts", true)
-            PermissionRow("Camera", "Asked when you map with the camera or scan a QR code", true)
-            PermissionRow("Bluetooth scan", "Not asked — Bluetooth beacons are off", false)
+            if (state.permissionRows.isEmpty()) Text("Checking permissions…", style = MaterialTheme.typography.bodySmall)
+            state.permissionRows.forEach { PermissionRow(it.label, it.detail, it.ok) }
+            OutlinedButton(onClick = onOpenAppSettings, modifier = Modifier.fillMaxWidth()) { Text("Open app settings") }
+            if (state.permissionRows.any { it.label == "Location services" && !it.ok })
+                OutlinedButton(onClick = onOpenLocationSettings, modifier = Modifier.fillMaxWidth()) { Text("Turn on Location") }
             Text(
                 "Android limits how often apps can scan Wi-Fi. TURN shows when a scan is old instead of counting it as new.",
                 style = MaterialTheme.typography.bodySmall,
@@ -186,9 +189,14 @@ fun SettingsScreen(
             ) { Text("Open diagnostics") }
         }
 
+        AdvancedSection(title = "Advanced", subtitle = "Experimental tools") {
+            SettingToggle(SHOW_AR_MAPPER, "Adds “$MAP_WITH_PHONE” to Tools and Map setup. It needs ARCore and is still experimental.",
+                state.showArMapper, onCheckedChange = { state.showArMapper = it })
+        }
+
         AdvancedSection(title = "About this build") {
             LabelValue("Application", "TURN")
-            LabelValue("Version", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+            LabelValue("Version", com.turn.fieldtest.BuildInfo.label)
             LabelValue("Package", BuildConfig.APPLICATION_ID)
             LabelValue("Storage", "On this phone only (offline database)")
         }
@@ -220,6 +228,7 @@ fun SettingsScreen(
 
 /** Title of the collapsed positioning section (tests expand it by this name). */
 internal const val POSITIONING_SETTINGS = "Positioning (advanced)"
+internal const val SHOW_AR_MAPPER = "Show AR mapper (labs)"
 
 @Composable
 private fun ModeChoice(title: String, detail: String, selected: Boolean, onClick: () -> Unit) {

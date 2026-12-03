@@ -33,6 +33,9 @@ data class TurnAppActions(
     val onRawRecordingFileSaveRequested: (String) -> Unit = {},
     val onRawRecordingShareRequested: (String) -> Unit = {},
     val onRawMarker: (String) -> Unit = {},
+    /** Android's app details page (permissions), and the Location settings page. */
+    val onOpenAppSettings: () -> Unit = {},
+    val onOpenLocationSettings: () -> Unit = {},
     val onRealSurveyStarted: (SurveyCaptureMetadata) -> Unit = {},
     val onRealSurveyFinished: () -> Unit = {},
     val onFloorLinksRefresh: () -> Unit = {},
@@ -105,6 +108,8 @@ internal fun TurnScreen(state: TurnAppState, actions: TurnAppActions, compact: B
             onSaveRawRecordingFile = actions.onRawRecordingFileSaveRequested,
             onShareRawRecording = actions.onRawRecordingShareRequested,
             onRawMarker = actions.onRawMarker,
+            onOpenAppSettings = actions.onOpenAppSettings,
+            onOpenLocationSettings = actions.onOpenLocationSettings,
         )
         TurnDestination.SURVEY -> if (state.mode == DataMode.REAL_DEVICE) com.turn.fieldtest.ui.screens.FieldSurveyScreen(state, actions) else SurveyScreen(
             state,
@@ -121,7 +126,7 @@ internal fun TurnScreen(state: TurnAppState, actions: TurnAppActions, compact: B
         )
         TurnDestination.EVALUATE -> EvaluateScreen(state, compact, actions.onCheckpointCaptured)
         TurnDestination.DATA_EXPORT -> DataExportScreen(state, compact, actions.onRealExport)
-        TurnDestination.SETTINGS -> SettingsScreen(state, compact, actions.onModeChanged)
+        TurnDestination.SETTINGS -> SettingsScreen(state, compact, actions.onModeChanged, actions.onOpenAppSettings, actions.onOpenLocationSettings)
         TurnDestination.FLOOR_LINKS -> com.turn.fieldtest.ui.screens.FloorLinksScreen(state, actions)
     }
 }
