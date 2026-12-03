@@ -48,7 +48,7 @@ internal fun CanvasAppShell(state: TurnAppState, actions: TurnAppActions) {
     }
     // Older research screens use this flag to open the section menu.
     LaunchedEffect(state.compactMenuOpen) { if (state.compactMenuOpen) state.openTools() }
-    if (state.isNavigationFullscreen) { FullscreenNavigationScreen(state); return }
+    if (state.isNavigationFullscreen) { FullscreenNavigationScreen(state, actions); return }
     val exploring = !state.toolsHome && state.destination == TurnDestination.LIVE_LOCATE
     val buildings = !state.toolsHome && state.destination == TurnDestination.VENUES
     BackHandler(enabled = state.toolsHome || (!exploring && !buildings)) {

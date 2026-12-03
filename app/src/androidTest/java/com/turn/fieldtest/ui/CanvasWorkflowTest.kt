@@ -148,6 +148,34 @@ class CanvasWorkflowTest {
         compose.onNodeWithText("End navigation").assertIsDisplayed()
     }
 
+    @Test fun reachingTheDestinationShowsTheArrivalCardAndDoneEndsNavigation() {
+        val t0 = System.currentTimeMillis()
+        val state = fixture().apply {
+            liveRunning = true; realLiveInitialized = true; realLivePosition = Offset(5f, 3f); selectedDestinationId = "lab"
+            realLiveFloorId = "canvas-f"; liveEstimateEpochMillis = t0; realLiveUncertaintyMetres = 1.0
+            routePoints = listOf(Offset(5f, 3f), Offset(15f, 3f)); remainingDistanceMetres = 10.0
+        }
+        var done = 0
+        compose.setContent { TurnApp(state, TurnAppActions(onArrivalDone = {
+            done++; state.liveRunning = false; state.selectedDestinationId = null; state.resetArrival() })) }
+        compose.onNodeWithText("Continue 10 m").assertIsDisplayed()
+        fun estimateAt(point: Offset, at: Long) = compose.runOnIdle {
+            state.realLivePosition = point; state.liveEstimateEpochMillis = at
+            state.checkArrival("lab", "Lab 1", "Floor 4", "canvas-f", Offset(15f, 3f), null, at)
+        }
+        assertNull(estimateAt(Offset(5f, 3f), t0))
+        // One update on the destination is not yet arrival; the second one is.
+        assertNull(estimateAt(Offset(14f, 3f), t0 + 1_000))
+        assertNotNull(estimateAt(Offset(15f, 3f), t0 + 2_000))
+        compose.onAllNodesWithText("You've arrived at Lab 1").onFirst().assertIsDisplayed()
+        compose.onNodeWithText("Continue 10 m").assertDoesNotExist()
+        compose.runOnIdle { assertTrue(state.routePoints.isEmpty()) }
+        compose.onNodeWithText("Navigate somewhere else").assertExists()
+        compose.onNodeWithText("Done").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(1, done); assertFalse(state.liveRunning); assertNull(state.arrival) }
+        compose.onNodeWithText("You've arrived at Lab 1").assertDoesNotExist()
+    }
+
     @Test fun staleOrLastKnownPositionGivesNoTurnInstructionsButKeepsTheDestination() {
         val state = fixture().apply {
             liveRunning = true; realLiveInitialized = true; realLivePosition = Offset(5f, 3f); selectedDestinationId = "lab"

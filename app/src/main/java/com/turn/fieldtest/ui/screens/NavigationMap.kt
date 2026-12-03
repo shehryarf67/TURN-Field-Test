@@ -335,6 +335,11 @@ internal fun NavigationMap(
                         val selected = poi.id == state.selectedDestinationId
                         // Entrance dots: sized in dp on the vector map, in pixels on the older research maps.
                         val unit = if (vectorRooms) density.density * 0.6f else 1f
+                        // Arrived here: a mint halo marks the destination pin.
+                        if (selected && state.arrival?.destinationId == poi.id) {
+                            drawCircle(TurnMint.copy(alpha = 0.3f), 20f * unit / zoom, p)
+                            drawCircle(TurnMint, 20f * unit / zoom, p, style = Stroke(3f * unit / zoom))
+                        }
                         drawCircle(Color.White, (if (selected) 8f else 6f) * unit / zoom, p)
                         drawCircle(if (selected) TurnBlue else palette.primary, (if (selected) 6f else 4f) * unit / zoom, p)
                         if (poi.id !in labelledRooms) label(poi.name, p, Color.White, priority = selected)

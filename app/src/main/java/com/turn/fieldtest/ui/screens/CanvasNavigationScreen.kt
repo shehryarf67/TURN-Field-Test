@@ -347,6 +347,7 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
                         else Icon(Icons.Outlined.MyLocation, null, Modifier.size(26.dp))
                         Column(Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite }) {
                             Text(when {
+                                state.arrival != null -> com.turn.fieldtest.ui.arrivedText(state.arrival!!.name)
                                 instruction != null -> "Continue %.0f m".format(instruction.distanceMetres)
                                 state.liveStarting -> "Starting…"
                                 state.liveRunning && state.floorChangePending -> if (state.floorHoldActive) AT_STAIRS_TEXT else CLIMBING_STAIRS_TEXT
@@ -435,7 +436,9 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
                 .verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 PermissionNoticeCard(state, com.turn.fieldtest.platform.permissions.PermissionSource.NAVIGATION,
                     actions.onOpenAppSettings, actions.onOpenLocationSettings)
-                if (live) LiveCard(state, selectedName, confidence, age, busy, onDirection = { sheet = "direction" },
+                val arrival = state.arrival
+                if (live && arrival != null) ArrivalCard(arrival, actions.onArrivalDone, actions.onNavigateSomewhereElse)
+                else if (live) LiveCard(state, selectedName, confidence, age, busy, onDirection = { sheet = "direction" },
                     onDestination = { openDestinations() }, onStop = actions.onRealLiveToggled,
                     onImHere = { state.pickingHere = true; sheetCollapsed = true; sheetDrag = maxSheetDrag },
                     onMarker = actions.onRawMarker, onFloorPicked = actions.onLiveFloorPicked, now = now,
@@ -749,7 +752,7 @@ private fun LiveCard(state: TurnAppState, destination: String?, confidence: Stri
         }
     }
     if (state.rawRecording) LiveMarkerStrip(state, onMarker, onHold)
-    if (state.destinationReached) Text("You have arrived", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary,
+    if (state.destinationReached) Text(state.routeStatus, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary,
         fontWeight = FontWeight.Bold)
     if (!state.realLiveInitialized || state.realWifiIssue != null || state.liveCloseFailed)
         Text(state.realWifiIssue ?: state.realLiveStatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)

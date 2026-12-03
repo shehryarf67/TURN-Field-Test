@@ -64,6 +64,10 @@ data class TurnAppActions(
     val onMagneticWalkCancelled: () -> Unit = {},
     val onRealHeadingAligned: (Double) -> Unit = {},
     val onRealLiveToggled: () -> Unit = {},
+    /** Arrival card "Done": navigation ends. */
+    val onArrivalDone: () -> Unit = {},
+    /** Arrival card "Navigate somewhere else": the destination is cleared, live tracking keeps running. */
+    val onNavigateSomewhereElse: () -> Unit = {},
     val onRealLiveScanRequested: () -> Unit = {},
     val onRealLiveRelocalizationRequested: () -> Unit = {},
     /** "I'm here" during navigation: the map point where the user says they are standing. */

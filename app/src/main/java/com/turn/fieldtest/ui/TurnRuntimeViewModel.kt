@@ -1818,6 +1818,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
 
     private fun beginRealLive() {
         if (appState.activeProject == null || appState.projectBusy || appState.startupLoading) return
+        arrivalAutoEnd?.cancel(); appState.resetArrival()
         val context = activeContext
         if (appState.sessionLocked || activePositioningSession != null) {
             appState.realLiveStatus = "Previous session is still closing; try again after it stops"
@@ -3064,6 +3065,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         if (activePositioningSession == null) return
         liveScanJob?.cancel()
         liveScanJob = null
+        arrivalAutoEnd?.cancel(); appState.resetArrival()
         appState.liveRunning = false
         appState.realLiveStatus = reason
         appState.headingChoiceConfirmed = false
@@ -3317,7 +3319,39 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         updateRoute()
     }
 
+    /** Arrival card "Done" (or 30 s untouched): navigation ends and the destination is cleared. */
+    fun finishArrival() {
+        arrivalAutoEnd?.cancel()
+        val name = appState.arrival?.name ?: return
+        appState.selectedDestinationId = null; appState.liveDestination = null; appState.resetArrival()
+        viewModelScope.launch { eventMutex.withLock { finishActiveLive("Arrived at $name · navigation ended") } }
+    }
+
+    /** Arrival card "Navigate somewhere else": the destination goes, live tracking keeps running. */
+    fun navigateSomewhereElse() {
+        arrivalAutoEnd?.cancel()
+        selectNavigationDestination(null)
+        appState.routeStatus = "Choose a destination"
+    }
+
+    private var arrivalAutoEnd: Job? = null
+
+    /** Logs a newly detected arrival (session events, raw recording) and ends navigation after 30 s untouched. */
+    private fun onArrived(arrival: ArrivalUi, floorId: String?) {
+        val now = System.currentTimeMillis()
+        floorCoordinator?.onArrival(arrival.name, floorId, android.os.SystemClock.elapsedRealtimeNanos())
+        drainFloorEvents()
+        rawRecorder?.let { r -> recordRaw { r.marker("ARRIVED_DESTINATION: ${arrival.name}", now) } }
+        android.util.Log.i("TURN", "ARRIVED_DESTINATION ${arrival.name} (${arrival.floorName ?: floorId})")
+        arrivalAutoEnd?.cancel()
+        arrivalAutoEnd = viewModelScope.launch {
+            delay(com.turn.fieldtest.core.ArrivalDetector.AUTO_END_MILLIS)
+            if (appState.arrival == arrival) finishArrival()
+        }
+    }
+
     fun selectNavigationDestination(id: String?) {
+        arrivalAutoEnd?.cancel(); appState.resetArrival()
         appState.selectedDestinationId = id
         if (appState.liveRunning && floorCoordinator != null) {
             val context = appState.activeProject
@@ -3331,6 +3365,8 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
 
     private fun updateRoute() {
         val destination = appState.selectedDestinationId ?: return
+        // Arrived: no route, no guidance and no re-route (even walking away) until the user taps the card.
+        if (appState.arrival != null) return
         val position = appState.realLivePosition
         if (!appState.liveRunning || !appState.realLiveInitialized || position == null) {
             appState.clearRoute(); appState.routeStatus = "Initialize a position to calculate a route"; return
@@ -3355,18 +3391,22 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         // Step-free applies on this floor too, including every reroute (D1).
         val found = sameFloorRoute(graph, MetricPoint(position.x.toDouble(), position.y.toDouble()), node.id, appState.stepFreeRouting)
         val route = found.route
+        val name = appState.destinations.firstOrNull { it.id == destination }?.name ?: appState.liveDestination?.name ?: "this place"
+        // Single-floor sessions track only the open floor, which is the destination's.
+        val destinationFloorId = if (floorCoordinator == null) appState.realLiveFloorId else node.floorId
+        appState.checkArrival(destination, name, if (floorCoordinator != null) sessionFloorName(destinationFloorId) else appState.floorName,
+            destinationFloorId, node.point.toUiOffset(), route?.distanceMetres, System.currentTimeMillis())
+            ?.let { onArrived(it, destinationFloorId); return }
+        if (appState.destinationReached) return
         if (route == null) {
             appState.clearRoute()
-            val name = appState.destinations.firstOrNull { it.id == destination }?.name ?: appState.liveDestination?.name ?: "this place"
             appState.routeStatus = if (found.stepFreeBlocked) noStepFreeRouteText(name)
                 else "No walkable route from here. Check the paths in Map setup, or find your position again."
             return
         }
         appState.routePoints = route.points.map { it.toUiOffset() }
         appState.remainingDistanceMetres = route.distanceMetres
-        appState.destinationReached = route.distanceMetres <= 1.5 && appState.realLiveConfidence >= 0.35 &&
-            (appState.realLiveUncertaintyMetres ?: Double.POSITIVE_INFINITY) <= 3.0
-        appState.routeStatus = if (appState.destinationReached) "Destination reached" else if (appState.realLiveConfidence < 0.35)
+        appState.routeStatus = if (appState.realLiveConfidence < 0.35)
             "Route available · position uncertain" else "Follow the blue route"
     }
 
@@ -3378,6 +3418,8 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         val result = if (fromFloorId == null || building == null) MultiFloorRouteResult.Unreachable(RouteFailure.NO_FLOOR_LINK)
             else routeToPlace(sessionRouter, building.floorIds, sessionGraphs, fromFloorId, start, destination.id, destination.floorId,
                 appState.stepFreeRouting)
+        // Another floor never arrives, but it is navigation time: a later start on the destination floor is not "already there".
+        appState.checkArrival(destination.id, destination.name, floorName, destination.floorId, null, null, System.currentTimeMillis())
         when (result) {
             is MultiFloorRouteResult.Found -> {
                 val route = FloorRouteUi(result.route, destination.id, destination.floorId, destination.name, building!!.names)

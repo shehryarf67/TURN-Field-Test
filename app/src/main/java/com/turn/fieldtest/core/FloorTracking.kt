@@ -34,6 +34,8 @@ enum class FloorTrackingEventType {
     WIFI_CROSS_FLOOR_RELOCALIZATION, WIFI_CROSS_FLOOR_DEFERRED, WIFI_CROSS_FLOOR_VETOED, BAROMETER_HEALTH,
     /** The building presence check decided you left the building (position paused) or came back. */
     PRESENCE_LOST, PRESENCE_RESTORED,
+    /** Navigation reached its destination (ArrivalDetector); detail names the place. */
+    ARRIVED_DESTINATION,
 }
 
 /** One coordinator event; the fields mirror the floor_transition_events columns (see FloorEventLog). */
@@ -179,6 +181,12 @@ class FloorTrackingCoordinator(
         if (change.state == PresenceState.CHECKING) return
         emit(if (change.state == PresenceState.OUT_OF_BUILDING) FloorTrackingEventType.PRESENCE_LOST else FloorTrackingEventType.PRESENCE_RESTORED,
             nowNanos, detail = change.reason)
+    }
+
+    /** Logs that navigation reached [destination] on [floorId] (the floor itself is untouched). */
+    fun onArrival(destination: String, floorId: String?, nowNanos: Long) {
+        see(nowNanos)
+        emit(FloorTrackingEventType.ARRIVED_DESTINATION, nowNanos, toFloorId = floorId, detail = destination)
     }
 
     /** The confirmed floor (what the display shows). */

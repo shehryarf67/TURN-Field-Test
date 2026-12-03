@@ -22,9 +22,15 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import com.turn.fieldtest.ui.NavigationViewOrientation
 import com.turn.fieldtest.ui.TurnAppState
 import kotlinx.coroutines.delay
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 
 @Composable
-fun FullscreenNavigationScreen(state: TurnAppState) {
+fun FullscreenNavigationScreen(state: TurnAppState, actions: com.turn.fieldtest.ui.TurnAppActions = com.turn.fieldtest.ui.TurnAppActions()) {
     BackHandler { state.navigationFullscreen = false }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(state.liveRunning) {
@@ -95,6 +101,36 @@ fun FullscreenNavigationScreen(state: TurnAppState) {
                         NavigationViewOrientation.LANDSCAPE -> "Landscape"
                     }) })
             }
+        }
+        state.arrival?.let { arrival ->
+            com.turn.fieldtest.ui.components.PremiumCard(Modifier.align(if (landscape) Alignment.BottomStart else Alignment.BottomCenter)
+                .windowInsetsPadding(WindowInsets.safeDrawing).padding(12.dp).then(if (landscape) Modifier.width(340.dp) else Modifier.fillMaxWidth()),
+                color = TurnColors.current.raised, elevation = Elevation.floating) {
+                ArrivalCard(arrival, actions.onArrivalDone, actions.onNavigateSomewhereElse)
+            }
+        }
+    }
+}
+
+/** "You've arrived at …" with the floor, Done and "Navigate somewhere else" (explore sheet and full screen). */
+@Composable
+internal fun ArrivalCard(arrival: com.turn.fieldtest.ui.ArrivalUi, onDone: () -> Unit, onElsewhere: () -> Unit) {
+    val haptics = com.turn.fieldtest.ui.components.rememberHaptics()
+    // Once when it is detected, not again when the card reappears (e.g. leaving full screen).
+    LaunchedEffect(arrival) { if (System.currentTimeMillis() - arrival.atEpochMillis < 2_000L) haptics.confirm() }
+    Column(Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Assertive }, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            com.turn.fieldtest.ui.components.IconChip(Icons.Outlined.CheckCircle, color = com.turn.fieldtest.ui.theme.TurnMint, size = 40.dp)
+            Column(Modifier.weight(1f)) {
+                Text(com.turn.fieldtest.ui.arrivedText(arrival.name), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                arrival.floorName?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            }
+        }
+        com.turn.fieldtest.ui.components.PrimaryButton(onClick = onDone, modifier = Modifier.fillMaxWidth()) {
+            Text("Done", fontWeight = FontWeight.Bold)
+        }
+        com.turn.fieldtest.ui.components.SecondaryButton(onClick = onElsewhere, modifier = Modifier.fillMaxWidth()) {
+            Text("Navigate somewhere else")
         }
     }
 }

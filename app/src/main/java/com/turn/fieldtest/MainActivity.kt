@@ -219,6 +219,8 @@ class MainActivity : ComponentActivity() {
                     onRealExport = runtimeViewModel::exportRealData,
                     onMapSaved = runtimeViewModel::savePilotMap,
                     onDestinationSelected = runtimeViewModel::selectNavigationDestination,
+                    onArrivalDone = runtimeViewModel::finishArrival,
+                    onNavigateSomewhereElse = runtimeViewModel::navigateSomewhereElse,
                     onProjectCreated = runtimeViewModel::createProject,
                     onProjectOpened = runtimeViewModel::openProject,
                     onMapDeleted = runtimeViewModel::deleteSavedMap,

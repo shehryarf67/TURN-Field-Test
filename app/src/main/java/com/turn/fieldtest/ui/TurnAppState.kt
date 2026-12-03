@@ -83,7 +83,11 @@ class TurnAppState {
     var routePoints by mutableStateOf<List<Offset>>(emptyList())
     var remainingDistanceMetres by mutableStateOf<Double?>(null)
     var routeStatus by mutableStateOf("Choose a destination after initializing your position")
+    /** Navigation started at the destination: "You're already at …" (ArrivalDetector), no guidance. */
     var destinationReached by mutableStateOf(false)
+    /** The arrival card while navigation waits for Done or "Navigate somewhere else" (null on the way). */
+    var arrival by mutableStateOf<ArrivalUi?>(null)
+    internal val arrivalDetector = com.turn.fieldtest.core.ArrivalDetector()
     var debugOverlays by mutableStateOf(false)
     var manualStartPoint by mutableStateOf<Offset?>(null)
     /** A direction picked from a location must be chosen again if that location changes. */

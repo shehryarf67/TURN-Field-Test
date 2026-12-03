@@ -168,6 +168,9 @@ the opposite way to the phone, stop, flip the switch and start again.
 - Routes are string-pulled after routing: the drawn line, the turn instructions and the distance left follow straight
   wall-free lines (0.5 m from walls) instead of zigzagging between door nodes on both corridor walls. Link ends, the
   start and the destination are kept, and step-free routes never cut across a path with steps.
+- Arrival: on the destination floor, within 3 m of it (up to 5 m when the cloud is wide) or with ≤ 3 m of route left,
+  for 2 fresh updates or 2 s, guidance stops, the pin turns mint and "You've arrived at …" offers Done or "Navigate
+  somewhere else" (auto-ends after 30 s; logged as ARRIVED_DESTINATION). **Test it:** walk to a place and check it ends.
 - A partly recorded spot resumes its own session (its scans are kept). A spot with only partial or failed recordings
   can be removed in Map setup.
 - *Record Wi-Fi* shows "C-F3: 5/5 spots recorded (+2 optional)" and a building summary, so you can see when the whole
