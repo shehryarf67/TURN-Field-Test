@@ -1,6 +1,8 @@
 package com.turn.fieldtest.ui.screens
 
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -98,7 +100,7 @@ fun ProjectsScreen(state: TurnAppState, actions: TurnAppActions) {
             }
             // With no saved buildings there is nothing to replace, so the option is not offered.
             if (importInto == null && buildings.isNotEmpty()) {
-                Row(verticalAlignment=Alignment.CenterVertically) {Checkbox(replaceOld,{replaceOld=it});Text("Replace all existing maps and fingerprints")}
+                Row(Modifier.fillMaxWidth().toggleable(value=replaceOld,role=Role.Checkbox,onValueChange={replaceOld=it}),verticalAlignment=Alignment.CenterVertically) {Checkbox(replaceOld,null);Text("Replace all existing maps and fingerprints")}
                 if(replaceOld) Text("This also deletes linked survey/positioning recordings and AR drafts on this device. Export anything you want to keep first.",color=MaterialTheme.colorScheme.error)
             } else if (importInto != null) Text("Other floors, fingerprints and recordings are kept. Floors stay separate until stairs and lifts are linked.",
                 style = MaterialTheme.typography.bodySmall)
