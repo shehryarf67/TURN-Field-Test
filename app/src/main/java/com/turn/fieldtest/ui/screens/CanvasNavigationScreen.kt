@@ -57,6 +57,12 @@ import com.turn.fieldtest.ui.sameFloorRoute
 import com.turn.fieldtest.ui.noStepFreeRouteText
 import com.turn.fieldtest.ui.guidanceReady
 import com.turn.fieldtest.ui.FINDING_POSITION_TEXT
+import com.turn.fieldtest.ui.AT_STAIRS_TEXT
+import com.turn.fieldtest.ui.CLIMBING_STAIRS_TEXT
+import com.turn.fieldtest.ui.HEADING_CHECK_HINT
+import com.turn.fieldtest.ui.headingCheckHintVisible
+import com.turn.fieldtest.ui.wifiThinksText
+import com.turn.fieldtest.ui.viewingFloorBannerText
 import com.turn.fieldtest.ui.floorTrackingOffRouteText
 import com.turn.fieldtest.ui.otherFloorPlaceGroups
 import com.turn.fieldtest.ui.model.TurnDestination
@@ -288,7 +294,7 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
             haptics.tick()
             scope.launch { animate(sheetDrag, if (collapse) maxSheetDrag else 0f, animationSpec = spring(dampingRatio = 0.85f, stiffness = 500f)) { v, _ -> sheetDrag = v } }
         }
-        val noticeShown = state.liveRunning && (state.pickingHere || state.liveOffMap || state.floorLinkNotice != null)
+        val noticeShown = state.liveRunning && (state.pickingHere || state.liveOffMap || state.floorLinkNotice != null || state.viewingFloorId != null)
         val topInset = if (live) (if (floorBanner || connectorBanner != null || noticeShown) 168.dp else 104.dp) else if (state.pickingStart || state.pickingHeading) 76.dp else 124.dp
         val mapInsets = if (landscape) PaddingValues(start = cardWidth + 16.dp, top = topInset, end = 8.dp, bottom = 8.dp)
             else PaddingValues(top = topInset, bottom = cardHeight + 8.dp, start = 8.dp, end = 8.dp)
@@ -330,6 +336,7 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
                             Text(when {
                                 instruction != null -> "Continue %.0f m".format(instruction.distanceMetres)
                                 state.liveStarting -> "Starting…"
+                                state.liveRunning && state.floorChangePending -> if (state.floorHoldActive) AT_STAIRS_TEXT else CLIMBING_STAIRS_TEXT
                                 !state.realLiveInitialized -> "Finding your position"
                                 state.liveRunning && selectedName != null && !guidance -> FINDING_POSITION_TEXT
                                 selected == null -> "Showing your position"
@@ -344,7 +351,10 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
                 val tracking = state.liveFloorTracking
                 val presence = state.presenceBanner
                 val linkNotice = state.floorLinkNotice
-                if (state.pickingHere && state.liveRunning) LiveNoticeBanner(IM_HERE_PROMPT, "Cancel") { state.pickingHere = false }
+                val viewing = state.viewingFloorId?.takeIf { state.liveRunning }
+                if (viewing != null && tracking != null) LiveNoticeBanner(viewingFloorBannerText(
+                    tracking.sessionFloors.firstOrNull { it.id == viewing }?.name ?: viewing, tracking.floorName), "Back") { actions.onLiveFloorViewed(tracking.floorId) }
+                else if (state.pickingHere && state.liveRunning) LiveNoticeBanner(IM_HERE_PROMPT, "Cancel") { state.pickingHere = false }
                 else if (presence != null) PresenceBanner(presence, state.outOfBuilding, actions.onPresenceConfirmed, actions.onRealLiveRelocalizationRequested)
                 else if (state.liveOffMap && state.liveRunning) LiveNoticeBanner(OFF_MAP_NOTICE, IM_HERE) { state.pickingHere = true }
                 else if (floorBanner && tracking != null) LiveFloorBanner(tracking, actions.onRealLiveRelocalizationRequested)
@@ -415,7 +425,9 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
                 if (live) LiveCard(state, selectedName, confidence, age, busy, onDirection = { sheet = "direction" },
                     onDestination = { openDestinations() }, onStop = actions.onRealLiveToggled,
                     onImHere = { state.pickingHere = true; sheetCollapsed = true; sheetDrag = maxSheetDrag },
-                    onMarker = actions.onRawMarker, onFloorPicked = actions.onLiveFloorPicked)
+                    onMarker = actions.onRawMarker, onFloorPicked = actions.onLiveFloorPicked, now = now,
+                    onFloorViewed = actions.onLiveFloorViewed, onPromptFloor = actions.onFloorPromptAnswered,
+                    onPromptSame = actions.onFloorPromptSameFloor, onHold = actions.onFloorHoldMarker)
                 else {
                     Text("Plan your route", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     FromToCard(
@@ -570,7 +582,13 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
                     }
                     Text(state.realHeadingStatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                     routeProblem?.takeIf { !state.liveRunning }?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                    if (!state.liveRunning) Button(onClick = { startAttempted = true; sheet = null; actions.onRealLiveToggled() },
+                    // With "Set map direction" done, the compass gives the start direction; the declared one overrides it.
+                    if (!state.liveRunning && state.mapNorthOffset != null) Button(
+                        onClick = { state.startWithCompass = true; startAttempted = true; sheet = null; actions.onRealLiveToggled() },
+                        enabled = canStart, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp), shape = CircleShape) {
+                        Text("Go · direction from the compass", fontWeight = FontWeight.Bold)
+                    }
+                    if (!state.liveRunning) Button(onClick = { state.startWithCompass = false; startAttempted = true; sheet = null; actions.onRealLiveToggled() },
                         enabled = canStart && state.headingChoiceConfirmed, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
                         shape = CircleShape) { Text("I'm facing this way · Go", fontWeight = FontWeight.Bold) }
                     else Button(onClick = { sheet = null }, modifier = Modifier.fillMaxWidth(), shape = CircleShape) { Text("Done") }
@@ -595,6 +613,7 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
                         Text(state.realLiveRecordingStatus, style = MaterialTheme.typography.bodySmall)
                     }
                     StepFreeRouteOption(state)
+                    MapDirectionSection(state, live, actions.onSetMapDirection)
                     HorizontalDivider()
                     Text("Advanced", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     Text("For testing how tracking works. Settings that affect a recording can't change while navigating.",
@@ -623,15 +642,24 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
                         Switch(state.magneticCorrectionsEnabled, { state.magneticCorrectionsEnabled = it }, enabled = !live,
                             modifier = Modifier.semantics { contentDescription = "Magnetic corrections" })
                     }
-                    // Per floor; on by default for the C block floors, whose drawings have left and right swapped.
+                    // Per floor; off by default (only an explicit choice turns it on).
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("Mirror left/right")
-                            Text("Swaps the dot's left and right turns on this floor (on for C block). Flip it if turning left moves the dot right.",
+                            Text("Swaps the dot's left and right turns on this floor (off by default). Flip it only if turning on the spot turns the arrow the other way.",
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Switch(state.floorMirrored, { state.floorMirrored = it }, enabled = !live,
                             modifier = Modifier.semantics { contentDescription = "Mirror left/right" })
+                    }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Show Wi-Fi estimate")
+                            Text("A hollow \"Wi-Fi\" marker where the latest scan puts you", style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(state.showWifiEstimate, { state.showWifiEstimate = it },
+                            modifier = Modifier.semantics { contentDescription = "Show Wi-Fi estimate" })
                     }
                     FloorTrackingOptions(state, live)
                     // The source switches live in Diagnostics (locked while a session runs); this only names them and links there.
@@ -649,7 +677,9 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
 @Composable
 @OptIn(ExperimentalLayoutApi::class)
 private fun LiveCard(state: TurnAppState, destination: String?, confidence: String, age: Long?, busy: Boolean,
-    onDirection: () -> Unit, onDestination: () -> Unit, onStop: () -> Unit, onImHere: () -> Unit, onMarker: (String) -> Unit = {}, onFloorPicked: (String) -> Unit = {}) {
+    onDirection: () -> Unit, onDestination: () -> Unit, onStop: () -> Unit, onImHere: () -> Unit, onMarker: (String) -> Unit = {}, onFloorPicked: (String) -> Unit = {},
+    now: Long = System.currentTimeMillis(), onFloorViewed: (String) -> Unit = {}, onPromptFloor: (String) -> Unit = {},
+    onPromptSame: () -> Unit = {}, onHold: (com.turn.fieldtest.core.ConnectorKind, Boolean) -> Unit = { _, _ -> }) {
     val (pill, pillColor) = when {
         state.liveStarting -> "Starting" to TurnAmber
         !state.realLiveInitialized -> "Locating" to TurnAmber
@@ -670,7 +700,7 @@ private fun LiveCard(state: TurnAppState, destination: String?, confidence: Stri
                 Text(pill, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = pillText)
             }
         }
-        state.liveFloorTracking?.let { Spacer(Modifier.width(6.dp)); FloorChip(it, onFloorPicked) }
+        state.liveFloorTracking?.let { Spacer(Modifier.width(6.dp)); FloorChip(it, onFloorPicked, onFloorViewed, state.activeProject?.floorId) }
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (destination != null) RouteStat(state.remainingDistanceMetres?.let { "%.0f m".format(it) } ?: "–",
@@ -680,6 +710,16 @@ private fun LiveCard(state: TurnAppState, destination: String?, confidence: Stri
     }
     // Phase 3: the legs of a route to another floor; the confirmed floor's leg is bold and moves on with it.
     state.liveFloorRoute?.let { FloorLegList(floorLegRows(it, state.activeProject?.floorId)) }
+    if (headingCheckHintVisible(state.liveStartedEpochMillis, now))
+        Text(HEADING_CHECK_HINT, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+    state.floorPrompt?.let { FloorPromptCard(it, onPromptFloor, onPromptSame) }
+    if (state.floorChangePending) FloorQuickPick(state, onFloorPicked)
+    if (state.liveFloorTracking != null) {
+        val names: (String) -> String = { id -> state.liveFloorTracking?.sessionFloors?.firstOrNull { it.id == id }?.name ?: id }
+        val thinks = wifiThinksText(state.wifiGhost, state.activeProject?.floorId, now, names)
+        FloorDiagnosticsLines(state, thinks, state.wifiGhost?.floorId, onFloorPicked)
+    }
+    if (state.nearStairsOrLift && !state.rawRecording) FloorHoldChips(onHold)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         TextButton(onClick = onDestination, contentPadding = PaddingValues(0.dp)) {
             Icon(Icons.Outlined.Place, null); Spacer(Modifier.width(6.dp)); Text(if (destination == null) "Choose destination" else "Change destination")
@@ -689,7 +729,7 @@ private fun LiveCard(state: TurnAppState, destination: String?, confidence: Stri
             Icon(Icons.Outlined.TouchApp, null); Spacer(Modifier.width(6.dp)); Text(IM_HERE)
         }
     }
-    if (state.rawRecording) LiveMarkerStrip(state, onMarker)
+    if (state.rawRecording) LiveMarkerStrip(state, onMarker, onHold)
     if (state.destinationReached) Text("You have arrived", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary,
         fontWeight = FontWeight.Bold)
     if (!state.realLiveInitialized || state.realWifiIssue != null || state.liveCloseFailed)
@@ -709,7 +749,8 @@ private fun LiveCard(state: TurnAppState, destination: String?, confidence: Stri
  * tap buzzes and the line below names what was marked, with the floor as the user knows it.
  */
 @Composable
-private fun LiveMarkerStrip(state: TurnAppState, onMarker: (String) -> Unit) {
+private fun LiveMarkerStrip(state: TurnAppState, onMarker: (String) -> Unit,
+    onHold: (com.turn.fieldtest.core.ConnectorKind, Boolean) -> Unit = { _, _ -> }) {
     val haptics = rememberHaptics()
     val markers = com.turn.fieldtest.platform.sensors.TraceMarkers
     val stairs = com.turn.fieldtest.core.ConnectorKind.STAIRS
@@ -717,6 +758,7 @@ private fun LiveMarkerStrip(state: TurnAppState, onMarker: (String) -> Unit) {
     val venueId = state.activeProject?.venueId
     val floors = state.projects.filter { it.venueId == venueId }.sortedByDescending { it.floorLevel }
         .mapNotNull { f -> runCatching { markers.arrived(f.floorId) }.getOrNull()?.let { "Arrived on ${f.floorName}" to it } }
+    val holdFor = mapOf("Stairs ↑" to (stairs to true), "Stairs ↓" to (stairs to false), "Lift ↑" to (lift to true), "Lift ↓" to (lift to false))
     val chips = listOf(
         "Stairs ↑" to markers.verticalStart(stairs, up = true), "Stairs ↓" to markers.verticalStart(stairs, up = false),
         "Lift ↑" to markers.verticalStart(lift, up = true), "Lift ↓" to markers.verticalStart(lift, up = false),
@@ -727,7 +769,11 @@ private fun LiveMarkerStrip(state: TurnAppState, onMarker: (String) -> Unit) {
             color = TurnColors.current.danger)
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             chips.forEach { (label, text) ->
-                androidx.compose.material3.AssistChip(onClick = { haptics.confirm(); onMarker(text) }, label = { Text(label, maxLines = 1) })
+                androidx.compose.material3.AssistChip(onClick = {
+                    haptics.confirm(); onMarker(text)
+                    // Stairs/Lift chips also start the floor-change hold in that direction.
+                    holdFor[label]?.let { (kind, up) -> onHold(kind, up) }
+                }, label = { Text(label, maxLines = 1) })
             }
         }
         state.rawMarkerFeedback?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary,

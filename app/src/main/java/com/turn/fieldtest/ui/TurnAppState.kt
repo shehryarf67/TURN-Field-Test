@@ -639,6 +639,38 @@ class TurnAppState {
     var floorMirrored: Boolean
         get() = activeProject?.floorId?.let { mirrorOverrides[it] } ?: floorMirrorDefault
         set(value) { activeProject?.floorId?.let { mirrorOverrides = mirrorOverrides + (it to value) } }
+    /** "Set map direction": per building (venue id), the compass azimuth of map-up in radians (saved). */
+    var mapNorthOffsets by mutableStateOf<Map<String, Double>>(emptyMap())
+    /** The open building's map direction, or null before "Set map direction". */
+    val mapNorthOffset: Double? get() = activeProject?.venueId?.let { mapNorthOffsets[it] }
+    /** Latest absolute compass azimuth (degrees, clockwise from north) and its accuracy (SensorManager status 0–3). */
+    var compassAzimuthDegrees by mutableStateOf<Double?>(null)
+    var compassAccuracy by mutableIntStateOf(0)
+    var mapDirectionBusy by mutableStateOf(false)
+    var mapDirectionStatus by mutableStateOf<String?>(null)
+    /** The next Start uses the compass and the map direction (false: the declared direction, as an override). */
+    var startWithCompass by mutableStateOf(true)
+    /** When the live session started (for the 10 s "turn on the spot" hint). */
+    var liveStartedEpochMillis by mutableStateOf<Long?>(null)
+    /** Live card diagnostics (no barometer): "Wi-Fi floor vote: …" and "stairs cue: …". */
+    var wifiFloorVoteText by mutableStateOf<String?>(null)
+    var floorCueText by mutableStateOf<String?>(null)
+    /** A stairs/lift cue or the floor-change hold is active: "Climbing stairs… confirming floor by Wi-Fi". */
+    var floorChangePending by mutableStateOf(false)
+    var floorHoldActive by mutableStateOf(false)
+    /** "Did you change floors?": the floors the link connects (Up/Down order), or null. */
+    var floorPrompt by mutableStateOf<FloorPromptUi?>(null)
+    /** The estimate is within the hold radius of a stairs or lift link: the card shows Stairs/Lift ↑↓ chips. */
+    var nearStairsOrLift by mutableStateOf(false)
+    /** The latest fresh Wi-Fi match (the "Wi-Fi" ghost marker) and the floor Wi-Fi votes for. */
+    var wifiGhost by mutableStateOf<WifiGhost?>(null)
+    /** "Show Wi-Fi estimate" (map options): the hollow Wi-Fi marker while navigating. On for the field test. */
+    var showWifiEstimate by mutableStateOf(true)
+    /** While live: the floor the user is deliberately viewing when it differs from the tracked floor, else null. */
+    var viewingFloorId by mutableStateOf<String?>(null)
+    /** Wi-Fi self-test result (Record Wi-Fi ⋮ and Diagnostics), or null before a run. */
+    var wifiSelfTestText by mutableStateOf<String?>(null)
+    var wifiSelfTestBusy by mutableStateOf(false)
     var magneticSensorStatus by mutableStateOf("Magnetometer not checked yet")
     var realMagneticStatus by mutableStateOf("Magnetic corrections not used yet")
     var realMagneticAppliedSteps by mutableIntStateOf(0)

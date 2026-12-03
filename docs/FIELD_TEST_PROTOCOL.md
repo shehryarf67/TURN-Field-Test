@@ -29,9 +29,23 @@ The same list is on *Tools → Link floors* (C block test checklist card).
    Then *Record Wi-Fi*: 15 spots × 6 scans per floor, about 15 minutes per floor with scan throttling off. After each spot the next required spot
    is selected; walk there and tap *I'm at … · Start*. To place spots by hand, turn on *Add spot* first (and *Edit
    outline* before changing the walkable area), so a stray tap never changes the map.
+   **After surveying, run the Wi-Fi self-test** (*Record Wi-Fi ⋮ → Wi-Fi self-test*, or *Diagnostics → Wi-Fi
+   self-test*). It holds out each recorded scan in turn and matches it against the rest with the live matcher, then
+   reports per floor the floor-ID accuracy, how often the scan's own spot came first, and the median and 90% position
+   error, plus the spot pairs that look alike ("RP-03 ↔ RP-07 look alike") and a verdict ("Floor ID good (≥90%) ·
+   Position ~4 m"). Floor ID below 90% on a floor: add or redo spots there before testing floor changes.
 4. **Confirm the estimated landings on site.** Walk to each, adjust with *Edit* if needed, then *Confirm position*
    (this drops "estimated" from the name).
-5. **Test each source alone** (matrix below), with raw recording and markers on.
+5. **Set map direction (once per building, before navigating).** *Explore → Map options → Map direction → Set map
+   direction*. Stand in a corridor, face the TOP of the map (e.g. toward Stairs 1 on C-F3), hold the phone flat in
+   front of you and tap Set; hold still for 2 s. The compass accuracy is shown; if it says low, move away from metal,
+   wave the phone in a figure-8 and set it again. The C block floors share one value. Afterwards the direction sheet
+   offers *Go · direction from the compass*: the start direction comes from the compass, so you do not declare one
+   (*I'm facing this way · Go* still uses your declared direction, as an override). A small N/E/S/W rose shows on the
+   map.
+6. **Turn-on-the-spot check (every start).** For the first 10 s the live card says "Turn on the spot: the arrow should
+   turn the same way. If not, use Mirror left/right." Turn left and right on the spot: the arrow must follow.
+7. **Test each source alone** (matrix below), with raw recording and markers on.
 
 The screen stays on while navigation or a recording runs, so the phone does not lock mid-course. If the start status
 says "N links off: …" or a banner says a floor change was not followed, it names the link and why (switched off, not
@@ -79,11 +93,39 @@ never does. *Map options → Floor sources → Wi-Fi* off turns this off. If the
 *I'm on C-F4*: the dot moves to that floor's nearest link landing (or, with none close, asks you to tap *I'm here*);
 logged as "Manual". Expect the floor to change one or two scans (30–60 s) after you arrive.
 
-**Mirror left/right.** *Map options → Mirror left/right* (per floor, locked while navigating, saved). It is on by
-default for the C block floors, whose drawings have left and right swapped against the building: on those floors your
-turns are reflected about the starting direction, so turning left moves the dot to the drawing's real left while
-rooms, Wi-Fi spots and links keep their saved positions. Check it in the first minute: face along a corridor, start,
-turn left into a side corridor. If the dot goes the wrong way, stop, flip the switch and start again.
+- **Floor vote line.** The live card shows why the floor does or does not switch: "Wi-Fi floor vote: F4 62% · F3 38%
+  (2 of 2 scans)" (shares of the latest fresh scan; how many of the last two scans clearly named that floor) and the
+  cue, "stairs cue: up" / "none", plus "holding at the stairs 8 s" while the hold runs. When Wi-Fi's floor differs
+  from the one shown, a line "Wi-Fi thinks you're on F4 · tap if right" switches you there.
+- **Near the stairs one scan is enough.** While a stairs or lift cue is active, or the route's next step is the stairs
+  or lift and the dot is within 8 m of it, one fresh scan with at least 60% for the next floor that way switches
+  through that link ("Stairs/lift cue + Wi-Fi" or "Route + Wi-Fi (nearest link)"). The stairs cue counts stepping
+  within the stairs area plus 3 m (4 steps in a row), because the dot often sits a few metres off; the shorter stair
+  stride still needs the strict link area. Fixed: when a cue had already moved the dot onto the new floor while the
+  screen waited on the old one ("Finding your position…"), Wi-Fi now confirms that floor instead of doing nothing.
+- **Floor-change hold.** When a stairs/lift cue starts, or a scan leans to another floor (≥50%), while the dot is
+  within the link area + 5 m, the dot stops at the stairs (steps and time still count) so it cannot wander off along
+  the old floor; the card says "At the stairs · checking floor…" (or "Climbing stairs… confirming floor by Wi-Fi") with
+  *I'm on …* picks. It ends when Wi-Fi switches the floor, you answer the prompt, two scans return strongly (≥80%) to
+  the current floor with no cue, or after 60 s (then the prompt shows once more). Tapping *Stairs ↑/↓* or *Lift ↑/↓*
+  (shown on the card near a link, also without recording; markers are written only while recording) starts the hold
+  at the nearest such link within 15 m.
+- **"Did you change floors?"** After 12 s held, or when you leave the stairs area after a cue, with a light buzz:
+  *Up to C-F4*, *Down to C-F2* (only floors that link connects, the tapped direction first) and *Same floor*. Up/Down
+  moves you through that link (logged "Manual (prompt)"); *Same floor* resumes and stays quiet until you leave the
+  stairs area and come back. At most once per stairs visit, gone if Wi-Fi switches first, never within 15 s of a switch.
+- **Viewing another floor.** The floor chip offers *View C-F4* (tracking is untouched) as well as *I'm on C-F4*. While
+  viewing another floor the banner says "Viewing C-F4 · tracking says C-F3. Tap the map to set your position here"; a
+  tap moves you there (floor and position, logged "Manual floor + position"). *I'm on …* also switches the map and
+  invites a tap for the exact spot. After any floor switch the map follows the tracked floor unless you are viewing
+  another one on purpose.
+- **Wi-Fi estimate.** A hollow violet "Wi-Fi" marker shows where the latest fresh scan puts you, on the floor shown only,
+  fading after 20 s (*Map options → Show Wi-Fi estimate*, on for this test).
+
+**Mirror left/right.** *Map options → Mirror left/right* (per floor, locked while navigating, saved). It is now **off by
+default** everywhere, including the C block floors (on by default last round, it swapped up and down for a start
+facing sideways, e.g. at the C-307 door facing the corridor). Use the turn-on-the-spot check: only if the arrow turns
+the opposite way to the phone, stop, flip the switch and start again.
 
 ### Wi-Fi survey notes
 

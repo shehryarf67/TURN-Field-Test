@@ -125,3 +125,53 @@ fun defaultCheckpointFloor(previousCheckpointFloorId: String?, sessionFloorIds: 
 /** Appends [point] unless it repeats the last one, keeping at most [max] points. */
 fun appendTrailPoint(trail: List<Offset>, point: Offset, max: Int): List<Offset> =
     if (trail.lastOrNull() == point) trail else (trail + point).takeLast(max)
+
+/** First ~10 s of a live session: check that the arrow follows the phone's turns. */
+const val HEADING_CHECK_HINT = "Turn on the spot: the arrow should turn the same way. If not, use Mirror left/right."
+const val HEADING_CHECK_SECONDS = 10L
+fun headingCheckHintVisible(startedAtEpochMillis: Long?, nowEpochMillis: Long): Boolean =
+    startedAtEpochMillis != null && nowEpochMillis - startedAtEpochMillis in 0 until HEADING_CHECK_SECONDS * 1000
+
+/** Guidance headline while a stairs/lift cue waits for Wi-Fi to confirm the floor (no barometer). */
+const val CLIMBING_STAIRS_TEXT = "Climbing stairs… confirming floor by Wi-Fi"
+/** Guidance headline while the floor-change hold keeps the dot at the stairs or lift. */
+const val AT_STAIRS_TEXT = "At the stairs · checking floor…"
+
+/** One "Did you change floors?" button: "Up to C-F4" and the floor it picks. */
+data class FloorPromptOption(val label: String, val floorId: String)
+data class FloorPromptUi(val options: List<FloorPromptOption>)
+
+/**
+ * The prompt's buttons: only the floors the link connects, "Up to …" above the current level and "Down to …" below,
+ * in the cue direction ([preferUp] false puts Down first; null or true puts Up first).
+ */
+fun floorPromptOptions(targets: List<String>, currentLevel: Int, levels: Map<String, Int>, name: (String) -> String,
+    preferUp: Boolean?): FloorPromptUi {
+    val up = targets.filter { (levels[it] ?: currentLevel) > currentLevel }.minByOrNull { levels.getValue(it) }
+    val down = targets.filter { (levels[it] ?: currentLevel) < currentLevel }.maxByOrNull { levels.getValue(it) }
+    val options = listOfNotNull(up?.let { FloorPromptOption("Up to ${name(it)}", it) }, down?.let { FloorPromptOption("Down to ${name(it)}", it) })
+    return FloorPromptUi(if (preferUp == false) options.reversed() else options)
+}
+
+/** The latest fresh Wi-Fi match: where it puts the user, on the floor Wi-Fi voted for. */
+data class WifiGhost(val floorId: String, val position: Offset, val atEpochMillis: Long)
+/** The Wi-Fi marker fades after this long without a fresh scan. */
+const val WIFI_GHOST_MILLIS = 20_000L
+/** Drawn only on the displayed floor, while fresh, with "Show Wi-Fi estimate" on. */
+fun wifiGhostVisible(ghost: WifiGhost?, displayedFloorId: String?, nowEpochMillis: Long, show: Boolean): Boolean =
+    show && ghost != null && ghost.floorId == displayedFloorId && nowEpochMillis - ghost.atEpochMillis in 0 until WIFI_GHOST_MILLIS
+/** "Wi-Fi thinks you're on F4" when the fresh Wi-Fi floor differs from the displayed floor (tappable as I'm on F4). */
+fun wifiThinksText(ghost: WifiGhost?, displayedFloorId: String?, nowEpochMillis: Long, name: (String) -> String): String? =
+    ghost?.takeIf { it.floorId != displayedFloorId && nowEpochMillis - it.atEpochMillis in 0 until WIFI_GHOST_MILLIS }
+        ?.let { "Wi-Fi thinks you're on ${name(it.floorId)}" }
+
+/** "Viewing F4 · tracking says F3. Tap the map to set your position here." */
+fun viewingFloorBannerText(viewingName: String, trackedName: String) =
+    "Viewing $viewingName · tracking says $trackedName. Tap the map to set your position here."
+
+/**
+ * Which floor the display should load during a multi-floor session: the tracked (confirmed) floor, unless the user is
+ * deliberately [viewingFloorId] another one. Null when the display already shows the right floor.
+ */
+fun liveFloorToShow(displayedFloorId: String?, confirmedFloorId: String, viewingFloorId: String?): String? =
+    (viewingFloorId ?: confirmedFloorId).takeIf { it != displayedFloorId }

@@ -415,6 +415,20 @@ internal fun NavigationMap(
                         }
                         if (state.showParticles) state.realParticleCloud.forEach { drawCircle(TurnCyan.copy(alpha = 0.6f), 2f / zoom, project(it)) }
                     }
+                    // The "Wi-Fi" ghost: a hollow violet marker where the latest fresh scan puts the user, on this floor only,
+                    // fading over 20 s (drawn with the other markers; no extra layer or recomposition).
+                    if (showPosition && state.liveRunning) {
+                        val ghost = state.wifiGhost
+                        val nowMillis = System.currentTimeMillis()
+                        if (ghost != null && com.turn.fieldtest.ui.wifiGhostVisible(ghost, state.activeProject?.floorId, nowMillis, state.showWifiEstimate)) {
+                            val fade = (1f - (nowMillis - ghost.atEpochMillis).toFloat() / com.turn.fieldtest.ui.WIFI_GHOST_MILLIS).coerceIn(0.25f, 1f)
+                            val ghostColor = Color(0xFF8E44AD).copy(alpha = fade)
+                            val p = project(ghost.position)
+                            drawCircle(Color.White.copy(alpha = 0.6f * fade), 9f * density.density / zoom, p)
+                            drawCircle(ghostColor, 8f * density.density / zoom, p, style = Stroke(2.5f * density.density / zoom))
+                            label("Wi-Fi", p, ghostColor)
+                        }
+                    }
                     // The position dot itself is drawn by the overlay canvas below (its own layer), so its animation never redraws this canvas.
                     if (showPosition && positionHere && !state.liveRunning) {
                       state.realLivePosition?.let { position ->
@@ -481,6 +495,22 @@ internal fun NavigationMap(
                         drawCircle(Color.White, 10f * dp, p)
                         drawCircle(if (state.liveRunning) dotColor else palette.onSurfaceVariant, 7f * dp, p)
                     }
+                }
+            }
+        }
+        // N/E/S/W rose once "Set map direction" is done (compass north as drawn on this map).
+        if (showPosition) state.mapNorthOffset?.let { offset ->
+            val north = screenDegrees(Math.toDegrees(com.turn.fieldtest.core.MapNorth.northOnMap(offset)))
+            val roseColor = if (tokens.dark) tokens.raised.copy(alpha = 0.96f) else Color.White.copy(alpha = 0.97f)
+            Box(Modifier.align(Alignment.BottomStart).padding(controlsPadding).padding(start = 12.dp).size(56.dp)
+                .background(roseColor, androidx.compose.foundation.shape.CircleShape)
+                .semantics { contentDescription = "Compass rose" }) {
+                listOf("N" to 0.0, "E" to -90.0, "S" to 180.0, "W" to 90.0).forEach { (letter, delta) ->
+                    val a = Math.toRadians(north + delta)
+                    Text(letter, Modifier.align(Alignment.Center).offset(x = (cos(a) * 18).dp, y = (-sin(a) * 18).dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (letter == "N") androidx.compose.ui.text.font.FontWeight.Bold else null,
+                        color = if (letter == "N") TurnRed else palette.onSurfaceVariant)
                 }
             }
         }

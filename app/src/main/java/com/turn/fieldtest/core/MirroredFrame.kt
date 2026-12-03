@@ -6,8 +6,12 @@ package com.turn.fieldtest.core
  * the dot's turns and sideways movement match the drawing while rooms, spots and links keep their coordinates.
  */
 object MirroredFrame {
-    /** On by default for the bundled C block floors (field report: left and right inverted there). */
-    fun defaultFor(name: String, mapperVenueId: String?): Boolean = CBlockLinks.isCBlockFloor(name, mapperVenueId)
+    /**
+     * Off for every floor (it was on for the C block floors, but reflecting about a sideways start direction swapped up
+     * and down in the field). Only an explicit choice on the switch turns it on.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    fun defaultFor(name: String, mapperVenueId: String?): Boolean = false
 
     fun isMirrored(floorId: String, name: String, mapperVenueId: String?, overrides: Map<String, Boolean>): Boolean =
         overrides[floorId] ?: defaultFor(name, mapperVenueId)

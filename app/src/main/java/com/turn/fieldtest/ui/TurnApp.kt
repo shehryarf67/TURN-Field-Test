@@ -70,6 +70,17 @@ data class TurnAppActions(
     val onLiveHereTapped: (androidx.compose.ui.geometry.Offset) -> Unit = {},
     /** "I'm on <floor>" during navigation (floor id). */
     val onLiveFloorPicked: (String) -> Unit = {},
+    /** While live: view another floor (tracking unchanged; a tap there sets floor and position). */
+    val onLiveFloorViewed: (String) -> Unit = {},
+    /** "Did you change floors?": Up/Down to a floor, or Same floor. */
+    val onFloorPromptAnswered: (String) -> Unit = {},
+    val onFloorPromptSameFloor: () -> Unit = {},
+    /** Stairs/Lift ↑↓ chip near a link: start the floor-change hold (kind, up). */
+    val onFloorHoldMarker: (com.turn.fieldtest.core.ConnectorKind, Boolean) -> Unit = { _, _ -> },
+    /** "Set map direction" (compass calibration, per building). */
+    val onSetMapDirection: () -> Unit = {},
+    /** Wi-Fi self-test over the recorded data (Record Wi-Fi ⋮ and Diagnostics). */
+    val onWifiSelfTest: () -> Unit = {},
 )
 
 /** A floor link as edited on screen: [replacingId] is set when editing an existing link. */
@@ -112,6 +123,7 @@ internal fun TurnScreen(state: TurnAppState, actions: TurnAppActions, compact: B
             onRawMarker = actions.onRawMarker,
             onOpenAppSettings = actions.onOpenAppSettings,
             onOpenLocationSettings = actions.onOpenLocationSettings,
+            onWifiSelfTest = actions.onWifiSelfTest,
         )
         TurnDestination.SURVEY -> if (state.mode == DataMode.REAL_DEVICE) com.turn.fieldtest.ui.screens.FieldSurveyScreen(state, actions) else SurveyScreen(
             state,

@@ -661,13 +661,13 @@ class ParticleFilter(
      * Multi-floor only: the share of the filter's weight inside each portal's area, now or in portal memory, keyed by
      * portal index. A particle in several portals counts for each. Empty without a topology or particles.
      */
-    fun portalWeights(): Map<Int, Double> {
+    fun portalWeights(stairsExtraMetres: Double = 0.0): Map<Int, Double> {
         if (!multiFloor || mutableParticles.isEmpty()) return emptyMap()
         val total = mutableParticles.sumOf { it.weight }
         if (!total.isFinite() || total <= 0.0) return emptyMap()
         val weights = sortedMapOf<Int, Double>()
         mutableParticles.forEach { particle ->
-            eligiblePortals(particle).forEach { weights[it.index] = (weights[it.index] ?: 0.0) + particle.weight / total }
+            eligiblePortals(particle, stairsExtraMetres).forEach { weights[it.index] = (weights[it.index] ?: 0.0) + particle.weight / total }
         }
         return weights
     }
@@ -676,7 +676,7 @@ class ParticleFilter(
      * Multi-floor only: the share of the weight inside a staircase link's radius (not escalators or ramps), each particle
      * counted once. 0 without a topology or particles.
      */
-    fun stairsWeight(): Double {
+    fun stairsWeight(extraMetres: Double = 0.0): Double {
         if (!multiFloor || mutableParticles.isEmpty()) return 0.0
         val total = mutableParticles.sumOf { it.weight }
         if (!total.isFinite() || total <= 0.0) return 0.0
@@ -684,7 +684,7 @@ class ParticleFilter(
         // passing a landing does not count as climbing.
         return mutableParticles.filter { p ->
             val floor = metricMap.floors[p.floorId] ?: return@filter false
-            floorTopology.capture(floor, p.position, 0.0).any { it.kind == ConnectorKind.STAIRS }
+            floorTopology.capture(floor, p.position, extraMetres).any { it.kind == ConnectorKind.STAIRS }
         }.sumOf { it.weight } / total
     }
 
@@ -794,9 +794,14 @@ class ParticleFilter(
     }
 
     /** Portals whose area holds the particle now, then the remembered one if still within portal memory. */
-    private fun eligiblePortals(particle: Particle): List<FloorPortal> {
+    private fun eligiblePortals(particle: Particle, stairsExtraMetres: Double = 0.0): List<FloorPortal> {
         val floor = metricMap.floors[particle.floorId] ?: return emptyList()
-        val captured = floorTopology.capture(floor, particle.position, config.portalSlackMetres)
+        val captured = floorTopology.capture(floor, particle.position, config.portalSlackMetres).let { strict ->
+            if (stairsExtraMetres <= 0.0) strict
+            // The no-barometer stairs cue counts stepping in a wider area around stairs (never lifts).
+            else strict + floorTopology.capture(floor, particle.position, config.portalSlackMetres + stairsExtraMetres)
+                .filter { p -> p.kind != ConnectorKind.LIFT && strict.none { it.index == p.index } }
+        }
         val remembered = floorTopology.portals.getOrNull(particle.portalIndex)
             ?.takeIf { particle.stepsSincePortal <= config.portalMemorySteps && it.fromFloorId == particle.floorId }
         return if (remembered == null || captured.any { it.index == remembered.index }) captured else captured + remembered

@@ -286,6 +286,13 @@ data class WifiFloorEvidence(
     /** Match confidence for the floor alone (as [WifiMatchResult.confidence], with no spatial-spread penalty). */
     val confidence: Double,
 ) {
+    /** Each floor's share of the vote (the same inverse fourth-power weights as [share]), summing to 1. */
+    fun shares(): Map<String, Double> {
+        val w = scoresDb.mapValues { (_, s) -> inverse(s) }
+        val total = w.values.sum()
+        return if (total > 0.0) w.mapValues { it.value / total } else emptyMap()
+    }
+
     companion object {
         const val TOP_K = 2
         const val CLEAR_SHARE = 0.8
@@ -297,12 +304,12 @@ data class WifiFloorEvidence(
             if (scores.size < 2) return null
             val ranked = scores.entries.sortedWith(compareBy<Map.Entry<String, Double>> { it.value }.thenBy { it.key })
             val best = ranked[0]; val second = ranked[1]
-            fun inverse(score: Double) = 1.0 / max(score, 0.5).pow(4)
             val share = inverse(best.value) / scores.values.sumOf(::inverse)
             val clear = share >= CLEAR_SHARE && second.value - best.value >= CLEAR_GAP_DB
             val confidence = (0.55 * exp(-best.value / 18.0) + 0.20 + 0.25 * share).coerceIn(0.0, 1.0)
             return WifiFloorEvidence(best.key, scores, share, clear, confidence)
         }
+        private fun inverse(score: Double) = 1.0 / max(score, 0.5).pow(4)
     }
 }
 

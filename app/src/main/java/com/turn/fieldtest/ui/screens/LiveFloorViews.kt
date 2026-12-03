@@ -38,7 +38,8 @@ import com.turn.fieldtest.ui.theme.TurnMint
 
 /** The confirmed floor in the live card's pill row (multi-floor sessions only); amber while uncertain. */
 @Composable
-internal fun FloorChip(floor: LiveFloorUi, onFloorPicked: ((String) -> Unit)? = null) {
+internal fun FloorChip(floor: LiveFloorUi, onFloorPicked: ((String) -> Unit)? = null, onFloorViewed: ((String) -> Unit)? = null,
+    displayedFloorId: String? = null) {
     val colour = when (floor.state) {
         FloorState.CONFIRMED -> TurnMint
         FloorState.CHANGING, FloorState.UNCERTAIN -> TurnAmber
@@ -57,6 +58,13 @@ internal fun FloorChip(floor: LiveFloorUi, onFloorPicked: ((String) -> Unit)? = 
             }
         }
         if (onFloorPicked != null) DropdownMenu(open, { open = false }, shape = RoundedCornerShape(16.dp), containerColor = TurnColors.current.raised) {
+            // Viewing another floor never changes tracking; a tap on its map then sets floor and position.
+            if (onFloorViewed != null) floor.sessionFloors.forEach { f ->
+                val shown = f.id == (displayedFloorId ?: floor.floorId)
+                DropdownMenuItem(text = { Text("View ${f.name}", fontWeight = if (shown) FontWeight.Bold else FontWeight.Normal) },
+                    enabled = !shown, onClick = { open = false; onFloorViewed(f.id) })
+            }
+            if (onFloorViewed != null) HorizontalDivider()
             floor.sessionFloors.forEach { f ->
                 val current = f.id == floor.floorId
                 DropdownMenuItem(text = { Text("I'm on ${f.name}", fontWeight = if (current) FontWeight.Bold else FontWeight.Normal) },

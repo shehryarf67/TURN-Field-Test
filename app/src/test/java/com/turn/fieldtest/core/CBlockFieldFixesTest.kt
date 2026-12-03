@@ -39,10 +39,13 @@ class CBlockFieldFixesTest {
     }
 
     @Test
-    fun mirrorIsOnByDefaultForCBlockFloorsOnlyAndCanBeOverridden() {
-        assertTrue(MirroredFrame.defaultFor("C-F3", null))
-        assertTrue(MirroredFrame.defaultFor("Renamed", "fast-isb-C-F4"))
-        assertTrue(MirroredFrame.defaultFor("c-gf", null))
+    fun mirrorIsOffByDefaultEvenForCBlockFloorsAndOnlyAnExplicitChoiceTurnsItOn() {
+        // Round 2: reflecting about a sideways start direction swapped up and down, so the default is off everywhere.
+        assertFalse(MirroredFrame.defaultFor("C-F3", null))
+        assertFalse(MirroredFrame.defaultFor("Renamed", "fast-isb-C-F4"))
+        assertFalse(MirroredFrame.defaultFor("c-gf", null))
+        assertFalse(MirroredFrame.isMirrored("f3", "C-F3", "fast-isb-C-F3", emptyMap()), "already-installed C floors: off")
+        assertTrue(MirroredFrame.isMirrored("f3", "C-F3", null, mapOf("f3" to true)), "the switch still turns it on")
         assertFalse(MirroredFrame.defaultFor("A-F1", "fast-isb-A-F1"))
         assertFalse(MirroredFrame.defaultFor("Ground floor", null))
         assertFalse(MirroredFrame.isMirrored("f3", "C-F3", null, mapOf("f3" to false)))

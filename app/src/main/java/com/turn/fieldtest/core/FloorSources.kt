@@ -41,8 +41,11 @@ enum class FloorChangeSource(val label: String) {
     WIFI_NEAREST_LINK("Wi-Fi (nearest link)"),
     /** No barometer: a stairs or lift cue plus one agreeing Wi-Fi scan, through the nearest link. */
     WIFI_CUE_NEAREST_LINK("Stairs/lift cue + Wi-Fi (nearest link)"),
+    WIFI_ROUTE_NEAREST_LINK("Route + Wi-Fi (nearest link)"),
     /** "I'm on <floor>" picked by the user while navigating. */
     MANUAL("Manual"),
+    MANUAL_PROMPT("Manual (prompt)"),
+    MANUAL_FLOOR_POSITION("Manual floor + position"),
     WIFI("Wi-Fi"),
     STEP_CUES("Step cues"),
     LIFT_MOTION("Lift motion"),

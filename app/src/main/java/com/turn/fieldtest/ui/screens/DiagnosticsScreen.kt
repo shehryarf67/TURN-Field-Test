@@ -61,6 +61,7 @@ fun DiagnosticsScreen(
     onOpenLocationSettings: () -> Unit = {},
     onSaveRawRecordingFile: (String) -> Unit = {},
     onShareRawRecording: (String) -> Unit = {},
+    onWifiSelfTest: () -> Unit = {},
 ) {
     val simulated = state.mode == DataMode.DEMO
     // The walk's only Stop button lives here; leaving the screen must not leave it recording and locking Settings.
@@ -153,6 +154,7 @@ fun DiagnosticsScreen(
             RawRecordingList(state, onSaveRawRecordingFile, onShareRawRecording)
         }
 
+        if (!simulated) WifiSelfTestCard(state, onWifiSelfTest)
         if (!simulated) FloorSourcesCard(state)
         if (!simulated) FloorThresholdsCard(state)
 

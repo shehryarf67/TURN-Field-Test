@@ -31,6 +31,7 @@ private enum class SurveyDialog { SPOTS, OPTIONS, PROGRESS }
 fun FieldSurveyScreen(state: TurnAppState, actions: TurnAppActions) {
     var details by rememberSaveable { mutableStateOf(false) }
     var magneticMode by rememberSaveable { mutableStateOf(false) }
+    var selfTestOpen by rememberSaveable { mutableStateOf(false) }
     var expandedMap by rememberSaveable { mutableStateOf(false) }
     var dialog by remember { mutableStateOf<SurveyDialog?>(null) }
     var notes by rememberSaveable(state.activeProject?.floorId) { mutableStateOf("") }
@@ -155,6 +156,10 @@ fun FieldSurveyScreen(state: TurnAppState, actions: TurnAppActions) {
                 Text(if (magneticMode) "Magnetic paths" else floorProgress.text(),
                     modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
                 var menuOpen by remember { mutableStateOf(false) }
+                if (selfTestOpen) AlertDialog(onDismissRequest = { selfTestOpen = false },
+                    confirmButton = { TextButton(onClick = { selfTestOpen = false }) { Text("Close") } },
+                    title = { Text("Wi-Fi self-test") },
+                    text = { Column(Modifier.verticalScroll(rememberScrollState())) { WifiSelfTestCard(state, actions.onWifiSelfTest) } })
                 Box {
                     IconButton(onClick = { menuOpen = true }) { Icon(Icons.Outlined.MoreVert, "Survey options") }
                     DropdownMenu(menuOpen, { menuOpen = false }) {
@@ -166,6 +171,8 @@ fun FieldSurveyScreen(state: TurnAppState, actions: TurnAppActions) {
                             onClick = { menuOpen = false; magneticMode = !magneticMode })
                         DropdownMenuItem(text = { Text("Signal and recording details") },
                             onClick = { menuOpen = false; details = true })
+                        if (!magneticMode) DropdownMenuItem(text = { Text("Wi-Fi self-test") }, enabled = !locked,
+                            onClick = { menuOpen = false; selfTestOpen = true; actions.onWifiSelfTest() })
                         DropdownMenuItem(text = { Text("Add or suggest more spots") }, enabled = !locked,
                             onClick = { menuOpen = false; openMapSetup() })
                         if (surveyed.isNotEmpty()) DropdownMenuItem(text = { Text("Continue to Explore") }, enabled = !locked,

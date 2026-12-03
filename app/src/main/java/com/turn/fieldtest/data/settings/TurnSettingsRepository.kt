@@ -48,6 +48,8 @@ data class TurnSettings(
     val showArMapper: Boolean = false,
     /** Per-floor "Mirror left/right" choices (floor id -> on); a floor without one uses MirroredFrame.defaultFor. */
     val mirrorOverrides: Map<String, Boolean> = emptyMap(),
+    /** "Set map direction": per building (venue id), the compass azimuth of map-up in radians (MapNorth). */
+    val mapNorthOffsets: Map<String, Double> = emptyMap(),
 ) {
     fun normalized(): TurnSettings = copy(
         wifiK = wifiK.coerceIn(1, 20),
@@ -119,6 +121,7 @@ class DataStoreTurnSettingsRepository(context: Context) : TurnSettingsRepository
         buildingPresenceCheck = preferences[Keys.PRESENCE_CHECK] ?: false,
         showArMapper = preferences[Keys.SHOW_AR_MAPPER] ?: false,
         mirrorOverrides = com.turn.fieldtest.core.MirroredFrame.decode(preferences[Keys.MIRROR_OVERRIDES]),
+        mapNorthOffsets = com.turn.fieldtest.core.MapNorth.decode(preferences[Keys.MAP_NORTH_OFFSETS]),
     ).normalized()
 
     /** Writes [value] into DataStore preferences (internal for the round-trip test). */
@@ -149,6 +152,7 @@ class DataStoreTurnSettingsRepository(context: Context) : TurnSettingsRepository
         preferences[Keys.PRESENCE_CHECK] = value.buildingPresenceCheck
         preferences[Keys.SHOW_AR_MAPPER] = value.showArMapper
         preferences[Keys.MIRROR_OVERRIDES] = com.turn.fieldtest.core.MirroredFrame.encode(value.mirrorOverrides)
+        preferences[Keys.MAP_NORTH_OFFSETS] = com.turn.fieldtest.core.MapNorth.encode(value.mapNorthOffsets)
     }
 
     private object Keys {
@@ -177,6 +181,7 @@ class DataStoreTurnSettingsRepository(context: Context) : TurnSettingsRepository
         val PRESENCE_CHECK = booleanPreferencesKey("building_presence_check")
         val SHOW_AR_MAPPER = booleanPreferencesKey("show_ar_mapper")
         val MIRROR_OVERRIDES = stringSetPreferencesKey("mirror_overrides")
+        val MAP_NORTH_OFFSETS = stringSetPreferencesKey("map_north_offsets")
     }
 }
 }

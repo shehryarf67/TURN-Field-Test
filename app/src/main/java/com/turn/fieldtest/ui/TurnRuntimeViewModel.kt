@@ -355,6 +355,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             appState.presenceCheckEnabled = saved.buildingPresenceCheck
             appState.showArMapper = saved.showArMapper
             appState.mirrorOverrides = saved.mirrorOverrides
+            appState.mapNorthOffsets = saved.mapNorthOffsets
             appState.mode = DataMode.valueOf(saved.dataMode.name)
             try {
                 if (appState.mode == DataMode.REAL_DEVICE) {
@@ -388,6 +389,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                     buildingPresenceCheck = appState.presenceCheckEnabled,
                     showArMapper = appState.showArMapper,
                     mirrorOverrides = appState.mirrorOverrides,
+                    mapNorthOffsets = appState.mapNorthOffsets,
                 )
             }.distinctUntilChanged().collect { settings ->
                 try {
@@ -401,6 +403,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                         floorSources = settings.floorSources, magneticCorrectionsEnabled = settings.magneticCorrectionsEnabled,
                         surveyScanTarget = settings.surveyScanTarget, buildingPresenceCheck = settings.buildingPresenceCheck,
                         showArMapper = settings.showArMapper, mirrorOverrides = settings.mirrorOverrides,
+                        mapNorthOffsets = settings.mapNorthOffsets,
                     ) }
                 } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                 catch (error: Exception) { appState.projectStatus = "Could not save preferences: ${error.message}" }
@@ -1579,13 +1582,19 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                 withContext(Dispatchers.Default) { filter.initialize(AbsoluteFix(metric, floorId, AbsoluteFixSource.MANUAL), positionStdMetres = 1.0) }
                 particleFilter = filter; lastLiveMagneticObservation = null; userRelocalizePending = false
                 wifiRelocalizationGate.reset()
+                // A tap on another floor than the tracked one (viewing it) sets floor and position: "Manual floor + position".
+                val otherFloor = floorCoordinator?.let { floorId != it.confirmedFloorId } == true
                 floorCoordinator?.takeIf { floorId in it.topology.levels }?.let {
-                    it.onAbsoluteFix(floorId, com.turn.fieldtest.core.FloorFixSource.MANUAL, android.os.SystemClock.elapsedRealtimeNanos())
+                    val now = android.os.SystemClock.elapsedRealtimeNanos()
+                    it.onAbsoluteFix(floorId, com.turn.fieldtest.core.FloorFixSource.MANUAL, now,
+                        if (otherFloor) com.turn.fieldtest.core.FloorChangeSource.MANUAL_FLOOR_POSITION else null)
+                    if (otherFloor) it.onManualFloorSwitch(now)
                     drainFloorEvents()
                 }
+                appState.viewingFloorId = null; appState.floorPrompt = null
                 appState.liveOffMap = false
                 appState.relocalizationCount += 1
-                appState.lastCorrectionType = "I'm here"
+                appState.lastCorrectionType = if (otherFloor) "Manual floor + position" else "I'm here"
                 updateRealParticleUi()
                 appState.realLiveStatus = "Position set where you tapped · keep walking"
             }
@@ -1597,7 +1606,9 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
      * link from the current estimate when one is within [MANUAL_FLOOR_LINK_METRES]; otherwise shows that floor and asks
      * for "I'm here". Logged as Manual.
      */
-    fun pickLiveFloor(floorId: String) {
+    fun pickLiveFloor(floorId: String) = pickLiveFloor(floorId, com.turn.fieldtest.core.FloorChangeSource.MANUAL)
+
+    private fun pickLiveFloor(floorId: String, source: com.turn.fieldtest.core.FloorChangeSource) {
         viewModelScope.launch {
             eventMutex.withLock {
                 val session = activePositioningSession ?: return@withLock
@@ -1608,8 +1619,10 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                 val landing = estimate?.let { e -> coordinator.topology.portalsFrom(e.floorId)
                     .filter { it.toFloorId == floorId && it.fromCentre.distanceTo(e.position) <= MANUAL_FLOOR_LINK_METRES }
                     .minByOrNull { it.fromCentre.distanceTo(e.position) } }
-                coordinator.onAbsoluteFix(floorId, com.turn.fieldtest.core.FloorFixSource.MANUAL, now, com.turn.fieldtest.core.FloorChangeSource.MANUAL)
+                coordinator.onAbsoluteFix(floorId, com.turn.fieldtest.core.FloorFixSource.MANUAL, now, source)
+                coordinator.onManualFloorSwitch(now)
                 drainFloorEvents()
+                appState.floorPrompt = null; appState.viewingFloorId = null
                 val name = sessionFloorName(floorId)
                 if (landing != null) {
                     val filter = ParticleFilter(currentPilotMap(), ParticleFilterConfig(particleCount = appState.particleCount, holdOnTotalRejection = true),
@@ -1622,7 +1635,9 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                     appState.relocalizationCount += 1
                     appState.lastCorrectionType = "Manual floor"
                     updateRealParticleUi()
-                    appState.realLiveStatus = "You're on $name · placed at the ${landing.label} · keep walking"
+                    // The map now shows that floor: a tap sets the exact position (optional).
+                    appState.pickingHere = true
+                    appState.realLiveStatus = "You're on $name · placed at the ${landing.label} · tap the map for your exact position, or keep walking"
                 } else {
                     followLiveFloor(floorId)
                     appState.pickingHere = true
@@ -1630,6 +1645,97 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                     appState.realLiveStatus = "You're on $name · tap where you are standing"
                 }
             }
+        }
+    }
+
+    /**
+     * While live: view another floor of the session without changing tracking. On a floor other than the tracked one a
+     * tap sets the position there ("Manual floor + position"); viewing the tracked floor again follows tracking.
+     */
+    fun viewLiveFloor(floorId: String) {
+        val coordinator = floorCoordinator ?: return
+        if (!appState.liveRunning || floorId !in coordinator.topology.levels) return
+        val tracked = coordinator.confirmedFloorId
+        appState.viewingFloorId = floorId.takeIf { it != tracked }
+        appState.pickingHere = appState.viewingFloorId != null
+        followLiveFloor(floorId)
+    }
+
+    /** "Did you change floors?" → Up/Down: the same as "I'm on", logged "Manual (prompt)". */
+    fun answerFloorPrompt(floorId: String) = pickLiveFloor(floorId, com.turn.fieldtest.core.FloorChangeSource.MANUAL_PROMPT)
+
+    /** "Same floor": resume from the landing; no prompt again until the user leaves the stairs area and comes back. */
+    fun answerSameFloor() {
+        floorCoordinator?.hold?.answerSameFloor()
+        appState.floorPrompt = null
+        publishFloorDiagnostics()
+    }
+
+    /**
+     * Stairs ↑/↓ or Lift ↑/↓ chip: starts the floor-change hold at the nearest matching link (within 15 m) with the
+     * prompt ordered in that direction. A trace marker is written only while raw recording runs.
+     */
+    fun startHoldFromMarker(kind: com.turn.fieldtest.core.ConnectorKind, up: Boolean) {
+        viewModelScope.launch {
+            eventMutex.withLock {
+                val coordinator = floorCoordinator ?: return@withLock
+                val started = coordinator.startManualHold(android.os.SystemClock.elapsedRealtimeNanos(), particleFilter, kind, up)
+                drainFloorEvents()
+                publishFloorDiagnostics()
+                if (!started) appState.realLiveStatus = "No ${if (kind == com.turn.fieldtest.core.ConnectorKind.LIFT) "lift" else "stairs"} within 15 m of the dot"
+            }
+        }
+    }
+
+    /**
+     * Wi-Fi self-test: leave-one-scan-out over the building's real recorded scans with the live matcher, off the main
+     * thread. Reports floor-ID accuracy, own-spot hits and position error per floor, and the spots that look alike.
+     */
+    fun runWifiSelfTest() {
+        val venueId = appState.activeProject?.venueId ?: run { appState.wifiSelfTestText = "Open a building first"; return }
+        if (appState.wifiSelfTestBusy) return
+        appState.wifiSelfTestBusy = true
+        appState.wifiSelfTestText = "Testing Wi-Fi on the recorded scans…"
+        viewModelScope.launch {
+            try {
+                val spots = withContext(Dispatchers.IO) {
+                    com.turn.fieldtest.data.repository.loadWifiSelfTestSpots(repositories.surveys, repositories.floorPlans, venueId)
+                }
+                val names = appState.projects.filter { it.venueId == venueId }.associate { it.floorId to it.floorName }
+                val config = com.turn.fieldtest.core.WifiSelfTest.liveConfig(appState.knnK, appState.missingRssi.toDouble(), appState.deviceOffsetNormalization)
+                val report = withContext(Dispatchers.Default) { com.turn.fieldtest.core.WifiSelfTest.run(spots, names, config) }
+                appState.wifiSelfTestText = report.text()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (error: Exception) { appState.wifiSelfTestText = "Wi-Fi self-test failed: ${error.message}" }
+            finally { appState.wifiSelfTestBusy = false }
+        }
+    }
+
+    /** The floor the route's next link leads to when the estimate is within [ROUTE_LINK_HINT_METRES] of it. */
+    private fun routeLinkTarget(filter: ParticleFilter?): String? {
+        val s = filter?.summary() ?: return null
+        val leg = appState.liveFloorRoute?.route?.connectorFrom(s.floorId) ?: return null
+        if (leg.entry.distanceTo(s.position) > ROUTE_LINK_HINT_METRES) return null
+        return leg.portals.firstOrNull()?.toFloorId ?: leg.toFloorId
+    }
+
+    /** Live card diagnostics, the pending-floor state, the stairs chips and the "Did you change floors?" prompt. */
+    private fun publishFloorDiagnostics() {
+        val coordinator = floorCoordinator ?: run {
+            appState.wifiFloorVoteText = null; appState.floorCueText = null; appState.floorChangePending = false
+            appState.floorPrompt = null; appState.nearStairsOrLift = false; return
+        }
+        val now = android.os.SystemClock.elapsedRealtimeNanos()
+        appState.wifiFloorVoteText = coordinator.wifiVoteText({ sessionFloorName(it) }, now)
+        appState.floorCueText = coordinator.cueText(now)
+        appState.floorChangePending = coordinator.floorChangePending(now)
+        appState.floorHoldActive = coordinator.holding
+        appState.nearStairsOrLift = coordinator.nearLink(particleFilter) != null
+        val prompt = coordinator.hold.prompt
+        val levels = coordinator.topology.levels
+        appState.floorPrompt = prompt?.let { p ->
+            floorPromptOptions(p.targets, levels[coordinator.confirmedFloorId] ?: 0, levels, { sessionFloorName(it) }, p.preferUp)
+                .takeIf { it.options.isNotEmpty() }
         }
     }
 
@@ -1672,13 +1778,27 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             appState.realLiveStatus = "Step or heading sensor unavailable. Check Diagnostics and permissions before walking."
             return
         }
-        if (!appState.headingChoiceConfirmed) { appState.realLiveStatus = "Choose or confirm your walking direction on the drawing before starting"; return }
-        if (!appState.initialHeadingDegrees.isFinite()) { appState.realLiveStatus = "Enter a valid map heading"; return }
-        sessionInitialHeadingRadians = normalizeRadians(Math.toRadians(appState.initialHeadingDegrees))
+        // With a map direction set, the compass (averaged over about 1 s) gives the start direction; the declared
+        // direction stays available as an override.
+        val northOffset = appState.mapNorthOffset?.takeIf { appState.startWithCompass }
+        if (northOffset != null) {
+            val azimuth = compassMean(1.0) ?: run {
+                appState.realLiveStatus = "Compass not ready · hold the phone flat for a second and try again, or pick your direction"; return
+            }
+            sessionInitialHeadingRadians = com.turn.fieldtest.core.MapNorth.anchor(azimuth, northOffset)
+            appState.initialHeadingDegrees = (Math.toDegrees(sessionInitialHeadingRadians) + 360.0) % 360.0
+        } else {
+            if (!appState.headingChoiceConfirmed) { appState.realLiveStatus = "Choose or confirm your walking direction on the drawing before starting"; return }
+            if (!appState.initialHeadingDegrees.isFinite()) { appState.realLiveStatus = "Enter a valid map heading"; return }
+            sessionInitialHeadingRadians = normalizeRadians(Math.toRadians(appState.initialHeadingDegrees))
+        }
         val chosenStart = appState.manualStartPoint?.let { MetricPoint(it.x.toDouble(), it.y.toDouble()) }
         appState.sessionLocked = true
         appState.liveStarting = true
         appState.liveRunning = true
+        appState.liveStartedEpochMillis = System.currentTimeMillis()
+        appState.viewingFloorId = null; appState.floorPrompt = null; appState.wifiGhost = null
+        appState.wifiFloorVoteText = null; appState.floorCueText = null; appState.floorChangePending = false; appState.nearStairsOrLift = false
         appState.realLiveStatus = "Creating physical positioning session…"
         viewModelScope.launch {
             runCatching {
@@ -2484,6 +2604,10 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             fingerprints = fingerprints,
             freshness = freshness,
         )
+        // The "Wi-Fi" ghost marker: where this fresh match puts the user, on its floor.
+        val ghostFloor = match.estimatedFloorId ?: match.floorEvidence?.floorId
+        val ghostPosition = match.estimatedPosition
+        if (ghostFloor != null && ghostPosition != null) appState.wifiGhost = WifiGhost(ghostFloor, ghostPosition.toUiOffset(), System.currentTimeMillis())
         appState.realNearestFingerprintIds = match.neighbours.map {
             it.referencePointId.substringBefore("::")
         }.distinct()
@@ -2501,9 +2625,11 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         val switchCoordinator = floorCoordinator
         if (tracking != null && switchCoordinator != null && !match.unlikeDatabase) {
             val switched = withContext(Dispatchers.Default) {
-                switchCoordinator.onWifiFloorEvidence(match.floorEvidence, tracking, android.os.SystemClock.elapsedRealtimeNanos())
+                switchCoordinator.onWifiFloorEvidence(match.floorEvidence, tracking, android.os.SystemClock.elapsedRealtimeNanos(),
+                    routeTargetFloorId = routeLinkTarget(tracking))
             }
             drainFloorEvents()
+            publishFloorDiagnostics()
             if (switched?.accepted == true) {
                 val floorName = sessionFloorName(switched.summary?.floorId)
                 appState.realWifiPosition = null
@@ -2993,6 +3119,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
     ) {
         val decision = coordinator.decide(filter, android.os.SystemClock.elapsedRealtimeNanos())
         drainFloorEvents()
+        publishFloorDiagnostics()
         // Only the confirmed floor's own estimate is shown: never another floor's position (D2).
         val estimate = confirmedFloorEstimate(filter, decision.floorId)
         if (estimate == ConfirmedFloorEstimate.Lost) {
@@ -3007,7 +3134,9 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             return
         }
         val nowMillis = System.currentTimeMillis()
-        val followed = floorToFollow(appState.activeProject?.floorId, decision.floorId)
+        // The view follows the tracked floor unless the user is deliberately viewing another one.
+        if (appState.viewingFloorId == decision.floorId) { appState.viewingFloorId = null; appState.pickingHere = false }
+        val followed = liveFloorToShow(appState.activeProject?.floorId, decision.floorId, appState.viewingFloorId)
         if (followed != null) followLiveFloor(followed)
         val building = sessionBuilding
         val previous = appState.liveFloorTracking
@@ -3249,6 +3378,54 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         return if (values.size % 2 == 1) values[middle] else (values[middle - 1] + values[middle]) / 2.0
     }
 
+    /** Absolute compass azimuths (TYPE_ROTATION_VECTOR, magnetic north), newest last, for "Set map direction". */
+    private val compassSamples = ArrayDeque<Pair<Long, Double>>()
+
+    private fun updateCompass(sample: SensorSample) {
+        if (sample.type != TurnSensorType.ROTATION_VECTOR) return
+        if (sample.kind == SensorSampleKind.ACCURACY_CHANGED) { appState.compassAccuracy = sample.accuracy; return }
+        if (sample.kind != SensorSampleKind.ROTATION_VECTOR || sample.values.size < 3 || !sample.values.all { it.isFinite() }) return
+        val azimuth = runCatching { DisplayHeading.azimuth(sample.values.toFloatArray(), sample.displayRotation) }.getOrNull() ?: return
+        if (!azimuth.isFinite()) return
+        compassSamples.addLast(sample.sensorTimestampNanos to azimuth)
+        while (compassSamples.size > 1 && sample.sensorTimestampNanos - compassSamples.first().first > 3_000_000_000L) compassSamples.removeFirst()
+        appState.compassAccuracy = sample.accuracy
+        appState.compassAzimuthDegrees = (Math.toDegrees(azimuth) + 360.0) % 360.0
+    }
+
+    /** Circular mean of the compass over the last [seconds]; null without enough fresh readings. */
+    private fun compassMean(seconds: Double): Double? {
+        val newest = compassSamples.lastOrNull()?.first ?: return null
+        if (android.os.SystemClock.elapsedRealtimeNanos() - newest > 1_500_000_000L) return null
+        val window = compassSamples.filter { newest - it.first <= (seconds * 1e9).toLong() }.map { it.second }
+        return if (window.size >= 2) com.turn.fieldtest.core.MapNorth.circularMean(window) else null
+    }
+
+    /**
+     * "Set map direction": the user faces the TOP of the map; the compass averaged over about 2 s becomes the
+     * building's map-up azimuth (C block floors share one building).
+     */
+    fun setMapDirection() {
+        val venueId = appState.activeProject?.venueId ?: return
+        if (appState.mapDirectionBusy) return
+        appState.mapDirectionBusy = true
+        appState.mapDirectionStatus = "Hold still, facing the top of the map…"
+        viewModelScope.launch {
+            try {
+                kotlinx.coroutines.delay(2_000)
+                val mean = compassMean(2.0)
+                if (mean == null) {
+                    appState.mapDirectionStatus = "No compass reading · this phone may lack one; use the declared direction instead"
+                    return@launch
+                }
+                appState.mapNorthOffsets = appState.mapNorthOffsets + (venueId to mean)
+                val accuracy = appState.compassAccuracy
+                appState.mapDirectionStatus = "Map direction set · compass accuracy ${com.turn.fieldtest.core.MapNorth.accuracyText(accuracy)}" +
+                    if (com.turn.fieldtest.core.MapNorth.accuracyLow(accuracy)) " · low: move away from metal, wave the phone in a figure-8 and set it again" else ""
+            } finally { appState.mapDirectionBusy = false }
+        }
+    }
+
     private suspend fun handleSensorSample(sample: SensorSample) {
         if (appState.mode != DataMode.REAL_DEVICE || sample.simulated) return
         if (sample.sensorTimestampNanos - (lastDiagnosticValueNanos[sample.type] ?: 0L) >= 200_000_000L ||
@@ -3256,6 +3433,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             latestSensorValues[sample.type] = sample.displayValue()
             lastDiagnosticValueNanos[sample.type] = sample.sensorTimestampNanos
         }
+        updateCompass(sample)
         updateLiveHeading(sample)
         updateMagneticFeatures(sample)
         if (appState.liveRunning) floorCoordinator?.let { handleFloorSample(it, sample) }
@@ -3512,7 +3690,9 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         }
 
         val coordinator = floorCoordinator
-        val prediction = withContext(Dispatchers.Default) {
+        // Floor-change hold (no barometer): the cloud stays at the stairs or lift while steps and time still count.
+        val holding = coordinator?.holding == true
+        val prediction = if (holding) null else withContext(Dispatchers.Default) {
             if (coordinator != null) filter?.predictStep(event.strideMetres, heading,
                 stairsActive = coordinator.stairsActive(filter, sample.sensorTimestampNanos))
             else filter?.predictStep(event.strideMetres, heading)
@@ -3546,6 +3726,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         val offMap = prediction?.offMap == true
         if (prediction != null) appState.liveOffMap = offMap
         appState.realLiveStepStatus = when {
+            holding -> "Step counted · holding at the stairs while the floor is checked"
             prediction?.accepted == true -> "Step accepted · position updated"
             offMap -> "Step leaves the map · position held"
             else -> "Step recorded · fused position lost; request a fresh Wi-Fi fix"
@@ -3566,7 +3747,9 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             "PDR prediction"
         }) + if (magneticCorrection?.kind == com.turn.fieldtest.core.MagneticCorrectionKind.APPLIED) " + magnetic" else ""
         if (offMap) appState.lastCorrectionType = "off map · position held"
+        if (holding) appState.lastCorrectionType = "floor-change hold"
         appState.realLiveStatus = when {
+            holding -> AT_STAIRS_TEXT
             prediction?.accepted == true -> "Step ${event.stateAfter.acceptedStepCount}: ${appState.lastCorrectionType}"
             offMap -> OFF_MAP_TEXT
             else -> "Raw PDR continues; fused filter needs a fresh Wi-Fi fix"
@@ -3673,6 +3856,8 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         const val MAX_TRAIL_POINTS = 500
         /** "I'm on <floor>": a link this close to the estimate places you at its landing on the picked floor. */
         const val MANUAL_FLOOR_LINK_METRES = 15.0
+        /** The route hint (one Wi-Fi scan at 0.6 switches) applies within this distance of the next link. */
+        const val ROUTE_LINK_HINT_METRES = 8.0
         private const val C_LINK_UPGRADE_KEY = "c_block_links_checked_v1"
         const val OFF_MAP_TEXT = "Off the map here · tap I'm here, or keep walking to a mapped area"
         const val NO_STEP_EVENTS_TEXT = "No step events: Physical activity not allowed"
