@@ -9,34 +9,69 @@ package com.turn.fieldtest.core
 class WifiRelocalizationGate(
     private val needed: Int = 2,
     private val agreeMetres: Double = 6.0,
-    private val jumpMetres: Double = 8.0,
+    private val jumpMetres: Double = 6.0,
     private val healthyUncertaintyMetres: Double = 8.0,
+    /** Below this match confidence a far scan never counts toward re-centring (and breaks the streak). */
+    private val minimumConfidence: Double = 0.4,
 ) {
     private var lastFloor: String? = null
     private var lastPoint: MetricPoint? = null
     private var agreeing = 0
+    private var previousConfident: Pair<String, MetricPoint>? = null
 
-    /** True when [match] may relocalise the cloud summarised by [cloud] now. */
-    fun allow(match: WifiMatchResult, cloud: ParticleSummary?, userRequested: Boolean = false): Boolean {
+    /**
+     * What a fresh Wi-Fi [match] may do to the cloud summarised by [cloud]:
+     * - [WifiGateDecision.CORRECT]: the usual correction (reweight plus injection; relocalises a lost or unsure cloud).
+     * - [WifiGateDecision.HOLD]: far from a healthy cloud and not yet confirmed; reweight only (one bad scan never jumps).
+     * - [WifiGateDecision.RECENTRE]: [needed] confident scans in a row agree on a spot more than [jumpMetres] away on the
+     *   cloud's floor; re-centre most of the cloud there ([ParticleFilter.recentreOnWifi]). On another floor this is
+     *   CORRECT (the floor coordinator gates that jump).
+     * - [WifiGateDecision.IGNORE]: [stationary] and the fix is not confident and consistent with the previous one, so the
+     *   dot of someone standing still is not nudged around by scan noise.
+     */
+    fun decide(match: WifiMatchResult, cloud: ParticleSummary?, userRequested: Boolean = false, stationary: Boolean = false): WifiGateDecision {
         val floor = match.estimatedFloorId
         val point = match.estimatedPosition
-        if (userRequested || cloud == null || floor == null || point == null) { reset(); return true }
+        val confident = match.confidence >= minimumConfidence && !match.unlikeDatabase
+        val consistent = confident && floor != null && point != null &&
+            previousConfident?.let { (f, p) -> f == floor && p.distanceTo(point) <= agreeMetres } == true
+        previousConfident = if (confident && floor != null && point != null) floor to point else null
+        if (userRequested || cloud == null || floor == null || point == null) { reset(); return WifiGateDecision.CORRECT }
+        if (stationary && !consistent) return WifiGateDecision.IGNORE
         val jump = cloud.floorId != floor || cloud.position.distanceTo(point) > jumpMetres
-        if (!jump || cloud.uncertaintyRadiusMetres > healthyUncertaintyMetres) { reset(); return true }
+        if (!jump) { resetStreak(); return WifiGateDecision.CORRECT }
+        if (!confident) { resetStreak(); return WifiGateDecision.HOLD }
+        if (cloud.uncertaintyRadiusMetres > healthyUncertaintyMetres) {
+            resetStreak(); return if (cloud.floorId == floor) WifiGateDecision.RECENTRE else WifiGateDecision.CORRECT
+        }
         val agrees = lastFloor == floor && lastPoint?.let { it.distanceTo(point) <= agreeMetres } == true
         agreeing = if (agrees) agreeing + 1 else 1
         lastFloor = floor
         lastPoint = point
-        if (agreeing >= needed) { reset(); return true }
-        return false
+        if (agreeing >= needed) {
+            resetStreak()
+            return if (cloud.floorId == floor) WifiGateDecision.RECENTRE else WifiGateDecision.CORRECT
+        }
+        return WifiGateDecision.HOLD
     }
 
-    fun reset() {
+    /** True when [match] may relocalise the cloud summarised by [cloud] now (anything but HOLD or IGNORE). */
+    fun allow(match: WifiMatchResult, cloud: ParticleSummary?, userRequested: Boolean = false): Boolean =
+        decide(match, cloud, userRequested).let { it == WifiGateDecision.CORRECT || it == WifiGateDecision.RECENTRE }
+
+    private fun resetStreak() {
         lastFloor = null
         lastPoint = null
         agreeing = 0
     }
+
+    fun reset() {
+        resetStreak()
+        previousConfident = null
+    }
 }
+
+enum class WifiGateDecision { CORRECT, HOLD, RECENTRE, IGNORE }
 
 /** Why a link is off, as people read it. */
 fun ExclusionReason.offText(): String = when (this) {

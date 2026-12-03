@@ -17,7 +17,9 @@ object DisplayHeading {
         }
         val screenMatrix = FloatArray(9)
         check(SensorManager.remapCoordinateSystem(matrix, x, y, screenMatrix))
-        return SensorManager.getOrientation(screenMatrix, FloatArray(3))[0].toDouble()
+        // The phone's forward direction at any tilt (see ForwardAzimuth), not getOrientation's y-axis-only azimuth.
+        return com.turn.fieldtest.core.ForwardAzimuth.fromMatrix(screenMatrix)
+            ?: SensorManager.getOrientation(screenMatrix, FloatArray(3))[0].toDouble()
     }
 
     /** Display turns offset the natural-axis gyroscope heading, including reverse landscape. */

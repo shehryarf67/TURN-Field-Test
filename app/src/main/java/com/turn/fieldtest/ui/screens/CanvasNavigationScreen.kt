@@ -139,6 +139,7 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
     var positionOnly by rememberSaveable(state.screenStateKey) { mutableStateOf(false) }
     var details by rememberSaveable { mutableStateOf(false) }
     var startAttempted by rememberSaveable(state.screenStateKey) { mutableStateOf(false) }
+    var confirmClearDestination by remember { mutableStateOf(false) }
     var cardHeightPx by remember { mutableIntStateOf(0) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(state.liveRunning) { while (state.liveRunning) { now = System.currentTimeMillis(); delay(1000) } }
@@ -230,6 +231,18 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
         actions.onDestinationSelected(id)
         sheet = if (!startChosen && !state.liveRunning) { startQuery = ""; "start" } else null
     }
+    /** × on FROM: the start goes back to "Where are you?" (Your location while live, otherwise choose a start). */
+    fun clearStart() {
+        wifiStartChosen = false; startLabel = null; startPlaceId = null
+        state.chooseKnownStart(null)
+    }
+    /** × on TO: no destination, no route, no guidance; back to browsing the map. */
+    fun dropDestination() {
+        positionOnly = false; sheet = null
+        actions.onDestinationSelected(null)
+        state.clearRoute()
+    }
+    fun clearDestination() { if (state.liveRunning) confirmClearDestination = true else dropDestination() }
     fun swap() {
         val formerStart = startPlaceId ?: return
         val target = destinationNode ?: return
@@ -355,7 +368,7 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
                 if (viewing != null && tracking != null) LiveNoticeBanner(viewingFloorBannerText(
                     tracking.sessionFloors.firstOrNull { it.id == viewing }?.name ?: viewing, tracking.floorName), "Back") { actions.onLiveFloorViewed(tracking.floorId) }
                 else if (state.pickingHere && state.liveRunning) LiveNoticeBanner(IM_HERE_PROMPT, "Cancel") { state.pickingHere = false }
-                else if (presence != null) PresenceBanner(presence, state.outOfBuilding, actions.onPresenceConfirmed, actions.onRealLiveRelocalizationRequested)
+                else if (presence != null) PresenceBanner(presence, state.outOfBuilding, state.presenceRetry, actions.onPresenceRetry, actions.onRealLiveRelocalizationRequested)
                 else if (state.liveOffMap && state.liveRunning) LiveNoticeBanner(OFF_MAP_NOTICE, IM_HERE) { state.pickingHere = true }
                 else if (floorBanner && tracking != null) LiveFloorBanner(tracking, actions.onRealLiveRelocalizationRequested)
                 else if (linkNotice != null && state.liveRunning) LiveNoticeBanner(linkNotice, "Dismiss") { state.floorLinkNotice = null }
@@ -436,6 +449,7 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
                         onFrom = { openStart() }, onTo = { openDestinations() },
                         onSwap = if (startPlaceId != null && destinationNode != null) ({ swap() }) else null,
                         enabled = !busy && !state.sessionLocked,
+                        onClearFrom = { clearStart() }, onClearTo = { clearDestination() },
                     )
                     if (routePreview != null) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         RouteStat("%.0f m".format(routePreview.distanceMetres), "Walking distance", Modifier.weight(1f))
@@ -469,6 +483,11 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
           }
         }
     }
+    // Clearing the destination while navigating ends navigation, so it asks first (the same dialog as Back on Explore).
+    if (confirmClearDestination) com.turn.fieldtest.ui.components.ConfirmDialog(
+        title = "End navigation?", message = "Navigation stops and the destination is cleared.", confirmLabel = "End navigation",
+        onConfirm = { if (state.liveRunning) actions.onRealLiveToggled(); dropDestination() },
+        onDismiss = { confirmClearDestination = false }, dismissLabel = "Keep going")
     if (sheet != null) ModalBottomSheet(onDismissRequest = { sheet = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = tokens.raised, tonalElevation = 0.dp, shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)) {
         Column(Modifier.fillMaxWidth().heightIn(max = 600.dp).verticalScroll(rememberScrollState()).imePadding()
@@ -782,14 +801,19 @@ private fun LiveMarkerStrip(state: TurnAppState, onMarker: (String) -> Unit,
 }
 
 @Composable
-private fun FromToCard(from: String?, to: String?, onFrom: () -> Unit, onTo: () -> Unit, onSwap: (() -> Unit)?, enabled: Boolean) {
+internal fun FromToCard(from: String?, to: String?, onFrom: () -> Unit, onTo: () -> Unit, onSwap: (() -> Unit)?, enabled: Boolean,
+                        onClearFrom: (() -> Unit)? = null, onClearTo: (() -> Unit)? = null) {
     Surface(shape = RoundedCornerShape(18.dp), color = TurnColors.current.card,
         modifier = Modifier.softShadow(RoundedCornerShape(18.dp), 4.dp)) {
         Box {
+            // Room on the right for the swap button, so the clear (×) buttons sit beside it, not under it.
+            val end = if (onSwap != null) 46.dp else 0.dp
             Column {
-                FromToRow(true, "From", from, "Where are you?", enabled, onFrom)
+                FromToRow(true, "From", from, "Where are you?", enabled, onFrom,
+                    onClear = onClearFrom.takeIf { from != null }, clearDescription = "Clear start", endPadding = end)
                 HorizontalDivider(Modifier.padding(start = 42.dp), thickness = 0.5.dp, color = TurnColors.current.separator)
-                FromToRow(false, "To", to, "Choose a destination", enabled, onTo)
+                FromToRow(false, "To", to, "Choose a destination", enabled, onTo,
+                    onClear = onClearTo.takeIf { to != null }, clearDescription = "Clear destination", endPadding = end)
             }
             if (onSwap != null) FilledTonalIconButton(onClick = onSwap, enabled = enabled,
                 modifier = Modifier.align(Alignment.CenterEnd).padding(end = 10.dp).size(36.dp)) {
@@ -800,18 +824,26 @@ private fun FromToCard(from: String?, to: String?, onFrom: () -> Unit, onTo: () 
 }
 
 @Composable
-private fun FromToRow(start: Boolean, label: String, value: String?, placeholder: String, enabled: Boolean, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = onClick).padding(horizontal = 14.dp, vertical = 11.dp),
+private fun FromToRow(start: Boolean, label: String, value: String?, placeholder: String, enabled: Boolean, onClick: () -> Unit,
+                      onClear: (() -> Unit)? = null, clearDescription: String = "", endPadding: androidx.compose.ui.unit.Dp = 0.dp) {
+    Row(Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = onClick)
+        // With the 48 dp clear button the row keeps its height (48 + 2 × 7 ≈ the text's 40 + 2 × 11).
+        .padding(start = 14.dp, end = if (onClear != null) endPadding else 14.dp + endPadding,
+            top = if (onClear != null) 7.dp else 11.dp, bottom = if (onClear != null) 7.dp else 11.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
         if (start) Surface(Modifier.size(14.dp), shape = CircleShape, color = MaterialTheme.colorScheme.surface,
             border = androidx.compose.foundation.BorderStroke(3.5.dp, MaterialTheme.colorScheme.primary)) {}
         else Icon(Icons.Outlined.Place, null, tint = TurnRed, modifier = Modifier.size(18.dp).offset(x = (-2).dp))
-        Column(Modifier.weight(1f).padding(end = 40.dp)) {
+        Column(Modifier.weight(1f)) {
             Text(label.uppercase(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontWeight = FontWeight.Bold)
             Text(value ?: placeholder, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 fontWeight = if (value != null) FontWeight.SemiBold else FontWeight.Normal,
                 color = if (value != null) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        // A 48 dp touch target, as in map apps; the row itself still opens the picker.
+        if (onClear != null) IconButton(onClick = onClear, enabled = enabled, modifier = Modifier.size(48.dp)) {
+            Icon(Icons.Outlined.Close, clearDescription, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
         }
     }
 }

@@ -75,6 +75,23 @@ class CBlockRound2Test {
     }
 
     @Test
+    fun duringAHoldOneScanAt70PercentConfirmsTheFloor() {
+        // Round 3 field bug: a hold started by a Wi-Fi lean was no hint, so confirming waited for two clear scans (~16 s).
+        val filter = cloudAt(34.0, 5.0); val c = noBarometer()
+        assertNull(c.onWifiFloorEvidence(scan("F4", 0.62), filter, 10 * s), "the lean starts the hold but does not switch")
+        assertTrue(c.holding)
+        assertNull(c.onWifiFloorEvidence(scan("F4", 0.65), filter, 13 * s), "0.65 is not enough during a hold")
+        val moved = assertNotNull(c.onWifiFloorEvidence(scan("F4", 0.7), filter, 16 * s), "one scan at 0.7 during the hold")
+        assertTrue(moved.accepted)
+        assertEquals("F4", assertNotNull(filter.summary()).floorId)
+        assertFalse(c.holding)
+        // Without a hold, cue or route, one scan at 0.7 does nothing.
+        val free = cloudAt(12.0, 1.0); val f = noBarometer()
+        assertNull(f.onWifiFloorEvidence(scan("F4", 0.7), free, 10 * s))
+        assertFalse(f.holding)
+    }
+
+    @Test
     fun theStairsCueCountsAWiderAreaButTheStrideStaysOnTheStrictRadius() {
         // 6.5 m from the east stairs: outside the 4 m link radius, inside radius + 3 m.
         val filter = cloudAt(31.5, 5.0); val c = noBarometer()

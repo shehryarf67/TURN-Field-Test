@@ -97,6 +97,9 @@ interface WifiScanner {
     /** Wi-Fi survey: use the whole foreground scan budget (a scan every few seconds) instead of even 30 s pacing. */
     fun setFastPacing(enabled: Boolean) {}
 
+    /** Navigation: a floor-change hold, or near a stairs/lift link: the fastest pacing Android allows. */
+    fun setUrgentPacing(enabled: Boolean) {}
+
     /**
      * After a floor change, let the next scan go early (at survey pacing, inside Android's budget). True when the next
      * permitted time moved earlier.
@@ -127,6 +130,15 @@ class AndroidWifiScanner(
     @Volatile private var fastPacing = false
 
     override fun setFastPacing(enabled: Boolean) { fastPacing = enabled }
+
+    @Volatile private var urgentPacing = false
+
+    override fun setUrgentPacing(enabled: Boolean) {
+        if (urgentPacing == enabled) return
+        urgentPacing = enabled
+        // Becoming urgent may bring the next permitted scan earlier, exactly like a burst after a floor change.
+        if (enabled) allowBurst()
+    }
 
     override fun allowBurst(): Boolean {
         val history = synchronized(acceptedRequests) { acceptedRequests.toList() }
@@ -202,7 +214,7 @@ class AndroidWifiScanner(
             lastIssue = if (accepted) null else WifiScanIssue.REQUEST_REJECTED_OR_THROTTLED,
             scanThrottlingEnabled = readThrottleSetting(),
             nextPermittedRequestAtEpochMillis = throttlePolicy.nextPermittedEpochMillis(now,
-                synchronized(acceptedRequests) { acceptedRequests.toList() }, readThrottleSetting(), fastPacing),
+                synchronized(acceptedRequests) { acceptedRequests.toList() }, readThrottleSetting(), fastPacing, urgentPacing),
         )
         if (accepted) synchronized(acceptedRequests) { acceptedRequests.addLast(now); while (acceptedRequests.size > 8) acceptedRequests.removeFirst() }
         return if (accepted) {
@@ -392,8 +404,11 @@ data class WifiScanThrottlePolicy(
     val burstIntervalMillis: Long = 6_500L,
     /** Gap between survey scans when Developer options turned scan throttling off. */
     val unthrottledIntervalMillis: Long = 5_000L,
-    /** Gap between navigation scans when Developer options turned scan throttling off (within 5-10 s). */
-    val navigationUnthrottledIntervalMillis: Long = 8_000L,
+    /**
+     * Minimum gap between navigation scans when Developer options turned scan throttling off: the live loop requests
+     * the next scan as soon as results arrive, so scans run back to back (a scan takes about 2–4 s).
+     */
+    val navigationUnthrottledIntervalMillis: Long = 3_500L,
     /** Slack after the window frees up, so Android's own clock never sees a fifth scan inside two minutes. */
     val windowMarginMillis: Long = 1_000L,
 ) {
@@ -412,10 +427,14 @@ data class WifiScanThrottlePolicy(
      * [budgetRequests] fall inside the window, then waits until the oldest leaves it; with throttling off ([throttlingEnabled]
      * false) every [unthrottledIntervalMillis]. Navigation (not [fast]) scans every [minimumIntervalMillis], never past
      * the budget (a burst may have used some of it), or every [navigationUnthrottledIntervalMillis] with throttling off.
+     * [urgent] navigation (a floor-change hold, or near a stairs/lift link) uses the fastest pacing: survey pacing
+     * inside the budget with throttling on, back to back without.
      */
-    fun nextPermittedEpochMillis(requestedAtEpochMillis: Long, history: List<Long>, throttlingEnabled: Boolean?, fast: Boolean): Long {
+    fun nextPermittedEpochMillis(requestedAtEpochMillis: Long, history: List<Long>, throttlingEnabled: Boolean?, fast: Boolean,
+                                 urgent: Boolean = false): Long {
         if (!fast) {
             if (throttlingEnabled == false) return requestedAtEpochMillis + navigationUnthrottledIntervalMillis
+            if (urgent) return maxOf(requestedAtEpochMillis + burstIntervalMillis, budgetFreeAt(requestedAtEpochMillis, history) ?: Long.MIN_VALUE)
             return maxOf(nextPermittedEpochMillis(requestedAtEpochMillis), budgetFreeAt(requestedAtEpochMillis, history) ?: Long.MIN_VALUE)
         }
         if (throttlingEnabled == false) return requestedAtEpochMillis + unthrottledIntervalMillis

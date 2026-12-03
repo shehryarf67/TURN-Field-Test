@@ -153,7 +153,7 @@ class MainActivity : ComponentActivity() {
                     onCBlockLinkRequested = runtimeViewModel::linkCBlock,
                     onCBlockImportAll = runtimeViewModel::importAllCBlockFloors,
                     onQuickSurveyAllCBlock = runtimeViewModel::applyQuickSurveyToCBlock,
-                    onPresenceConfirmed = runtimeViewModel::confirmInBuilding,
+                    onPresenceRetry = runtimeViewModel::retryPresence,
                     onBuildingLocationRequested = {
                         if (com.turn.fieldtest.platform.location.CoarseLocation.permitted(this)) runtimeViewModel.useCurrentLocationAsBuildingLocation()
                         else locationPermissionLauncher.launch(android.Manifest.permission.ACCESS_COARSE_LOCATION)

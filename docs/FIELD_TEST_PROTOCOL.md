@@ -145,7 +145,29 @@ the opposite way to the phone, stop, flip the switch and start again.
   *Wi-Fi scan throttling* off in Developer options before surveying (15 spots: about 10–15 minutes per floor).
 - Navigation scans every 30 s with throttling on, never more than Android's 4 scans in 2 minutes. Right after a floor
   change (or a rejected one) it takes the next scan early, at survey pacing, if the budget allows. **Turn scan
-  throttling off** (*Developer options → Wi-Fi scan throttling*) for field tests: navigation then scans every 8 s.
+  throttling off** (*Developer options → Wi-Fi scan throttling*) for field tests: navigation then scans back to back
+  (the next scan starts when the last one's results arrive, at least 3.5 s apart).
+- During a floor hold or a floor-change cue, or within reach of stairs or a lift, it scans at the fastest pacing the
+  budget allows, and **one** fresh scan in which ≥ 70 % of the matching spots are on the target floor confirms it.
+  Expected confirm time: one scan cycle after the hold or cue starts, about 3.5–7 s with throttling off (it was ~16 s:
+  hold targets needed two clear scans at 8 s pacing). With throttling on, burst pacing within Android's budget.
+
+### Heading self-correction and standing still
+
+- The arrow's direction is the phone's forward axis even when it is held upright (the old azimuth flipped 180° or
+  went noisy as the phone tilted up). The compass anchor at start is refused indoors when the field is not Earth's
+  (outside 35–59 µT, unsteady, or accuracy below medium); then choose your direction on screen.
+- While you walk, each particle carries a slowly wandering heading bias. It is pulled toward the corridor or wall
+  direction (within 20°) when you walk straight for 4 steps, toward the compass when the field passes the same gate,
+  and toward the Wi-Fi track once Wi-Fi fixes have moved ≥ 10 m. Relocalisation keeps the learned bias.
+- Wi-Fi pulls the cloud harder when confident (10–30 % of particles redrawn around the fix). Two confident scans in a
+  row agreeing on a spot more than 6 m away re-centre the cloud even when it looks healthy; one odd scan never does.
+- Standing still (steady phone, no step for 1.5 s): steps need a 0.3–1.2 s cadence and a real acceleration peak (a
+  lone step is held until the next one confirms it), Wi-Fi corrects only when two confident scans agree, and the dot
+  does not move for changes under 0.5 m. **Test it:** stand 60 s holding the phone: the dot should stay within 0.5 m.
+- Routes are string-pulled after routing: the drawn line, the turn instructions and the distance left follow straight
+  wall-free lines (0.5 m from walls) instead of zigzagging between door nodes on both corridor walls. Link ends, the
+  start and the destination are kept, and step-free routes never cut across a path with steps.
 - A partly recorded spot resumes its own session (its scans are kept). A spot with only partial or failed recordings
   can be removed in Map setup.
 - *Record Wi-Fi* shows "C-F3: 5/5 spots recorded (+2 optional)" and a building summary, so you can see when the whole
@@ -153,28 +175,27 @@ the opposite way to the phone, stop, flip the switch and start again.
 - *Record Wi-Fi* saves new or moved spots on the way in, but not outline, wall or path edits: save those in Map setup
   first.
 
-### "Not in this building" check
+### Building presence (always on for real sessions)
 
-*Floor detection sources → Check I'm in the building* (off by default; unavailable in Demo mode; snapshotted at session start and
-listed in the CONFIG row as `presence=…`). It works only once the building's Wi-Fi recordings know at least 3
-networks; until then Live locate says "Record Wi-Fi to let the app check you're in the building" and nothing changes.
+Live locate tracks you only once it has decided you are in the building. A scan looks like the building when at least
+3 networks stronger than -80 dBm are ones the building's Wi-Fi recordings know, they are ≥ 30 % of the strong networks
+heard, and the best fingerprint match is within 35 dB. Snapshotted at session start (CONFIG row `presence=…`).
 
-- **Leaving.** 3 live scans in a row that heard Wi-Fi networks, but none of the building's recorded ones (override
-  `presence.emptyScansToLeave`, 1-10), switch to *not in the building*. One recorded network at any strength, however
-  weak (a basement, an unsurveyed wing), counts as still inside, and a scan that heard nothing at all is ignored. Then: an amber banner ("You don't seem to be in C block.
-  Your position is paused until its Wi-Fi is seen again."), a grey dot, directions paused, and steps and Wi-Fi no longer
-  move the position (the particle filter is frozen, so it cannot drift over the map). With scan throttling on, live
-  scans come every 30 s, so this takes about 90 s; with throttling off (a scan every 8 s), about 25 s.
-- **Coming back.** A scan that hears at least 3 recorded networks resumes automatically and the next confident Wi-Fi
-  match re-fixes the position through the normal Wi-Fi start rules (with Wi-Fi floor detection off, only on the floor
-  you were on). If nothing matches, the banner offers *Set my position*.
-- **GPS (optional).** *Link floors → Building location → Use my current location as the building location* saves a
-  coarse fix (location permission is asked only then). At Live locate start, if a location is set and permission is
-  already granted, one coarse fix more than 300 m + its accuracy away shows the same banner at once; it never blocks.
-  It only applies when the Wi-Fi check is active (enough recorded networks). *I'm in the building* on the banner always
-  clears it.
+- **Start.** "Checking you're in C block · waiting for its Wi-Fi…" until 2 fresh scans look like the building; then
+  tracking starts. 2 scans that do not: "You don't seem to be in C block. TURN can't track you here." with **Retry**
+  (checks again from scratch). There is no "I'm here anyway" button.
+- **No recordings.** With fewer than 3 recorded networks the banner says "Record Wi-Fi in this building first" and
+  real tracking does not start.
+- **During navigation.** 3 scans in a row that do not look like the building pause guidance (grey dot, the filter
+  frozen); 2 that do resume it automatically and the next confident Wi-Fi match re-fixes the position. A scan that
+  heard nothing is ignored. With throttling off this takes about 10–15 s.
+- **GPS (optional).** A saved building location and a coarse fix more than 300 m + its accuracy away also switch to
+  not-in-the-building; only the building's Wi-Fi brings it back.
+- **Testing override.** *Settings → Advanced → Allow tracking outside the building (testing)* (off by default) lets a
+  session track anyway; each use is logged ("Presence override (testing)…") in the status, log and recording.
 - The floor-change log records PRESENCE_LOST and PRESENCE_RESTORED rows (multi-floor sessions).
-- **Test it:** start Live locate at home with C block open: after about 3 scans the banner appears and the dot stops.
+- **Test it:** start Live locate at home with C block open: after 2 scans the not-in-C-block banner shows Retry and
+  nothing is tracked.
 
 ## 1. Before you go (once per building)
 

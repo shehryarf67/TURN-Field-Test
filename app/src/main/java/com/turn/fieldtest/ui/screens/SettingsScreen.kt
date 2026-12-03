@@ -192,6 +192,8 @@ fun SettingsScreen(
         AdvancedSection(title = "Advanced", subtitle = "Experimental tools") {
             SettingToggle(SHOW_AR_MAPPER, "Adds “$MAP_WITH_PHONE” to Tools and Map setup. It needs ARCore and is still experimental.",
                 state.showArMapper, onCheckedChange = { state.showArMapper = it })
+            SettingToggle(ALLOW_OUTSIDE_BUILDING, "Testing only. Tracks and navigates even when this building's Wi-Fi says you are not there. Off by default; each session that uses it says so in its log.",
+                state.allowTrackingOutsideBuilding, enabled = !state.liveRunning, onCheckedChange = { state.allowTrackingOutsideBuilding = it })
         }
 
         AdvancedSection(title = "About this build") {
@@ -229,6 +231,7 @@ fun SettingsScreen(
 /** Title of the collapsed positioning section (tests expand it by this name). */
 internal const val POSITIONING_SETTINGS = "Positioning (advanced)"
 internal const val SHOW_AR_MAPPER = "Show AR mapper (labs)"
+internal const val ALLOW_OUTSIDE_BUILDING = "Allow tracking outside the building (testing)"
 
 @Composable
 private fun ModeChoice(title: String, detail: String, selected: Boolean, onClick: () -> Unit) {

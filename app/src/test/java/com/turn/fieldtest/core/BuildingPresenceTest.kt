@@ -7,82 +7,100 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-/** Section 6: the "not in this building" presence state machine and the GPS distance check. */
+/** Building presence as a firm decision (C block round 3, item 5), and the GPS distance check. */
 class BuildingPresenceTest {
-    private val known = setOf("aa:01", "aa:02", "aa:03", "aa:04")
-    private val home = listOf("ff:01" to -50, "ff:02" to -60)
-    private val building = listOf("AA:01" to -60, "aa:02" to -70, "aa:03" to -80, "ff:09" to -40)
+    private val known = setOf("aa:01", "aa:02", "aa:03", "aa:04", "aa:05")
+    /** At home: the home router and a neighbour's, strong, none of the building's. */
+    private val home = listOf("ff:01" to -45, "ff:02" to -60, "ff:03" to -75)
+    /** In C block: four known networks strong, one unknown hotspot. */
+    private val building = listOf("AA:01" to -55, "aa:02" to -62, "aa:03" to -70, "aa:04" to -78, "ff:09" to -40)
+    private val good = 12.0
 
     @Test
-    fun threeScansWithoutAKnownNetworkMeanYouLeft() {
+    fun aScanLooksLikeTheBuildingOnlyWithThreeKnownStrongNetworksAShareAndAGoodMatch() {
+        val p = BuildingPresenceTracker(known)
+        assertTrue(p.judge(building, good).present)
+        assertEquals(4, p.judge(building, good).knownStrong)
+        assertFalse(p.judge(home, null).present, "home")
+        assertFalse(p.judge(building, 40.0).present, "known networks but a poor match")
+        assertFalse(p.judge(building, null).present, "no match at all")
+        // Only two known networks strong: the rest are faint (below -80 dBm), as next door or outside.
+        assertFalse(p.judge(listOf("aa:01" to -70, "aa:02" to -75, "aa:03" to -88, "aa:04" to -90), good).present)
+        // Three known among many strong unknown ones (a busy street): under 30 % known.
+        val street = listOf("aa:01" to -70, "aa:02" to -72, "aa:03" to -74) + (1..8).map { "ff:$it" to -50 }
+        assertFalse(p.judge(street, good).present)
+    }
+
+    @Test
+    fun trackingStartsOnlyAfterTwoFreshScansConfirmTheBuilding() {
         val p = BuildingPresenceTracker(known)
         assertTrue(p.active)
-        assertNull(p.onScan(home)); assertNull(p.onScan(home))
-        val left = assertNotNull(p.onScan(home))
-        assertEquals(PresenceState.OUT_OF_BUILDING, left.state)
-        assertEquals(PresenceState.OUT_OF_BUILDING, p.state)
-        assertNull(p.onScan(home), "no repeated change while out")
+        assertEquals(PresenceState.CHECKING, p.state, "a real session starts by checking")
+        assertNull(p.onScan(building, good))
+        val inside = assertNotNull(p.onScan(building, good))
+        assertEquals(PresenceState.IN_BUILDING, inside.state)
+        assertTrue(inside.reason.startsWith("building Wi-Fi on 2 scans"), inside.reason)
+    }
+
+    @Test
+    fun atHomeTrackingDoesNotStartAndThereIsNoOverrideOnlyRetry() {
+        val p = BuildingPresenceTracker(known)
+        assertNull(p.onScan(home, null))
+        val out = assertNotNull(p.onScan(home, null))
+        assertEquals(PresenceState.OUT_OF_BUILDING, out.state)
+        assertNull(p.onScan(building, good), "one good scan is not enough to come back")
+        assertNull(p.onScan(home, null), "and the run starts again")
+        assertEquals(PresenceState.CHECKING, assertNotNull(p.retry()).state, "Retry checks again from scratch")
+        assertNull(p.onScan(home, null))
+        assertEquals(PresenceState.OUT_OF_BUILDING, p.onScan(home, null)?.state)
+    }
+
+    @Test
+    fun duringNavigationThreeLostScansPauseAndTwoGoodOnesResume() {
+        val p = BuildingPresenceTracker(known)
+        p.onScan(building, good); p.onScan(building, good)
+        assertNull(p.onScan(home, null)); assertNull(p.onScan(home, null))
+        assertNull(p.onScan(building, good), "a good scan resets the count")
+        assertNull(p.onScan(home, null)); assertNull(p.onScan(home, null))
+        assertEquals(PresenceState.OUT_OF_BUILDING, p.onScan(home, null)?.state)
+        assertNull(p.onScan(building, good))
+        assertEquals(PresenceState.IN_BUILDING, p.onScan(building, good)?.state, "resumes by itself")
+        assertNull(p.retry(), "nothing to retry while inside")
     }
 
     @Test
     fun anEmptyScanIsAFailedScanNotAnotherPlace() {
         val p = BuildingPresenceTracker(known)
-        repeat(5) { assertNull(p.onScan(emptyList())) }
-        assertEquals(PresenceState.IN_BUILDING, p.state)
+        repeat(5) { assertNull(p.onScan(emptyList(), null)) }
+        assertEquals(PresenceState.CHECKING, p.state)
     }
 
     @Test
-    fun oneKnownNetworkAtAnyStrengthMeansStillInside() {
-        val p = BuildingPresenceTracker(known)
-        p.onScan(home); p.onScan(home)
-        assertNull(p.onScan(listOf("aa:01" to -85)), "heard: still inside")
-        p.onScan(home); p.onScan(home)
-        // A basement or an unsurveyed wing may hear the building only faintly: still inside.
-        assertNull(p.onScan(listOf("aa:01" to -97, "ff:01" to -40)))
-        assertEquals(PresenceState.IN_BUILDING, p.state)
-        p.onScan(home); p.onScan(home)
-        assertEquals(PresenceState.OUT_OF_BUILDING, p.onScan(home)?.state)
-    }
-
-    @Test
-    fun comingBackNeedsEnoughKnownNetworks() {
-        val p = BuildingPresenceTracker(known)
-        repeat(3) { p.onScan(home) }
-        assertNull(p.onScan(listOf("aa:01" to -60, "aa:02" to -60)), "two known networks are not enough")
-        val back = assertNotNull(p.onScan(building))
-        assertEquals(PresenceState.IN_BUILDING, back.state)
-        assertTrue(back.reason.startsWith("3 known"))
-        assertNull(p.onScan(home)); assertNull(p.onScan(home)) // the count starts afresh
-    }
-
-    @Test
-    fun withoutFingerprintsOrWithTheSwitchOffNothingChanges() {
+    fun withoutAWifiRecordingOrInDemoTheCheckCannotRun() {
         listOf(BuildingPresenceTracker(emptySet()), BuildingPresenceTracker(setOf("aa:01", "aa:02")), BuildingPresenceTracker(known, enabled = false)).forEach { p ->
             assertFalse(p.active)
-            repeat(10) { assertNull(p.onScan(home)) }
+            repeat(5) { assertNull(p.onScan(home, null)) }
             assertNull(p.onLocation(5_000.0, 30.0, 300.0), "GPS alone never switches an inactive check")
-            assertEquals(PresenceState.IN_BUILDING, p.state)
+            assertEquals(PresenceState.IN_BUILDING, p.state, "the caller blocks a real session with no recording")
         }
     }
 
     @Test
-    fun theThresholdIsConfigurable() {
+    fun theLeaveThresholdIsConfigurable() {
         val p = BuildingPresenceTracker(known, PresenceConfig(emptyScansToLeave = 1))
-        assertEquals(PresenceState.OUT_OF_BUILDING, p.onScan(home)?.state)
+        p.onScan(building, good); p.onScan(building, good)
+        assertEquals(PresenceState.OUT_OF_BUILDING, p.onScan(home, null)?.state)
     }
 
     @Test
-    fun gpsFarAwaySwitchesOutAndOnlyKnownWifiOrYouBringItBack() {
+    fun gpsFarAwaySwitchesOutAndOnlyKnownWifiBringsItBack() {
         val p = BuildingPresenceTracker(known)
+        p.onScan(building, good); p.onScan(building, good)
         assertNull(p.onLocation(250.0, 40.0, 300.0), "inside the radius")
         assertNull(p.onLocation(320.0, 40.0, 300.0), "within the radius plus the fix's accuracy")
         assertEquals(PresenceState.OUT_OF_BUILDING, p.onLocation(5_000.0, 30.0, 300.0)?.state)
-        assertNull(p.onScan(home))
-        assertEquals(PresenceState.IN_BUILDING, p.onScan(building)?.state)
-        // "I'm in the building" also brings it back.
-        assertNotNull(p.onLocation(5_000.0, 30.0, 300.0))
-        assertEquals(PresenceState.IN_BUILDING, p.confirmInside()?.state)
-        assertNull(p.confirmInside())
+        assertNull(p.onScan(building, good))
+        assertEquals(PresenceState.IN_BUILDING, p.onScan(building, good)?.state)
     }
 
     @Test

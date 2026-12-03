@@ -4,6 +4,7 @@ import java.util.Locale
 import java.util.Random
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.max
@@ -62,6 +63,13 @@ data class ParticleFilterConfig(
     /** Share of particles re-drawn around each confident fresh Wi-Fi fix before reweighting. */
     val wifiInjectionFraction: Double = 0.1,
     val wifiInjectionMinimumConfidence: Double = 0.4,
+    /**
+     * Sensor-resetting MCL: the injected share grows linearly with match confidence (from [wifiInjectionMinimumConfidence]
+     * to 1) up to this. Null (the default) keeps the fixed [wifiInjectionFraction], also in a copy() that changes it.
+     */
+    val wifiInjectionMaxFraction: Double? = null,
+    /** A Wi-Fi relocalisation keeps the cloud's learned heading bias instead of resetting it (live sessions). */
+    val keepHeadingBiasOnRelocalization: Boolean = false,
     // Multi-floor only: read only when the filter has a non-empty FloorTopology.
     /** Extra distance beyond a portal's radius that still counts as inside its area. */
     val portalSlackMetres: Double = 1.0,
@@ -106,6 +114,7 @@ data class ParticleFilterConfig(
         require(clusterRadiusMetres > 0.0)
         require(wifiInjectionFraction in 0.0..0.5)
         require(wifiInjectionMinimumConfidence in 0.0..1.0)
+        require(wifiInjectionMaxFraction == null || wifiInjectionMaxFraction in wifiInjectionFraction..0.5)
         require(portalSlackMetres.isFinite() && portalSlackMetres >= 0.0)
         require(portalMemorySteps >= 0)
         require(stairsStrideFactor.isFinite() && stairsStrideFactor > 0.0 && stairsStrideFactor <= 1.0)
@@ -114,6 +123,23 @@ data class ParticleFilterConfig(
         require(maxHops in 1..8)
         require(minParticlesPerFloor >= 1)
         require(floorPruneWeight.isFinite() && floorPruneWeight >= 0.0 && floorPruneWeight < 0.5)
+    }
+
+    companion object {
+        /**
+         * Live sessions: hold the cloud when every step leaves the map, a heading bias per particle that can actually
+         * explore (10 degree start spread, 1 degree per step) so walls and Wi-Fi select the right one, 10-30 % of the
+         * cloud re-drawn around each confident Wi-Fi fix, and relocalisations that keep the learned bias.
+         */
+        fun live(particleCount: Int) = ParticleFilterConfig(
+            particleCount = particleCount,
+            holdOnTotalRejection = true,
+            initialHeadingOffsetStdRadians = 10.0 * PI / 180.0,
+            headingOffsetRandomWalkStdRadians = 1.0 * PI / 180.0,
+            wifiInjectionFraction = 0.1,
+            wifiInjectionMaxFraction = 0.3,
+            keepHeadingBiasOnRelocalization = true,
+        )
     }
 }
 
@@ -611,6 +637,91 @@ class ParticleFilter(
         return FloorTransitionResult(true, rejected, summary())
     }
 
+    /**
+     * Wi-Fi consistently far from a healthy cloud (two confident scans, see WifiRelocalizationGate): re-centres most of
+     * the cloud on the fix. The strongest [keepFraction] of the particles stay where they are as a hedge; the rest are
+     * re-drawn around the fix with its uncertainty, keeping a surviving particle's heading bias and stride. False (cloud
+     * unchanged) when the fix is not usable or lies on another floor than the cloud's estimate.
+     */
+    fun recentreOnWifi(match: WifiMatchResult, keepFraction: Double = 0.2): Boolean {
+        require(keepFraction in 0.0..1.0)
+        val position = match.estimatedPosition ?: return false
+        val floorId = match.estimatedFloorId ?: return false
+        val floor = metricMap.floors[floorId] ?: return false
+        if (mutableParticles.isEmpty() || match.freshness != WifiScanFreshness.FRESH || !floor.isWalkable(position)) return false
+        if (summary()?.floorId != floorId) return false
+        val std = (match.uncertaintyRadiusMetres / 2.0).coerceIn(config.minimumRelocalizationStdMetres, config.maximumRelocalizationStdMetres)
+        val kept = mutableParticles.sortedByDescending { it.weight }.take(max(1, (config.particleCount * keepFraction).toInt()))
+        val wanted = config.particleCount - kept.size
+        val moved = mutableListOf<Particle>()
+        var attempts = 0
+        while (moved.size < wanted && attempts < wanted * 50) {
+            attempts++
+            val candidate = MetricPoint(position.x + gaussian(std), position.y + gaussian(std))
+            if (!floor.isWalkable(candidate)) continue
+            val donor = kept[random.nextInt(kept.size)]
+            moved += donor.copy(x = candidate.x, y = candidate.y, floorId = floorId, previousX = candidate.x, previousY = candidate.y,
+                portalIndex = -1, stepsSincePortal = Int.MAX_VALUE)
+        }
+        while (moved.size < wanted) moved += kept[moved.size % kept.size].copy(x = position.x, y = position.y, floorId = floorId,
+            previousX = position.x, previousY = position.y, portalIndex = -1, stepsSincePortal = Int.MAX_VALUE)
+        mutableParticles = normalizeWeights((kept + moved).map { it.copy(weight = 1.0) })
+        addEvent(FilterEventType.GLOBAL_RELOCALIZED, detail = "Re-centred ${moved.size} particles on a consistent Wi-Fi fix")
+        return true
+    }
+
+    /** The cloud's heading bias: the weighted circular mean of the particles' offsets (0 when lost). */
+    fun headingBias(): Double {
+        if (mutableParticles.isEmpty()) return 0.0
+        val s = mutableParticles.sumOf { it.weight * sin(it.headingOffsetRadians) }
+        val c = mutableParticles.sumOf { it.weight * cos(it.headingOffsetRadians) }
+        return if (s == 0.0 && c == 0.0) 0.0 else atan2(s, c)
+    }
+
+    /**
+     * Gated compass fusion: moves each particle's heading bias by [gain] of the gap between its heading
+     * ([measuredHeadingRadians] plus its bias) and [targetHeadingRadians], when that gap is within [maxErrorRadians].
+     * Returns how many particles moved.
+     */
+    fun pullHeadingBias(measuredHeadingRadians: Double, targetHeadingRadians: Double, gain: Double,
+                        maxErrorRadians: Double = PI): Int =
+        nudgeHeadingBias(measuredHeadingRadians, gain, maxErrorRadians) { targetHeadingRadians }
+
+    /**
+     * Corridor alignment while walking straight: each particle's heading ([measuredHeadingRadians] plus its bias) is
+     * pulled by [gain] toward the nearest of [axesRadians] (an axis runs both ways) when within [maxErrorRadians].
+     */
+    fun alignHeadingToAxes(measuredHeadingRadians: Double, axesRadians: List<Double>, gain: Double,
+                           maxErrorRadians: Double = 20.0 * PI / 180.0): Int {
+        if (axesRadians.isEmpty()) return 0
+        val directions = axesRadians.flatMap { listOf(it, it + PI) }
+        return nudgeHeadingBias(measuredHeadingRadians, gain, maxErrorRadians) { heading ->
+            directions.minBy { abs(normalizeRadians(it - heading)) }
+        }
+    }
+
+    /** Wi-Fi track heading: shifts every particle's bias by [deltaRadians]. */
+    fun shiftHeadingBias(deltaRadians: Double) {
+        require(deltaRadians.isFinite())
+        if (mutableParticles.isEmpty() || deltaRadians == 0.0) return
+        mutableParticles = mutableParticles.map { it.copy(headingOffsetRadians = normalizeRadians(it.headingOffsetRadians + deltaRadians)) }
+    }
+
+    private fun nudgeHeadingBias(measured: Double, gain: Double, maxError: Double, target: (Double) -> Double): Int {
+        require(gain in 0.0..1.0 && measured.isFinite())
+        if (mutableParticles.isEmpty() || gain == 0.0) return 0
+        var moved = 0
+        mutableParticles = mutableParticles.map { p ->
+            val heading = normalizeRadians(measured + p.headingOffsetRadians)
+            val error = normalizeRadians(target(heading) - heading)
+            if (abs(error) > maxError) p else {
+                moved++
+                p.copy(headingOffsetRadians = normalizeRadians(p.headingOffsetRadians + gain * error))
+            }
+        }
+        return moved
+    }
+
     fun effectiveParticleCount(): Double {
         val squaredWeightSum = mutableParticles.sumOf { it.weight.squared() }
         return if (squaredWeightSum > 0.0) 1.0 / squaredWeightSum else 0.0
@@ -1089,7 +1200,7 @@ class ParticleFilter(
      * whether they survive, so one noisy fix cannot drag the estimate but consistent fixes can.
      */
     private fun injectAroundWifi(match: WifiMatchResult, position: MetricPoint, floorId: String) {
-        val count = (config.particleCount * config.wifiInjectionFraction).toInt()
+        val count = (config.particleCount * injectionFraction(match.confidence)).toInt()
         if (count == 0 || match.confidence < config.wifiInjectionMinimumConfidence || mutableParticles.size < 2) return
         val floor = metricMap.floors[floorId] ?: return
         val std = (match.uncertaintyRadiusMetres / 2.0).coerceIn(config.minimumRelocalizationStdMetres, config.maximumRelocalizationStdMetres)
@@ -1112,12 +1223,22 @@ class ParticleFilter(
         mutableParticles = ranked.drop(injected.size) + injected
     }
 
+    /** The SR-MCL share for a match of [confidence]: [ParticleFilterConfig.wifiInjectionFraction] up to the max share. */
+    internal fun injectionFraction(confidence: Double): Double {
+        val low = config.wifiInjectionFraction
+        val high = config.wifiInjectionMaxFraction ?: return low
+        if (high <= low) return low
+        val span = (1.0 - config.wifiInjectionMinimumConfidence).coerceAtLeast(1e-9)
+        return low + (high - low) * ((confidence - config.wifiInjectionMinimumConfidence) / span).coerceIn(0.0, 1.0)
+    }
+
     private fun relocateFromWifi(match: WifiMatchResult) {
         val position = requireNotNull(match.estimatedPosition)
         val floor = requireNotNull(match.estimatedFloorId)
         val std = (match.uncertaintyRadiusMetres / 2.0)
             .coerceIn(config.minimumRelocalizationStdMetres, config.maximumRelocalizationStdMetres)
-        initializeParticles(AbsoluteFix(position, floor, AbsoluteFixSource.WIFI), std)
+        val bias = if (config.keepHeadingBiasOnRelocalization && mutableParticles.isNotEmpty()) headingBias() else 0.0
+        initializeParticles(AbsoluteFix(position, floor, AbsoluteFixSource.WIFI, initialHeadingOffsetRadians = bias), std)
         addEvent(FilterEventType.GLOBAL_RELOCALIZED, detail = "Reinitialized around strong Wi-Fi fix")
     }
 

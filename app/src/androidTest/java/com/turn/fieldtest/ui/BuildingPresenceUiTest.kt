@@ -12,39 +12,42 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** "Not in this building": the banner's actions, and the "Check I'm in the building" switch. */
+/** Building presence is a firm decision: the banner offers Retry, never an "I'm here anyway" override. */
 @RunWith(AndroidJUnit4::class)
 class BuildingPresenceUiTest {
     @get:Rule val compose = createComposeRule()
 
-    private fun switchFor(title: String) = compose.onNodeWithContentDescription(title)
+    @Test fun notInTheBuildingOffersRetryAndNoOverride() {
+        var retried = 0; var relocalised = 0
+        compose.setContent { TurnTheme { PresenceBanner("You don't seem to be in C block. TURN can't track you here.",
+            out = true, retry = true, onRetry = { retried++ }, onSetPosition = { relocalised++ }) } }
+        compose.onNodeWithText("TURN can't track you here", substring = true).assertExists()
+        compose.onNodeWithText("I'm in the building").assertDoesNotExist()
+        compose.onNodeWithText("Retry").performClick()
+        compose.runOnIdle { assertEquals(1 to 0, retried to relocalised) }
+    }
 
-    @Test fun outOfTheBuildingOffersImInTheBuilding() {
-        var confirmed = 0; var relocalised = 0
-        compose.setContent { TurnTheme { PresenceBanner("You don't seem to be in C block. Your position is paused until its Wi-Fi is seen again.",
-            out = true, onConfirmInside = { confirmed++ }, onSetPosition = { relocalised++ }) } }
-        compose.onNodeWithText("You don't seem to be in C block", substring = true).assertExists()
-        compose.onNodeWithText("I'm in the building").performClick()
-        compose.runOnIdle { assertEquals(1 to 0, confirmed to relocalised) }
+    @Test fun checkingAndNoRecordingOfferNoAction() {
+        compose.setContent { TurnTheme { PresenceBanner("Record Wi-Fi in this building first · TURN can't tell whether you're in C block without it",
+            out = true, retry = false, onRetry = {}, onSetPosition = {}) } }
+        compose.onNodeWithText("Record Wi-Fi in this building first", substring = true).assertExists()
+        compose.onNodeWithText("Retry").assertDoesNotExist()
+        compose.onNodeWithText("I'm in the building").assertDoesNotExist()
     }
 
     @Test fun backInTheBuildingOffersSetMyPosition() {
         var relocalised = 0
-        compose.setContent { TurnTheme { PresenceBanner("Back in C block · finding your position from Wi-Fi", out = false,
-            onConfirmInside = {}, onSetPosition = { relocalised++ }) } }
+        compose.setContent { TurnTheme { PresenceBanner("Back in C block · finding your position from Wi-Fi", out = false, retry = false,
+            onRetry = {}, onSetPosition = { relocalised++ }) } }
         compose.onNodeWithText("Set my position").performClick()
         compose.runOnIdle { assertEquals(1, relocalised) }
     }
 
-    @Test fun theSwitchIsSavedLockedWhileNavigatingAndOffInDemo() {
-        val s = TurnAppState().apply { mode = DataMode.REAL_DEVICE; presenceHint = "Record Wi-Fi to let the app check you're in the building" }
+    @Test fun theNormalFloorSourcesHaveNoPresenceSwitch() {
+        val s = TurnAppState().apply { mode = DataMode.REAL_DEVICE }
         compose.setContent { TurnTheme { FloorSourcesCard(s) } }
-        switchFor("Check I'm in the building").assertIsOff().performClick()
-        compose.runOnIdle { assertTrue(s.presenceCheckEnabled) }
-        compose.onNodeWithText("Record Wi-Fi to let the app check you're in the building").assertExists()
-        compose.runOnIdle { s.presenceCheckEnabled = true; s.liveRunning = true }
-        switchFor("Check I'm in the building").assertIsNotEnabled()
-        compose.runOnIdle { s.liveRunning = false; s.mode = DataMode.DEMO }
-        switchFor("Check I'm in the building").assertIsOff().assertIsNotEnabled()
+        compose.onNodeWithContentDescription("Check I'm in the building").assertDoesNotExist()
+        compose.onNodeWithText("Check I'm in the building").assertDoesNotExist()
+        compose.runOnIdle { assertFalse("the testing override is off by default", s.allowTrackingOutsideBuilding) }
     }
 }

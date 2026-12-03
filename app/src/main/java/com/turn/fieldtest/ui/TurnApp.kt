@@ -49,8 +49,8 @@ data class TurnAppActions(
     val onCBlockImportAll: () -> Unit = {},
     /** Quick floor survey (5 Wi-Fi spots) on every C block floor of the open building, saved at once. */
     val onQuickSurveyAllCBlock: () -> Unit = {},
-    /** Banner action "I'm in the building" while the presence check says you are not. */
-    val onPresenceConfirmed: () -> Unit = {},
+    /** Banner action "Retry" while the presence check says you are not in the building. */
+    val onPresenceRetry: () -> Unit = {},
     /** Saves the phone's coarse location as the open building's location (asks for location permission first). */
     val onBuildingLocationRequested: () -> Unit = {},
     /** Saves the open building's floor elevations (floor id -> metres; all null clears them). */

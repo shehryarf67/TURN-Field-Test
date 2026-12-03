@@ -698,14 +698,23 @@ class TurnAppState {
      * the other preferences and snapshotted when a session starts; the switches are locked while one runs.
      */
     var floorSources by mutableStateOf(com.turn.fieldtest.core.FloorSources())
-    /** "Check I'm in the building" (saved; snapshotted at session start; off in Demo mode). */
-    var presenceCheckEnabled by mutableStateOf(false)
-    /** True while the running session thinks you are not in the building: the dot is grey and the position paused. */
+    /**
+     * Settings → Advanced, testing only (saved; snapshotted at session start; default off): track even when the building
+     * presence check says you are not there. Each session that used it logs so.
+     */
+    var allowTrackingOutsideBuilding by mutableStateOf(false)
+    /** True while live tracking is paused: presence not yet confirmed, or you don't seem to be in the building. */
     var outOfBuilding by mutableStateOf(false)
     /** Banner while out of the building, or just back and waiting for a fresh fix; null otherwise. */
     var presenceBanner by mutableStateOf<String?>(null)
     /** One-line hint when the check cannot run, e.g. no Wi-Fi recorded yet; null otherwise. */
     var presenceHint by mutableStateOf<String?>(null)
+    /** The presence banner offers Retry (not while checking, nor when the building has no Wi-Fi recording). */
+    var presenceRetry by mutableStateOf(false)
+    /** The latest scan's presence evidence ("4 of 6 strong networks known, best match 12 dB"), for diagnostics. */
+    var presenceDetail by mutableStateOf<String?>(null)
+    /** The latest heading self-correction (corridor, compass, Wi-Fi track), for diagnostics. */
+    var lastHeadingCorrection by mutableStateOf<String?>(null)
     /** Live notice naming a floor link that is off: at session start, or after a floor change was not followed. */
     var floorLinkNotice by mutableStateOf<String?>(null)
     /** True while every step since the last good one would leave the walkable map: the dot is held where it was. */

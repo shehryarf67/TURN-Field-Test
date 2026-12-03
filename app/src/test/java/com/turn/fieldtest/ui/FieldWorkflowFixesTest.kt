@@ -61,9 +61,9 @@ class FieldWorkflowFixesTest {
     }
 
     @Test
-    fun navigationScansEveryEightSecondsWithoutThrottlingAndBurstsStayInsideTheBudget() {
+    fun navigationScansBackToBackWithoutThrottlingAndBurstsStayInsideTheBudget() {
         val policy = WifiScanThrottlePolicy()
-        assertEquals(8_000L, policy.nextPermittedEpochMillis(0L, emptyList(), false, fast = false))
+        assertEquals(3_500L, policy.nextPermittedEpochMillis(0L, emptyList(), false, fast = false))
         // Navigation keeps 30 s pacing but never schedules a fifth scan inside two minutes (a burst used some).
         assertEquals(30_000L, policy.nextPermittedEpochMillis(0L, emptyList(), true, fast = false))
         assertEquals(121_000L, policy.nextPermittedEpochMillis(40_000L, listOf(0L, 6_500L, 13_000L), true, fast = false))
@@ -73,6 +73,10 @@ class FieldWorkflowFixesTest {
         assertEquals(121_000L, policy.burstPermittedEpochMillis(listOf(0L, 30_000L, 60_000L, 90_000L), true))
         assertEquals(95_000L, policy.burstPermittedEpochMillis(listOf(0L, 30_000L, 60_000L, 90_000L), false))
         assertNull(policy.burstPermittedEpochMillis(emptyList(), true))
+        // Floor-change hold or near a link (urgent): survey pacing inside the budget with throttling on, back to back without.
+        assertEquals(6_500L, policy.nextPermittedEpochMillis(0L, emptyList(), true, fast = false, urgent = true))
+        assertEquals(121_000L, policy.nextPermittedEpochMillis(19_500L, listOf(0L, 6_500L, 13_000L), true, fast = false, urgent = true))
+        assertEquals(3_500L, policy.nextPermittedEpochMillis(0L, emptyList(), false, fast = false, urgent = true))
     }
 
     @Test

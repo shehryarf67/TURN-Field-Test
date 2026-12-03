@@ -113,11 +113,12 @@ internal fun LiveNoticeBanner(text: String, actionLabel: String, onAction: () ->
 }
 
 /**
- * "Not in this building" (presence check): while out, an amber banner with "I'm in the building"; once back and waiting
- * for a Wi-Fi fix, "Set my position" (Relocalize) in case nothing matches.
+ * Building presence: while tracking is blocked ([out]), an amber banner, with "Retry" when [retry] (you don't seem to be
+ * in the building; never an "I'm here anyway" override); once back and waiting for a Wi-Fi fix, "Set my position"
+ * (Relocalize) in case nothing matches.
  */
 @Composable
-internal fun PresenceBanner(text: String, out: Boolean, onConfirmInside: () -> Unit, onSetPosition: () -> Unit) {
+internal fun PresenceBanner(text: String, out: Boolean, retry: Boolean, onRetry: () -> Unit, onSetPosition: () -> Unit) {
     val ink = if (out) Color(0xFF1C1C1E) else MaterialTheme.colorScheme.onSurface
     Surface(shape = RoundedCornerShape(22.dp), modifier = Modifier.softShadow(RoundedCornerShape(22.dp), 12.dp),
         color = if (out) TurnAmber.copy(alpha = 0.97f) else TurnColors.current.raised, contentColor = ink) {
@@ -125,10 +126,8 @@ internal fun PresenceBanner(text: String, out: Boolean, onConfirmInside: () -> U
             .semantics { liveRegion = LiveRegionMode.Polite }, verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Outlined.WifiOff, null, tint = if (out) ink else MaterialTheme.colorScheme.primary)
             Text(text, Modifier.weight(1f).padding(horizontal = 12.dp), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = ink)
-            TextButton(onClick = if (out) onConfirmInside else onSetPosition,
-                colors = if (out) ButtonDefaults.textButtonColors(contentColor = ink) else ButtonDefaults.textButtonColors()) {
-                Text(if (out) "I'm in the building" else "Set my position")
-            }
+            if (out && retry) TextButton(onClick = onRetry, colors = ButtonDefaults.textButtonColors(contentColor = ink)) { Text("Retry") }
+            else if (!out) TextButton(onClick = onSetPosition) { Text("Set my position") }
         }
     }
 }

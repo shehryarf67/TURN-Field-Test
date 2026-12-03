@@ -9,7 +9,6 @@ import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Stairs
 import androidx.compose.material.icons.outlined.Wifi
-import androidx.compose.material.icons.outlined.WifiOff
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -63,11 +62,6 @@ internal fun FloorSourcesCard(state: TurnAppState, modifier: Modifier = Modifier
             ListDivider()
             ListRow("Magnetic map matching", subtitle = "Uses recorded magnetic paths to steady your position", icon = Icons.Outlined.Explore,
                 checked = state.magneticCorrectionsEnabled, onCheckedChange = { if (!locked) state.magneticCorrectionsEnabled = it }, enabled = !locked)
-            ListDivider()
-            val demo = state.mode == com.turn.fieldtest.ui.model.DataMode.DEMO
-            ListRow("Check I'm in the building", subtitle = "Pauses your position when none of the building's Wi-Fi is heard (e.g. at home)",
-                icon = Icons.Outlined.WifiOff, checked = state.presenceCheckEnabled && !demo,
-                onCheckedChange = { if (!locked) state.presenceCheckEnabled = it }, enabled = !locked && !demo)
         }
         state.presenceHint?.let { Text(it, Modifier.padding(start = 16.dp, top = 6.dp), style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant) }

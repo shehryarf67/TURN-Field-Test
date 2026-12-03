@@ -145,7 +145,7 @@ class AndroidSensorSource(
                     turnType == selectedHeadingSource() -> config.samplingPeriodUs
                     // Magnetic features need several readings per step; ~16 Hz is cheap even on old phones.
                     turnType == TurnSensorType.MAGNETOMETER || turnType == TurnSensorType.GRAVITY ||
-                        (turnType == TurnSensorType.ACCELEROMETER && (accelerometerIsGravitySource() || liftMotionSampling)) -> SensorManager.SENSOR_DELAY_UI
+                        turnType == TurnSensorType.ACCELEROMETER -> SensorManager.SENSOR_DELAY_UI
                     else -> SensorManager.SENSOR_DELAY_NORMAL
                 }
                 sensorManager.registerListener(this, sensor, period)
@@ -156,19 +156,9 @@ class AndroidSensorSource(
     }
 
     override fun setLiftMotionSampling(enabled: Boolean) {
-        if (liftMotionSampling == enabled) return
+        // The accelerometer is now always registered (the stationary detector and step check need it), so lift motion
+        // sampling needs no extra registration; the flag is kept for callers.
         liftMotionSampling = enabled
-        if (!mutableState.value.running) return
-        val accelerometer = sensorsByAndroidType[Sensor.TYPE_ACCELEROMETER] ?: return
-        val otherwiseNeeded = selectedStepSource() == TurnSensorType.ACCELEROMETER || config.enableAccelerometerFallback || accelerometerIsGravitySource()
-        if (otherwiseNeeded) return
-        if (enabled) {
-            if (runCatching { sensorManager.registerListener(this, accelerometer, SensorManager.SENSOR_DELAY_UI) }.getOrDefault(false))
-                registeredTypes += Sensor.TYPE_ACCELEROMETER
-        } else {
-            runCatching { sensorManager.unregisterListener(this, accelerometer) }
-            registeredTypes -= Sensor.TYPE_ACCELEROMETER
-        }
     }
 
     override fun stop() {
@@ -215,7 +205,8 @@ class AndroidSensorSource(
             val sensor = sensorsByAndroidType[androidType] ?: return@forEach
             val shouldRegister = when (turnType) {
                 TurnSensorType.ACCELEROMETER ->
-                    selectedStep == TurnSensorType.ACCELEROMETER || config.enableAccelerometerFallback || accelerometerIsGravitySource() || liftMotionSampling
+                    // Always: the stationary detector and the step peak check (MotionGate) need it while tracking.
+                    true
                 // Prefer the uncalibrated field: Android's own recalibration can otherwise jump mid-walk.
                 TurnSensorType.MAGNETOMETER -> androidType == preferredMagnetometerType()
                 else -> true
@@ -236,10 +227,6 @@ class AndroidSensorSource(
         sensorsByAndroidType[Sensor.TYPE_MAGNETIC_FIELD] != null -> Sensor.TYPE_MAGNETIC_FIELD
         else -> null
     }
-
-    /** Phones without a gravity sensor derive gravity from the accelerometer for magnetic features. */
-    private fun accelerometerIsGravitySource() = preferredMagnetometerType() != null &&
-        sensorsByAndroidType[Sensor.TYPE_GRAVITY] == null && sensorsByAndroidType[Sensor.TYPE_ACCELEROMETER] != null
 
     private fun selectedHeadingSource(): TurnSensorType? = when {
         sensorsByAndroidType[Sensor.TYPE_GAME_ROTATION_VECTOR] != null -> TurnSensorType.GAME_ROTATION_VECTOR

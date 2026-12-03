@@ -203,6 +203,25 @@ class CanvasWorkflowTest {
         compose.runOnIdle {assertEquals(1,starts);assertEquals("lab",state.selectedDestinationId);assertEquals(Offset(3f,3f),state.manualStartPoint)}
     }
 
+    @Test fun clearButtonsEmptyFromAndToAndDropTheRoute() {
+        val state=fixture()
+        compose.setContent {TurnApp(state,TurnAppActions(onDestinationSelected={state.selectedDestinationId=it}))}
+        compose.onNodeWithContentDescription("Clear start").assertDoesNotExist()
+        compose.onNodeWithText("Where are you?").performClick()
+        compose.onNodeWithText("Show survey points (1)").performScrollTo().performClick()
+        compose.onNodeWithText("RP-01").performScrollTo().performClick()
+        compose.onAllNodesWithText("Lab 1").onLast().performClick()
+        compose.onNodeWithText("12 m").assertExists()
+        compose.onNodeWithContentDescription("Clear destination").assertHeightIsAtLeast(48.dp).performClick()
+        compose.onNodeWithText("Choose a destination").assertExists()
+        compose.onNodeWithText("12 m").assertDoesNotExist()
+        compose.runOnIdle {assertNull(state.selectedDestinationId);assertEquals(Offset(3f,3f),state.manualStartPoint)}
+        compose.onNodeWithContentDescription("Clear start").assertHeightIsAtLeast(48.dp).performClick()
+        compose.onNodeWithText("Where are you?").assertExists()
+        compose.onNodeWithContentDescription("Clear start").assertDoesNotExist()
+        compose.runOnIdle {assertNull(state.manualStartPoint);assertFalse(state.liveRunning)}
+    }
+
     @Test fun wifiStartAlsoPromptsForDestinationAndDoesNotLoopBackToStartSelection() {
         val state=fixture()
         compose.setContent {TurnApp(state,TurnAppActions(onDestinationSelected={state.selectedDestinationId=it}))}
@@ -360,7 +379,8 @@ class CanvasWorkflowTest {
         compose.setContent { TurnApp(state) }
         compose.onNodeWithContentDescription("Map options").performClick()
         compose.onNodeWithContentDescription("Dark mode").performClick()
-        compose.onNodeWithContentDescription("Show tracking details on the map").performClick()
+        // "Set map direction" pushed the Advanced switches below the fold of the (scrollable) sheet: scroll, then tap.
+        compose.onNodeWithContentDescription("Show tracking details on the map").performScrollTo().performClick()
         compose.onNodeWithText("Particles").performScrollTo().assertIsDisplayed()
         compose.runOnIdle {
             assertTrue(state.darkTheme); assertTrue(state.debugOverlays); assertTrue(state.liveRunning)

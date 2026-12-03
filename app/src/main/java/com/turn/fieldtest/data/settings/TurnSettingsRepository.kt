@@ -42,8 +42,8 @@ data class TurnSettings(
     val magneticCorrectionsEnabled: Boolean = true,
     /** Wi-Fi survey scans per spot (1-20). */
     val surveyScanTarget: Int = 6,
-    /** "Check I'm in the building": pause the position when the building's Wi-Fi is not heard. */
-    val buildingPresenceCheck: Boolean = false,
+    /** Settings → Advanced (testing): track and navigate even when the building presence check says you are not there. */
+    val allowTrackingOutsideBuilding: Boolean = false,
     /** Settings → Advanced: show the AR floor mapper (labs). */
     val showArMapper: Boolean = false,
     /** Per-floor "Mirror left/right" choices (floor id -> on); a floor without one uses MirroredFrame.defaultFor. */
@@ -118,7 +118,7 @@ class DataStoreTurnSettingsRepository(context: Context) : TurnSettingsRepository
             stepCues = preferences[Keys.SOURCE_STEP_CUES] ?: true, liftMotion = preferences[Keys.SOURCE_LIFT_MOTION] ?: false),
         magneticCorrectionsEnabled = preferences[Keys.MAGNETIC_CORRECTIONS] ?: true,
         surveyScanTarget = preferences[Keys.SURVEY_SCAN_TARGET] ?: 6,
-        buildingPresenceCheck = preferences[Keys.PRESENCE_CHECK] ?: false,
+        allowTrackingOutsideBuilding = preferences[Keys.ALLOW_OUTSIDE_BUILDING] ?: false,
         showArMapper = preferences[Keys.SHOW_AR_MAPPER] ?: false,
         mirrorOverrides = com.turn.fieldtest.core.MirroredFrame.decode(preferences[Keys.MIRROR_OVERRIDES]),
         mapNorthOffsets = com.turn.fieldtest.core.MapNorth.decode(preferences[Keys.MAP_NORTH_OFFSETS]),
@@ -149,7 +149,7 @@ class DataStoreTurnSettingsRepository(context: Context) : TurnSettingsRepository
         preferences[Keys.SOURCE_LIFT_MOTION] = value.floorSources.liftMotion
         preferences[Keys.MAGNETIC_CORRECTIONS] = value.magneticCorrectionsEnabled
         preferences[Keys.SURVEY_SCAN_TARGET] = value.surveyScanTarget
-        preferences[Keys.PRESENCE_CHECK] = value.buildingPresenceCheck
+        preferences[Keys.ALLOW_OUTSIDE_BUILDING] = value.allowTrackingOutsideBuilding
         preferences[Keys.SHOW_AR_MAPPER] = value.showArMapper
         preferences[Keys.MIRROR_OVERRIDES] = com.turn.fieldtest.core.MirroredFrame.encode(value.mirrorOverrides)
         preferences[Keys.MAP_NORTH_OFFSETS] = com.turn.fieldtest.core.MapNorth.encode(value.mapNorthOffsets)
@@ -178,7 +178,7 @@ class DataStoreTurnSettingsRepository(context: Context) : TurnSettingsRepository
         val SOURCE_LIFT_MOTION = booleanPreferencesKey("floor_source_lift_motion")
         val MAGNETIC_CORRECTIONS = booleanPreferencesKey("magnetic_corrections")
         val SURVEY_SCAN_TARGET = intPreferencesKey("survey_scan_target")
-        val PRESENCE_CHECK = booleanPreferencesKey("building_presence_check")
+        val ALLOW_OUTSIDE_BUILDING = booleanPreferencesKey("allow_tracking_outside_building")
         val SHOW_AR_MAPPER = booleanPreferencesKey("show_ar_mapper")
         val MIRROR_OVERRIDES = stringSetPreferencesKey("mirror_overrides")
         val MAP_NORTH_OFFSETS = stringSetPreferencesKey("map_north_offsets")

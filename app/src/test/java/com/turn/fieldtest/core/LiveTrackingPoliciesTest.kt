@@ -19,6 +19,15 @@ class LiveTrackingPoliciesTest {
         assertTrue(gate.allow(match("F2", 1.0), here))
     }
 
+    @Test fun standingStillOnlyAConfidentScanThatAgreesWithThePreviousOneCorrects() {
+        val gate = WifiRelocalizationGate()
+        val here = cloud("F1", 0.0)
+        assertEquals(WifiGateDecision.IGNORE, gate.decide(match("F1", 2.0), here, stationary = true), "first scan: nothing to agree with")
+        assertEquals(WifiGateDecision.CORRECT, gate.decide(match("F1", 3.0), here, stationary = true), "agrees with the previous scan")
+        assertEquals(WifiGateDecision.IGNORE, gate.decide(match("F1", 12.0), here, stationary = true), "jumped 9 m")
+        assertEquals(WifiGateDecision.CORRECT, gate.decide(match("F1", 2.0), here, stationary = false), "walking: as usual")
+    }
+
     @Test fun anUnsureOrLostCloudOrTheUserIsNeverHeld() {
         val gate = WifiRelocalizationGate()
         assertTrue(gate.allow(match("F1", 30.0), cloud("F1", 0.0, uncertainty = 12.0)))

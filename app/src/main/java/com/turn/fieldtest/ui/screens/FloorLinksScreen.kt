@@ -165,7 +165,7 @@ private fun CBlockLinkCard(state: TurnAppState, cBlockFloors: Int, enabled: Bool
     }
 }
 
-/** Optional building location for the "Check I'm in the building" GPS check (one coarse fix at Live locate start). */
+/** Optional building location for the building presence GPS check (one coarse fix at Live locate start). */
 @Composable
 private fun BuildingLocationCard(state: TurnAppState, enabled: Boolean, onUseHere: () -> Unit) {
     val venue = state.buildingFloorMaps.values.firstOrNull()?.venue

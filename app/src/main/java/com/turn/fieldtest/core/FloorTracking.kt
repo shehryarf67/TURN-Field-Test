@@ -176,6 +176,7 @@ class FloorTrackingCoordinator(
     /** Logs a building-presence change (the floor itself is untouched; a return re-fixes by Wi-Fi or Relocalise). */
     fun onPresence(change: PresenceChange, nowNanos: Long) {
         see(nowNanos)
+        if (change.state == PresenceState.CHECKING) return
         emit(if (change.state == PresenceState.OUT_OF_BUILDING) FloorTrackingEventType.PRESENCE_LOST else FloorTrackingEventType.PRESENCE_RESTORED,
             nowNanos, detail = change.reason)
     }
@@ -546,6 +547,7 @@ class FloorTrackingCoordinator(
         if (filter == null || filter.isLost) return null
         val current = decision.floorId
         val shares = evidence?.shares().orEmpty()
+        val heldBefore = hold.held
         if (hold.onWifi(shares[current], cueActive(nowNanos))) emit(FloorTrackingEventType.DWELL_CUE, nowNanos, detail = "hold ended: Wi-Fi back on $current")
         val lean = shares.filterKeys { it != current && it in topology.levels }.maxByOrNull { it.value }
         if (lean != null && lean.value >= WIFI_LEAN_SHARE && !hold.held && sources.stepCues) {
@@ -558,8 +560,14 @@ class FloorTrackingCoordinator(
         val voted = wifiFloorVotes.lastOrNull()
         val agreed = voted != null && voted != current && wifiFloorVotes.size == WIFI_SWITCH_SCANS && wifiFloorVotes.all { it == voted }
         val currentLevel = topology.levels.getValue(current)
-        val single = evidence?.floorId?.takeIf { f -> f != current && f in hinted && (shares[f] ?: 0.0) >= WIFI_HINT_SHARE - 1e-9 &&
-            topology.levels[f]?.let { abs(it - currentLevel) } == 1 }
+        // Field bug (16 s confirmations): a hold that a Wi-Fi lean or a marker tap started was not a hint, so its floor
+        // waited for two agreeing scans. A hold already running before this scan now lets one scan with at least
+        // WIFI_HOLD_SHARE confirm one of the held link's floors.
+        // Not straight after a clear scan for another floor: alternating scans never switch.
+        val previousVote = wifiFloorVotes.elementAtOrNull(wifiFloorVotes.size - 2)
+        val holdTargets = if (heldBefore) hold.link?.targets.orEmpty().filter { previousVote == null || previousVote == it }.toSet() else emptySet()
+        val single = evidence?.floorId?.takeIf { f -> f != current && topology.levels[f]?.let { abs(it - currentLevel) } == 1 &&
+            ((f in hinted && (shares[f] ?: 0.0) >= WIFI_HINT_SHARE - 1e-9) || (f in holdTargets && (shares[f] ?: 0.0) >= WIFI_HOLD_SHARE - 1e-9)) }
         val target = (if (agreed) voted else single) ?: return null
         val toLevel = topology.levels.getValue(target)
         val result = if (near.floorId == target) {
@@ -580,6 +588,8 @@ class FloorTrackingCoordinator(
         val source = when {
             agreed -> FloorChangeSource.WIFI_NEAREST_LINK
             target in nowCueTargets(nowNanos) -> FloorChangeSource.WIFI_CUE_NEAREST_LINK
+            target == routeTargetFloorId -> FloorChangeSource.WIFI_ROUTE_NEAREST_LINK
+            target in holdTargets -> FloorChangeSource.WIFI_CUE_NEAREST_LINK
             else -> FloorChangeSource.WIFI_ROUTE_NEAREST_LINK
         }
         cueTargets = emptySet()
@@ -788,6 +798,8 @@ class FloorTrackingCoordinator(
         const val STAIRS_CUE_EXTRA_METRES = 3.0
         /** One fresh scan with at least this share for the cue or route floor switches it (no barometer). */
         const val WIFI_HINT_SHARE = 0.6
+        /** During a floor-change hold, one scan with at least this share for one of the held link's floors confirms it. */
+        const val WIFI_HOLD_SHARE = 0.7
         /** A scan leaning at least this much to another floor near a link starts the floor-change hold. */
         const val WIFI_LEAN_SHARE = 0.5
         /** A Stairs/Lift marker tap holds at the nearest matching link within this distance. */

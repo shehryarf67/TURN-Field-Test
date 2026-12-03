@@ -6,81 +6,113 @@ import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
 
-/** Tunables of the "Check I'm in the building" presence check (Diagnostics overrides: presence.*). */
+/** Tunables of the building presence check (Diagnostics overrides: presence.*). */
 @Serializable
 data class PresenceConfig(
-    /**
-     * This many live scans in a row that heard networks, but none of the building's (at any strength), mean you have
-     * left. One known network, however weak, means you are still in or near the building.
-     */
+    /** While tracking: this many fresh scans in a row that do not look like the building pause guidance. */
     val emptyScansToLeave: Int = 3,
-    /** Coming back needs a scan with this many known networks (the live matcher's minimum), or all of them if fewer. */
+    /** A scan looks like the building only with at least this many strong live networks known from its fingerprints. */
     val sharedBssidsToReturn: Int = 3,
-    /** Fewer known networks than this (e.g. a building with almost no Wi-Fi recorded) keeps the check inactive. */
+    /** Fewer known networks than this: the building has no usable Wi-Fi recording, so presence cannot be decided. */
     val minimumKnownBssids: Int = 3,
     /** Default radius around the building's GPS location. */
     val defaultRadiusMetres: Double = 300.0,
+    /** Fresh scans in a row that look like the building before tracking starts (or resumes). */
+    val presentScansToEnter: Int = 2,
+    /** Live networks at least this strong count as "strong". */
+    val strongRssiDbm: Int = -80,
+    /** At least this share of the strong live networks must be known from the building's fingerprints. */
+    val minimumKnownShare: Double = 0.3,
+    /** The best fingerprint match must be within the matcher's normal threshold (its "unlike the database" limit). */
+    val maximumMatchDistanceDb: Double = 35.0,
 ) {
     init {
         require(emptyScansToLeave in 1..20)
         require(sharedBssidsToReturn in 1..20)
         require(minimumKnownBssids >= 1)
         require(defaultRadiusMetres > 0.0)
+        require(presentScansToEnter in 1..10)
+        require(minimumKnownShare in 0.0..1.0)
+        require(maximumMatchDistanceDb > 0.0)
     }
 }
 
-enum class PresenceState { IN_BUILDING, OUT_OF_BUILDING }
+/** CHECKING until fresh scans decide; tracking runs only IN_BUILDING. */
+enum class PresenceState { CHECKING, IN_BUILDING, OUT_OF_BUILDING }
 
 /** Why the state changed, for the banner and the floor-change log. */
 data class PresenceChange(val state: PresenceState, val reason: String)
 
+/** What one fresh scan says about being in the building. */
+data class PresenceScan(val strong: Int, val knownStrong: Int, val bestMatchDistanceDb: Double?, val present: Boolean) {
+    val knownShare: Double get() = if (strong == 0) 0.0 else knownStrong.toDouble() / strong
+    fun describe(): String = String.format(java.util.Locale.ROOT, "%d of %d strong networks known, best match %s",
+        knownStrong, strong, bestMatchDistanceDb?.takeIf { it.isFinite() }?.let { String.format(java.util.Locale.ROOT, "%.0f dB", it) } ?: "none")
+}
+
 /**
- * Notices when live tracking runs outside the building (at home the dot would otherwise wander over the C block map):
- * [PresenceConfig.emptyScansToLeave] scans in a row that heard networks but none of the building's known ones (at any
- * strength) switch to OUT_OF_BUILDING; a scan hearing [PresenceConfig.sharedBssidsToReturn] of them switches back. A
- * GPS fix far from the building's location also switches out. Inactive (never changes state) when the check is off or
- * fewer than [PresenceConfig.minimumKnownBssids] networks are known, so behaviour is then exactly as before.
+ * A firm decision on whether you are in the building, from Wi-Fi alone. One scan looks like the building when at least
+ * [PresenceConfig.sharedBssidsToReturn] of its strong networks (≥ [PresenceConfig.strongRssiDbm]) are known from the
+ * building's fingerprints, they are at least [PresenceConfig.minimumKnownShare] of the strong ones, and the best
+ * fingerprint match is within [PresenceConfig.maximumMatchDistanceDb]. The session starts CHECKING: tracking waits for
+ * [PresenceConfig.presentScansToEnter] such scans in a row; the same number of scans that do not look like it decides
+ * OUT_OF_BUILDING ("TURN can't track you here"). While IN_BUILDING, [PresenceConfig.emptyScansToLeave] in a row pause
+ * guidance; [PresenceConfig.presentScansToEnter] in a row resume it. A GPS fix far from the building also decides out.
+ * [active] is false when the check is off (Demo) or the building has fewer than [PresenceConfig.minimumKnownBssids]
+ * known networks (the caller then asks for a Wi-Fi recording first); an inactive tracker stays IN_BUILDING.
  */
 class BuildingPresenceTracker(knownBssids: Set<String>, private val config: PresenceConfig = PresenceConfig(), enabled: Boolean = true) {
     private val known = knownBssids.map { it.lowercase() }.toSet()
     val active: Boolean = enabled && known.size >= config.minimumKnownBssids
     val knownCount: Int get() = known.size
-    var state: PresenceState = PresenceState.IN_BUILDING
+    var state: PresenceState = if (active) PresenceState.CHECKING else PresenceState.IN_BUILDING
         private set
-    private var emptyScans = 0
+    var lastScan: PresenceScan? = null
+        private set
+    private var presentRun = 0
+    private var absentRun = 0
 
-    /** One fresh live scan (BSSID, RSSI dBm); returns the change it caused, if any. */
-    fun onScan(accessPoints: List<Pair<String, Int>>): PresenceChange? {
+    /** Judges one fresh scan (BSSID, RSSI dBm) with its best fingerprint match distance (null: no match). */
+    fun judge(accessPoints: List<Pair<String, Int>>, bestMatchDistanceDb: Double?): PresenceScan {
+        val strong = accessPoints.filter { it.second >= config.strongRssiDbm }.map { it.first.lowercase() }.toSet()
+        val knownStrong = strong.count { it in known }
+        val share = if (strong.isEmpty()) 0.0 else knownStrong.toDouble() / strong.size
+        val present = knownStrong >= config.sharedBssidsToReturn && share >= config.minimumKnownShare &&
+            bestMatchDistanceDb != null && bestMatchDistanceDb.isFinite() && bestMatchDistanceDb <= config.maximumMatchDistanceDb
+        return PresenceScan(strong.size, knownStrong, bestMatchDistanceDb, present)
+    }
+
+    /** One fresh live scan; returns the change it caused, if any. */
+    fun onScan(accessPoints: List<Pair<String, Int>>, bestMatchDistanceDb: Double?): PresenceChange? {
         // A scan that heard nothing at all is a failed scan, not another place: it neither counts nor resets.
         if (!active || accessPoints.isEmpty()) return null
-        val heard = accessPoints.map { it.first.lowercase() }.filter { it in known }.toSet()
-        return when (state) {
-            PresenceState.IN_BUILDING -> {
-                emptyScans = if (heard.isEmpty()) emptyScans + 1 else 0
-                if (emptyScans >= config.emptyScansToLeave) {
-                    state = PresenceState.OUT_OF_BUILDING
-                    PresenceChange(state, "no known Wi-Fi in $emptyScans scans")
-                } else null
-            }
-            PresenceState.OUT_OF_BUILDING -> if (heard.size >= minOf(config.sharedBssidsToReturn, known.size)) {
-                state = PresenceState.IN_BUILDING; emptyScans = 0
-                PresenceChange(state, "${heard.size} known Wi-Fi networks seen again")
-            } else null
+        val scan = judge(accessPoints, bestMatchDistanceDb).also { lastScan = it }
+        if (scan.present) { presentRun++; absentRun = 0 } else { absentRun++; presentRun = 0 }
+        val leave = if (state == PresenceState.CHECKING) config.presentScansToEnter else config.emptyScansToLeave
+        return when {
+            state != PresenceState.IN_BUILDING && presentRun >= config.presentScansToEnter ->
+                change(PresenceState.IN_BUILDING, "building Wi-Fi on $presentRun scans (${scan.describe()})")
+            state != PresenceState.OUT_OF_BUILDING && absentRun >= leave ->
+                change(PresenceState.OUT_OF_BUILDING, "not the building's Wi-Fi on $absentRun scans (${scan.describe()})")
+            else -> null
         }
     }
 
     /** A GPS fix [distanceMetres] from the building with [accuracyMetres]: clearly outside [radiusMetres] switches out. */
     fun onLocation(distanceMetres: Double, accuracyMetres: Double, radiusMetres: Double): PresenceChange? {
         if (!active || state == PresenceState.OUT_OF_BUILDING || !gpsOutside(distanceMetres, accuracyMetres, radiusMetres)) return null
-        state = PresenceState.OUT_OF_BUILDING; emptyScans = 0
-        return PresenceChange(state, String.format(java.util.Locale.ROOT, "GPS %.0f m away (±%.0f m)", distanceMetres, accuracyMetres))
+        return change(PresenceState.OUT_OF_BUILDING, String.format(java.util.Locale.ROOT, "GPS %.0f m away (±%.0f m)", distanceMetres, accuracyMetres))
     }
 
-    /** "I'm in the building": the user overrides the check until it is triggered again. */
-    fun confirmInside(): PresenceChange? {
-        if (state == PresenceState.IN_BUILDING) return null
-        state = PresenceState.IN_BUILDING; emptyScans = 0
-        return PresenceChange(state, "confirmed by you")
+    /** "Retry": check again from scratch with the next fresh scans. */
+    fun retry(): PresenceChange? {
+        if (!active || state == PresenceState.IN_BUILDING) return null
+        return change(PresenceState.CHECKING, "checking again")
+    }
+
+    private fun change(next: PresenceState, reason: String): PresenceChange {
+        state = next; presentRun = 0; absentRun = 0
+        return PresenceChange(next, reason)
     }
 
     companion object {

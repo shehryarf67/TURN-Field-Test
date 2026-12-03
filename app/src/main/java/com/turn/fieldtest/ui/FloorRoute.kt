@@ -8,6 +8,8 @@ import com.turn.fieldtest.core.MultiFloorRouter
 import com.turn.fieldtest.core.NavigationGraph
 import com.turn.fieldtest.core.RouteFailure
 import com.turn.fieldtest.core.RouteLegText
+import com.turn.fieldtest.core.RouteSmoothing
+import com.turn.fieldtest.core.stepEdges
 import com.turn.fieldtest.core.WalkLeg
 
 // Phase 3: directions between floors as the screens show them. Pure, so the leg and banner rules are JVM-tested.
@@ -131,7 +133,12 @@ fun routeToPlace(
     val graph = graphs[destinationFloorId] ?: return MultiFloorRouteResult.Unreachable(RouteFailure.NO_PATH_GRAPH)
     val node = graph.nodes.firstOrNull { it.poiId == destinationId }
         ?: return MultiFloorRouteResult.Unreachable(RouteFailure.DESTINATION_UNKNOWN)
-    return router.route(fromFloorId, start, destinationFloorId, node.id, stepFree)
+    // Item 9: draw, guide and measure along the string-pulled line (the route choice itself is unchanged).
+    return when (val found = router.route(fromFloorId, start, destinationFloorId, node.id, stepFree)) {
+        is MultiFloorRouteResult.Found -> MultiFloorRouteResult.Found(RouteSmoothing.smooth({ graphs[it]?.floor }, found.route,
+            { if (stepFree) stepEdges(graphs[it]) else emptyList() }))
+        else -> found
+    }
 }
 
 /** A route on one floor; [stepFreeBlocked] when only a way with steps exists while step-free routes are on. */
@@ -142,7 +149,7 @@ data class SameFloorRoute(val route: com.turn.fieldtest.core.NavigationRoute?, v
  * step-free edges, so an inaccessible shortcut is never taken.
  */
 fun sameFloorRoute(graph: NavigationGraph, start: MetricPoint, nodeId: String, stepFree: Boolean): SameFloorRoute {
-    val route = graph.route(start, nodeId, accessibleOnly = stepFree)
+    val route = graph.route(start, nodeId, accessibleOnly = stepFree)?.let { RouteSmoothing.smooth(graph.floor, it, if (stepFree) stepEdges(graph) else emptyList()) }
     return SameFloorRoute(route, route == null && stepFree && graph.route(start, nodeId) != null)
 }
 
