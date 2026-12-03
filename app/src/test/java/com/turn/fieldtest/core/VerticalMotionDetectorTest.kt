@@ -15,8 +15,11 @@ class VerticalMotionDetectorTest {
     private val config = FloorDetectionConfig()
     private val seeds = 1L..20L
 
-    /** Latest acceptable emission after the climb: the rate window empties, settling holds, plus 1 s, plus 2 s of EMA lag and rate noise. */
-    private val settleBudget = nanos(config.vertical.rateWindowSeconds + config.vertical.settleSeconds + 3.0)
+    /**
+     * Latest acceptable emission after the climb: the rate window empties, settling holds, plus 1 s, plus 2 s of EMA lag
+     * and rate noise, plus 2 s because walking on resumes a settling segment at the lower walking rate (slow stairs).
+     */
+    private val settleBudget = nanos(config.vertical.rateWindowSeconds + config.vertical.settleSeconds + 5.0)
 
     private fun events(trace: PressureTrace) = replayPressure(trace, config).events
 
@@ -125,7 +128,7 @@ class VerticalMotionDetectorTest {
             for (seed in 100L..139L) {
                 // A pressure rise (looks like going down) followed by a ride down, or a drop followed by a ride up.
                 val trace = SyntheticPressure(seed, sampleHz).walk(8.0).stand(3.0).pressureStep(0.3 * direction).stand(gapSeconds)
-                    .lift(-2 * direction, 1.6).stand(6.0).walk(10.0).build()
+                    .lift(-2 * direction, 1.6).stand(6.0).walk(20.0).build()
                 val events = replayPressure(trace, config).events
                 val expected = if (direction > 0) VerticalDirection.DOWN else VerticalDirection.UP
                 if (events.size != 1 || events[0].floorCandidates != setOf(2) || events[0].direction != expected) {

@@ -415,7 +415,7 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
                 if (live) LiveCard(state, selectedName, confidence, age, busy, onDirection = { sheet = "direction" },
                     onDestination = { openDestinations() }, onStop = actions.onRealLiveToggled,
                     onImHere = { state.pickingHere = true; sheetCollapsed = true; sheetDrag = maxSheetDrag },
-                    onMarker = actions.onRawMarker)
+                    onMarker = actions.onRawMarker, onFloorPicked = actions.onLiveFloorPicked)
                 else {
                     Text("Plan your route", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     FromToCard(
@@ -623,6 +623,16 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
                         Switch(state.magneticCorrectionsEnabled, { state.magneticCorrectionsEnabled = it }, enabled = !live,
                             modifier = Modifier.semantics { contentDescription = "Magnetic corrections" })
                     }
+                    // Per floor; on by default for the C block floors, whose drawings have left and right swapped.
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Mirror left/right")
+                            Text("Swaps the dot's left and right turns on this floor (on for C block). Flip it if turning left moves the dot right.",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(state.floorMirrored, { state.floorMirrored = it }, enabled = !live,
+                            modifier = Modifier.semantics { contentDescription = "Mirror left/right" })
+                    }
                     FloorTrackingOptions(state, live)
                     // The source switches live in Diagnostics (locked while a session runs); this only names them and links there.
                     TextButton(onClick = { sheet = null; state.navigationFullscreen = false; state.selectDestination(com.turn.fieldtest.ui.model.TurnDestination.RADIO_DIAGNOSTICS) }) {
@@ -639,7 +649,7 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
 @Composable
 @OptIn(ExperimentalLayoutApi::class)
 private fun LiveCard(state: TurnAppState, destination: String?, confidence: String, age: Long?, busy: Boolean,
-    onDirection: () -> Unit, onDestination: () -> Unit, onStop: () -> Unit, onImHere: () -> Unit, onMarker: (String) -> Unit = {}) {
+    onDirection: () -> Unit, onDestination: () -> Unit, onStop: () -> Unit, onImHere: () -> Unit, onMarker: (String) -> Unit = {}, onFloorPicked: (String) -> Unit = {}) {
     val (pill, pillColor) = when {
         state.liveStarting -> "Starting" to TurnAmber
         !state.realLiveInitialized -> "Locating" to TurnAmber
@@ -660,7 +670,7 @@ private fun LiveCard(state: TurnAppState, destination: String?, confidence: Stri
                 Text(pill, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = pillText)
             }
         }
-        state.liveFloorTracking?.let { Spacer(Modifier.width(6.dp)); FloorChip(it) }
+        state.liveFloorTracking?.let { Spacer(Modifier.width(6.dp)); FloorChip(it, onFloorPicked) }
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (destination != null) RouteStat(state.remainingDistanceMetres?.let { "%.0f m".format(it) } ?: "–",

@@ -127,6 +127,12 @@ fun FieldSurveyScreen(state: TurnAppState, actions: TurnAppActions) {
                     progress = { (fresh.toFloat() / target.coerceAtLeast(1)).coerceIn(0f, 1f) },
                     modifier = Modifier.fillMaxWidth())
                 Text("$fresh / $target scans · $aps Wi-Fi networks seen", style = MaterialTheme.typography.labelMedium)
+                // Spot quality from the saved fingerprint: scans, access points and how many are strong.
+                val quality = if (collecting) state.realSurveyAggregates.let { a ->
+                    com.turn.fieldtest.ui.surveySpotQualityText(fresh, a.size, a.count { it.medianDbm >= com.turn.fieldtest.ui.STRONG_AP_DBM }) }
+                    else saved?.takeIf { it.freshCount > 0 }?.let {
+                        com.turn.fieldtest.ui.surveySpotQualityText(it.freshCount, it.accessPointCount, it.strongAccessPointCount) }
+                quality?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
             if (state.referencePoints.isNotEmpty() && !locked) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = { dialog = SurveyDialog.SPOTS }, modifier = Modifier.weight(1f)) { Text("Choose spot") }

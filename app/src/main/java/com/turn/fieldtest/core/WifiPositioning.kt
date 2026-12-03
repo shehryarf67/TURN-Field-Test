@@ -235,8 +235,27 @@ data class WifiMatchResult(
     val freshness: WifiScanFreshness,
     val unlikeDatabase: Boolean,
     val spatiallyAmbiguous: Boolean = false,
+    /** Which floor the scan fits best, judged per floor over all its spots; null with fingerprints on one floor only. */
+    val floorEvidence: WifiFloorEvidence? = null,
 ) {
     val isExactMatch: Boolean get() = neighbours.isNotEmpty() && neighbours.all { it.distance <= 1e-9 }
+
+    /**
+     * For a spatially ambiguous scan whose floor is clear: the same scan as floor evidence only (the clear floor's
+     * neighbours, their weighted mean, the floor's own confidence and share), or null when the floor is not clear. Its
+     * position is approximate: callers reweight within the floor and let the usual floor gates decide any floor move.
+     */
+    fun floorOnly(): WifiMatchResult? {
+        val evidence = floorEvidence?.takeIf { it.clear } ?: return null
+        val rows = neighbours.filter { it.floorId == evidence.floorId }.ifEmpty { return null }
+        val total = rows.sumOf { it.weight }
+        val reweighted = rows.map { it.copy(weight = it.weight / total) }
+        val mean = MetricPoint(reweighted.sumOf { it.position.x * it.weight }, reweighted.sumOf { it.position.y * it.weight })
+        val spread = sqrt(reweighted.sumOf { it.weight * it.position.distanceTo(mean).let { d -> d * d } })
+        return copy(estimatedPosition = mean, estimatedFloorId = evidence.floorId, neighbours = reweighted,
+            confidence = evidence.confidence, floorAgreement = evidence.share,
+            uncertaintyRadiusMetres = max(uncertaintyRadiusMetres, 1.0 + 1.5 * spread), spatiallyAmbiguous = false)
+    }
 
     companion object {
         fun noEstimate(freshness: WifiScanFreshness): WifiMatchResult = WifiMatchResult(
@@ -250,6 +269,40 @@ data class WifiMatchResult(
             freshness = freshness,
             unlikeDatabase = true,
         )
+    }
+}
+
+/**
+ * Floor identity from a scan, independent of the position within the floor. Each floor scores the mean of its best
+ * [WifiFloorEvidence.TOP_K] spot distances (dB); [share] is the winner's share of the inverse fourth-power scores,
+ * [clear] when it reaches [CLEAR_SHARE] and beats the runner-up by at least [CLEAR_GAP_DB]. With few spots per floor
+ * (e.g. 5) the position can be ambiguous while the floor is not.
+ */
+data class WifiFloorEvidence(
+    val floorId: String,
+    val scoresDb: Map<String, Double>,
+    val share: Double,
+    val clear: Boolean,
+    /** Match confidence for the floor alone (as [WifiMatchResult.confidence], with no spatial-spread penalty). */
+    val confidence: Double,
+) {
+    companion object {
+        const val TOP_K = 2
+        const val CLEAR_SHARE = 0.8
+        const val CLEAR_GAP_DB = 3.0
+
+        fun of(distancesByFloor: Map<String, List<Double>>): WifiFloorEvidence? {
+            val scores = distancesByFloor.filterValues { it.isNotEmpty() }
+                .mapValues { (_, d) -> d.sorted().take(TOP_K).average() }
+            if (scores.size < 2) return null
+            val ranked = scores.entries.sortedWith(compareBy<Map.Entry<String, Double>> { it.value }.thenBy { it.key })
+            val best = ranked[0]; val second = ranked[1]
+            fun inverse(score: Double) = 1.0 / max(score, 0.5).pow(4)
+            val share = inverse(best.value) / scores.values.sumOf(::inverse)
+            val clear = share >= CLEAR_SHARE && second.value - best.value >= CLEAR_GAP_DB
+            val confidence = (0.55 * exp(-best.value / 18.0) + 0.20 + 0.25 * share).coerceIn(0.0, 1.0)
+            return WifiFloorEvidence(best.key, scores, share, clear, confidence)
+        }
     }
 }
 
@@ -274,7 +327,7 @@ class WeightedKnnWifiMatcher(private val config: WifiMatcherConfig = WifiMatcher
             return WifiMatchResult.noEstimate(freshness)
         }
 
-        val distances = fingerprints.mapNotNull { fingerprint ->
+        val allDistances = fingerprints.mapNotNull { fingerprint ->
             if (fingerprint.rssiByBssid.isEmpty()) return@mapNotNull null
             val excluded = (globallyExcludedBssids + fingerprint.canonicalExclusions())
                 .mapTo(hashSetOf(), ::canonicalBssid)
@@ -291,7 +344,8 @@ class WeightedKnnWifiMatcher(private val config: WifiMatcherConfig = WifiMatcher
             if (!distance.distance.isFinite()) null else fingerprint to distance
         }.sortedWith(compareBy<Pair<WifiFingerprint, WifiDistanceResult>> { it.second.distance }
             .thenBy { it.first.referencePointId })
-            .take(config.k)
+        val floorEvidence = WifiFloorEvidence.of(allDistances.groupBy({ it.first.floorId }, { it.second.distance }))
+        val distances = allDistances.take(config.k)
         if (distances.isEmpty()) return WifiMatchResult.noEstimate(freshness)
 
         val bestDistance = distances.first().second.distance
@@ -366,6 +420,7 @@ class WeightedKnnWifiMatcher(private val config: WifiMatcherConfig = WifiMatcher
             freshness = freshness,
             unlikeDatabase = neighbours.minOf { it.distance } > config.unlikeDatabaseDistanceThreshold,
             spatiallyAmbiguous = ambiguous,
+            floorEvidence = floorEvidence,
         )
     }
 }

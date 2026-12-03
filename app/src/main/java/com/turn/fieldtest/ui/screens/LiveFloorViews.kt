@@ -10,6 +10,10 @@ import androidx.compose.material.icons.outlined.Stairs
 import androidx.compose.material.icons.outlined.WifiOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -34,17 +38,30 @@ import com.turn.fieldtest.ui.theme.TurnMint
 
 /** The confirmed floor in the live card's pill row (multi-floor sessions only); amber while uncertain. */
 @Composable
-internal fun FloorChip(floor: LiveFloorUi) {
+internal fun FloorChip(floor: LiveFloorUi, onFloorPicked: ((String) -> Unit)? = null) {
     val colour = when (floor.state) {
         FloorState.CONFIRMED -> TurnMint
         FloorState.CHANGING, FloorState.UNCERTAIN -> TurnAmber
     }
     val tone = if (colour == TurnMint) TurnColors.current.success else TurnColors.current.warning
-    Surface(shape = CircleShape, color = colour.copy(alpha = if (TurnColors.current.dark) 0.20f else 0.14f)) {
-        Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Surface(Modifier.size(7.dp), shape = CircleShape, color = tone) {}
-            Text(floorChipText(floor), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1, color = tone)
+    var open by remember { mutableStateOf(false) }
+    // Tapping the chip offers "I'm on <floor>" (a testing fallback when floor detection misses a change).
+    Box {
+        Surface(onClick = { open = true }, enabled = onFloorPicked != null, shape = CircleShape,
+            color = colour.copy(alpha = if (TurnColors.current.dark) 0.20f else 0.14f),
+            modifier = Modifier.semantics { contentDescription = "Floor ${floor.floorName}, tap if you are on another floor" }) {
+            Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Surface(Modifier.size(7.dp), shape = CircleShape, color = tone) {}
+                Text(floorChipText(floor), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1, color = tone)
+            }
+        }
+        if (onFloorPicked != null) DropdownMenu(open, { open = false }, shape = RoundedCornerShape(16.dp), containerColor = TurnColors.current.raised) {
+            floor.sessionFloors.forEach { f ->
+                val current = f.id == floor.floorId
+                DropdownMenuItem(text = { Text("I'm on ${f.name}", fontWeight = if (current) FontWeight.Bold else FontWeight.Normal) },
+                    enabled = !current, onClick = { open = false; onFloorPicked(f.id) })
+            }
         }
     }
 }

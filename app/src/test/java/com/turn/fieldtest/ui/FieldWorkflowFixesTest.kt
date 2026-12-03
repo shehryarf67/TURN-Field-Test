@@ -40,14 +40,16 @@ class FieldWorkflowFixesTest {
     }
 
     @Test
-    fun quickSurveySuggestsFiveRequiredSpotsWhateverTheOptionalOnes() {
+    fun quickSurveyCountsOnlyRequiredSpotsWhateverTheOptionalOnes() {
         val state = corridor().apply {
             referencePoints.add(MapPointUi("a1", floorName, Offset(10f, 3f), "Anchor-1"))
             referencePoints.add(MapPointUi("l1", floorName, Offset(40f, 3f), "Stairs landing, C-F3 (1)"))
             markMapSaved()
             suggestQuickSurvey()
         }
-        assertEquals(5, state.suggestedSurveyPoints.size)
+        // Only 10 fit in this corridor at 4 m; the optional anchor and landing do not count as required spots.
+        assertEquals(10, state.suggestedSurveyPoints.size)
+        assertTrue(state.editorStatus.startsWith("Only 10 fit on this floor"), state.editorStatus)
     }
 
     @Test

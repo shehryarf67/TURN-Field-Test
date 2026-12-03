@@ -822,9 +822,8 @@ class ParticleFilter(
      * A walkable exit near the portal's far end (Gaussian, truncated at 3 sigma), reachable from it; the far end
      * itself after too many tries.
      */
-    private fun sampleExit(portal: FloorPortal): MetricPoint {
+    private fun sampleExit(portal: FloorPortal, spread: Double = min(portal.radiusMetres / 2.0, config.exitSpreadMaxMetres)): MetricPoint {
         val floor = metricMap.floors.getValue(portal.toFloorId)
-        val spread = min(portal.radiusMetres / 2.0, config.exitSpreadMaxMetres)
         repeat(config.exitSampleTries) {
             val candidate = MetricPoint(portal.toCentre.x + gaussian(spread), portal.toCentre.y + gaussian(spread))
             if (candidate.distanceTo(portal.toCentre) <= 3.0 * spread &&
@@ -833,6 +832,64 @@ class ParticleFilter(
             }
         }
         return portal.toCentre
+    }
+
+    /** Where a start portal leads: the last link of its chain, the floors it covers and every link it uses. */
+    private data class PortalChain(val start: FloorPortal, val last: FloorPortal, val floorsMoved: Int, val links: List<String>)
+
+    /**
+     * Chains one-hop links in the same direction from [start] until a floor count in [candidates] is reached or no link
+     * continues. Each further hop must be reachable from the previous link's landing; only the final exit is sampled.
+     */
+    private fun portalChain(start: FloorPortal, candidates: Set<Int>, compatible: (FloorPortal) -> Boolean): PortalChain {
+        val mostFloors = candidates.max()
+        var last = start
+        var floorsMoved = abs(start.levelDelta)
+        var hops = 1
+        val links = mutableListOf(start.linkId)
+        while (floorsMoved !in candidates && hops < min(mostFloors, config.maxHops)) {
+            val floor = metricMap.floors.getValue(last.toFloorId)
+            val hop = floorTopology.capture(floor, last.toCentre, config.portalSlackMetres).firstOrNull {
+                compatible(it) && (it.levelDelta > 0) == (start.levelDelta > 0) &&
+                    floorsMoved + abs(it.levelDelta) <= mostFloors
+            } ?: break
+            last = hop
+            floorsMoved += abs(hop.levelDelta)
+            hops++
+            links += hop.linkId
+        }
+        return PortalChain(start, last, floorsMoved, links)
+    }
+
+    /**
+     * Multi-floor only. For a confident barometric event that found no particle in any compatible link (typically
+     * because the lateral position drifted away from the stairs or lift): moves the whole cloud through the link of
+     * [evidence]'s kind and direction on [fromFloorId] whose near end is nearest [near], chained exactly as
+     * [applyVerticalEvidence] chains (complete chains only), and spreads it over that link's far landing radius.
+     */
+    fun moveThroughNearestLink(evidence: VerticalEvidence, fromFloorId: String, near: MetricPoint): FloorTransitionResult {
+        if (!multiFloor || mutableParticles.isEmpty()) return FloorTransitionResult(false, mutableParticles.size, summary())
+        fun compatible(portal: FloorPortal) = kindMatches(evidence.kind, portal.kind) && directionMatches(evidence.direction, portal.levelDelta)
+        val best = floorTopology.portalsFrom(fromFloorId).filter(::compatible)
+            .map { portalChain(it, evidence.floorCandidates, ::compatible) }
+            .filter { it.floorsMoved in evidence.floorCandidates }
+            .minWithOrNull(compareBy<PortalChain> { it.start.fromCentre.distanceTo(near) }.thenBy { it.start.linkId })
+        if (best == null) {
+            addEvent(FilterEventType.FLOOR_TRANSITION_REJECTED, rejectedParticleCount = mutableParticles.size,
+                detail = "No ${evidence.kind} link from $fromFloorId reaches ${evidence.floorCandidates.sorted()} floor(s)")
+            return FloorTransitionResult(false, mutableParticles.size, summary())
+        }
+        val exitPortal = best.last
+        val reverse = reversePortalIndex(exitPortal)
+        val weight = 1.0 / mutableParticles.size
+        mutableParticles = mutableParticles.map { particle ->
+            val exit = sampleExit(exitPortal, exitPortal.radiusMetres / 3.0)
+            particle.copy(x = exit.x, y = exit.y, floorId = exitPortal.toFloorId, weight = weight,
+                previousX = exit.x, previousY = exit.y, portalIndex = reverse, stepsSincePortal = 0)
+        }
+        addEvent(FilterEventType.FLOOR_TRANSITION, rejectedParticleCount = 0,
+            detail = "Moved 1.000 of the weight through ${best.links.joinToString(", ")} for nearest link")
+        return FloorTransitionResult(true, 0, summary())
     }
 
     private fun transitionThroughPortals(
@@ -854,31 +911,10 @@ class ParticleFilter(
         fun compatible(portal: FloorPortal) = kindMatches(kind, portal.kind) && directionMatches(direction, portal.levelDelta) &&
             (onlyPortals == null || portal.index in onlyPortals)
 
-        /** Where a start portal leads: the last link of its chain, the floors it covers and every link it uses. */
-        data class Chain(val start: FloorPortal, val last: FloorPortal, val floorsMoved: Int, val links: List<String>)
-        val chains = mutableMapOf<Int, Chain>()
-        // Chain one-hop links in the same direction until the floor count is reached or no link continues.
-        // Each further hop must be reachable from the previous link's landing; only the final exit is sampled.
-        fun chainFrom(start: FloorPortal): Chain = chains.getOrPut(start.index) {
-            var last = start
-            var floorsMoved = abs(start.levelDelta)
-            var hops = 1
-            val links = mutableListOf(start.linkId)
-            while (floorsMoved !in candidates && hops < min(mostFloors, config.maxHops)) {
-                val floor = metricMap.floors.getValue(last.toFloorId)
-                val hop = floorTopology.capture(floor, last.toCentre, config.portalSlackMetres).firstOrNull {
-                    compatible(it) && (it.levelDelta > 0) == (start.levelDelta > 0) &&
-                        floorsMoved + abs(it.levelDelta) <= mostFloors
-                } ?: break
-                last = hop
-                floorsMoved += abs(hop.levelDelta)
-                hops++
-                links += hop.linkId
-            }
-            Chain(start, last, floorsMoved, links)
-        }
+        val chains = mutableMapOf<Int, PortalChain>()
+        fun chainFrom(start: FloorPortal): PortalChain = chains.getOrPut(start.index) { portalChain(start, candidates, ::compatible) }
 
-        data class Plan(val particle: Particle, val starts: List<Chain>)
+        data class Plan(val particle: Particle, val starts: List<PortalChain>)
         val plans = mutableParticles.map { particle ->
             val eligible = eligiblePortals(particle).filter(::compatible)
             val direct = eligible.filter { abs(it.levelDelta) in candidates }

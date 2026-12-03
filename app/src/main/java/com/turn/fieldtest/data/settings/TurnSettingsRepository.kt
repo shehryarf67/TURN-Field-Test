@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.turn.fieldtest.BuildConfig
 import com.turn.fieldtest.core.FloorDetectionOverrides
@@ -40,11 +41,13 @@ data class TurnSettings(
     /** Magnetic map matching (was session-only before). */
     val magneticCorrectionsEnabled: Boolean = true,
     /** Wi-Fi survey scans per spot (1-20). */
-    val surveyScanTarget: Int = 4,
+    val surveyScanTarget: Int = 6,
     /** "Check I'm in the building": pause the position when the building's Wi-Fi is not heard. */
     val buildingPresenceCheck: Boolean = false,
     /** Settings → Advanced: show the AR floor mapper (labs). */
     val showArMapper: Boolean = false,
+    /** Per-floor "Mirror left/right" choices (floor id -> on); a floor without one uses MirroredFrame.defaultFor. */
+    val mirrorOverrides: Map<String, Boolean> = emptyMap(),
 ) {
     fun normalized(): TurnSettings = copy(
         wifiK = wifiK.coerceIn(1, 20),
@@ -112,9 +115,10 @@ class DataStoreTurnSettingsRepository(context: Context) : TurnSettingsRepository
             barometer = preferences[Keys.SOURCE_BAROMETER] ?: true, wifi = preferences[Keys.SOURCE_WIFI] ?: true,
             stepCues = preferences[Keys.SOURCE_STEP_CUES] ?: true, liftMotion = preferences[Keys.SOURCE_LIFT_MOTION] ?: false),
         magneticCorrectionsEnabled = preferences[Keys.MAGNETIC_CORRECTIONS] ?: true,
-        surveyScanTarget = preferences[Keys.SURVEY_SCAN_TARGET] ?: 4,
+        surveyScanTarget = preferences[Keys.SURVEY_SCAN_TARGET] ?: 6,
         buildingPresenceCheck = preferences[Keys.PRESENCE_CHECK] ?: false,
         showArMapper = preferences[Keys.SHOW_AR_MAPPER] ?: false,
+        mirrorOverrides = com.turn.fieldtest.core.MirroredFrame.decode(preferences[Keys.MIRROR_OVERRIDES]),
     ).normalized()
 
     /** Writes [value] into DataStore preferences (internal for the round-trip test). */
@@ -144,6 +148,7 @@ class DataStoreTurnSettingsRepository(context: Context) : TurnSettingsRepository
         preferences[Keys.SURVEY_SCAN_TARGET] = value.surveyScanTarget
         preferences[Keys.PRESENCE_CHECK] = value.buildingPresenceCheck
         preferences[Keys.SHOW_AR_MAPPER] = value.showArMapper
+        preferences[Keys.MIRROR_OVERRIDES] = com.turn.fieldtest.core.MirroredFrame.encode(value.mirrorOverrides)
     }
 
     private object Keys {
@@ -171,6 +176,7 @@ class DataStoreTurnSettingsRepository(context: Context) : TurnSettingsRepository
         val SURVEY_SCAN_TARGET = intPreferencesKey("survey_scan_target")
         val PRESENCE_CHECK = booleanPreferencesKey("building_presence_check")
         val SHOW_AR_MAPPER = booleanPreferencesKey("show_ar_mapper")
+        val MIRROR_OVERRIDES = stringSetPreferencesKey("mirror_overrides")
     }
 }
 }

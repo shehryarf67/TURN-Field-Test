@@ -122,6 +122,11 @@ data class VerticalMotionConfig(
     /** How far back the segment start is taken when motion is first noticed; equals the tracker's rate window. */
     val rateWindowSeconds: Double = 4.0,
     val enterRateMps: Double = 0.12,
+    /**
+     * Start (and resume) rate while walking (more than [liftMaximumSteps] steps in the window): slow stairs, e.g. a C block
+     * storey of 3.81 m in 40 s (0.095 m/s). Step-free changes (lifts, doors, HVAC) keep [enterRateMps].
+     */
+    val walkingEnterRateMps: Double = 0.08,
     val exitRateMps: Double = 0.05,
     val settleSeconds: Double = 3.0,
     val minimumFloorFraction: Double = 0.6,
@@ -149,6 +154,7 @@ data class VerticalMotionConfig(
         require(scaleHeightMetres > 0.0)
         require(rateWindowSeconds in 1.0..30.0)
         require(exitRateMps > 0.0 && enterRateMps > exitRateMps)
+        require(walkingEnterRateMps > 0.0)
         require(settleSeconds >= 0.0)
         require(minimumFloorFraction in 0.0..1.0)
         require(integerTolerance in 0.0..0.5)

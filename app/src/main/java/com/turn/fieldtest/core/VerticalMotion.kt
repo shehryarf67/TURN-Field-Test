@@ -70,7 +70,7 @@ class VerticalMotionDetector(
         val lookback = nanos(config.rateWindowSeconds)
         while (pressures.size >= 2 && pressures[1].first <= now - lookback) pressures.removeFirst()
         when (phase) {
-            Phase.IDLE -> if (rate >= config.enterRateMps) {
+            Phase.IDLE -> if (rate >= enterRate(stepsInWindow)) {
                 val start = pressures.first()
                 startNanos = start.first
                 startHpa = start.second
@@ -93,7 +93,7 @@ class VerticalMotionDetector(
                         phase = Phase.SETTLING
                         settleSince = now
                     }
-                } else if (rate >= config.enterRateMps) {
+                } else if (rate >= enterRate(stepsInWindow)) {
                     phase = Phase.MOVING
                     accumulate(rate, stepsInWindow)
                 } else if (now - settleSince >= nanos(config.settleSeconds)) {
@@ -103,6 +103,10 @@ class VerticalMotionDetector(
         }
         return null
     }
+
+    /** Walking lowers the start rate (slow stairs), but never below the exit rate plus a margin. */
+    private fun enterRate(steps: Int): Double = if (steps > config.liftMaximumSteps)
+        maxOf(minOf(config.walkingEnterRateMps, config.enterRateMps), config.exitRateMps * 1.2) else config.enterRateMps
 
     fun reset() {
         pressures.clear()
@@ -116,7 +120,7 @@ class VerticalMotionDetector(
     private fun accumulate(rate: Double, steps: Int) {
         peakRate = maxOf(peakRate, rate)
         if (rate >= config.liftMinimumRateMps) maxSteps = maxOf(maxSteps, steps)
-        if (rate < config.enterRateMps) return
+        if (rate < enterRate(steps)) return
         movingSamples++
         if (steps > config.liftMaximumSteps) walkingSamples++
     }

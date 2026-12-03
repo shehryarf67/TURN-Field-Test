@@ -18,16 +18,19 @@ object QuickSurveyPlanner {
         /** Stairs and lift landings on this floor, most important first (e.g. east stairs, west stairs, lift). */
         landings: List<MetricPoint>,
         existing: List<MetricPoint> = emptyList(),
-        count: Int = 5,
-        minSpacingMetres: Double = 6.0,
+        count: Int = 15,
+        minSpacingMetres: Double = 4.0,
         landingOffsetMetres: Double = 2.0,
+        /** Move new candidates onto the corridor centreline (existing spots never move). */
+        centreline: Boolean = true,
         // The map editor stores proposed coordinates as floats until Save map.
         representPosition: (MetricPoint) -> MetricPoint = { it },
     ): List<SuggestedSurveyPoint> {
         require(count in 1..50 && minSpacingMetres >= 1.0 && landingOffsetMetres >= 0.0)
-        val obstacles = exposedBoundary(floor) + floor.walls.map { it.segment }
+        val obstacles = obstacles(floor)
         if (obstacles.isEmpty()) return emptyList()
         val candidates = candidatePositions(floor, nodes, edges).asSequence()
+            .map { if (centreline) snapToCentreline(floor, obstacles, it) else it }
             .map(representPosition).distinct()
             .filter { point -> floor.isWalkable(point) && landings.none { it.distanceTo(point) < 1.0 } }
             .map { point -> Candidate(point, obstacles.minOf { MetricGeometry.project(point, it).distanceMetres }) }
@@ -66,6 +69,67 @@ object QuickSurveyPlanner {
     }
 
     private data class Candidate(val point: MetricPoint, val clearance: Double)
+
+    /** Cross-sections wider than this keep [WIDE_CLEARANCE_METRES] from the walls instead of moving to the middle. */
+    const val CENTRELINE_MAX_WIDTH_METRES = 6.0
+    const val WIDE_CLEARANCE_METRES = 1.5
+    private const val RAY_LIMIT_METRES = 60.0
+
+    /** Walls plus the exposed walkable edges: what a quick-survey spot keeps clear of. */
+    internal fun obstacles(floor: MapFloor): List<MetricSegment> = exposedBoundary(floor) + floor.walls.map { it.segment }
+
+    /**
+     * Moves a new candidate onto the corridor centreline: along each axis, cast both ways to the nearest wall or edge.
+     * The narrower axis is the corridor's cross-section: move to its midpoint (over [CENTRELINE_MAX_WIDTH_METRES]
+     * wide, only keep [WIDE_CLEARANCE_METRES] from each side). Along the other axis the spot only keeps that clearance
+     * in wide spaces, so spots still spread along the corridor. The move is kept only when the result is walkable and
+     * no closer to a wall than before. Existing spots never pass through here.
+     */
+    internal fun snapToCentreline(floor: MapFloor, obstacles: List<MetricSegment>, point: MetricPoint): MetricPoint {
+        if (obstacles.isEmpty() || !floor.isWalkable(point)) return point
+        fun shift(negative: Double?, positive: Double?, crossSection: Boolean): Double {
+            if (negative == null || positive == null) return 0.0
+            val width = negative + positive
+            return when {
+                width <= CENTRELINE_MAX_WIDTH_METRES -> if (crossSection) (positive - negative) / 2.0 else 0.0
+                negative < WIDE_CLEARANCE_METRES -> WIDE_CLEARANCE_METRES - negative
+                positive < WIDE_CLEARANCE_METRES -> positive - WIDE_CLEARANCE_METRES
+                else -> 0.0
+            }
+        }
+        val left = ray(point, -1.0, 0.0, obstacles); val right = ray(point, 1.0, 0.0, obstacles)
+        val down = ray(point, 0.0, -1.0, obstacles); val up = ray(point, 0.0, 1.0, obstacles)
+        val widthX = if (left == null || right == null) Double.MAX_VALUE else left + right
+        val widthY = if (down == null || up == null) Double.MAX_VALUE else down + up
+        val dx = shift(left, right, crossSection = widthX <= widthY)
+        val dy = shift(down, up, crossSection = widthY < widthX)
+        if (dx == 0.0 && dy == 0.0) return point
+        fun clearance(p: MetricPoint) = obstacles.minOf { MetricGeometry.project(p, it).distanceMetres }
+        val before = clearance(point)
+        // Both axes, else one axis alone (at an L corner the combined move can cut through a wall).
+        return listOf(MetricPoint(point.x + dx, point.y + dy), MetricPoint(point.x, point.y + dy), MetricPoint(point.x + dx, point.y))
+            .filter { it != point && floor.isWalkable(it) }
+            .map { it to clearance(it) }
+            .filter { (_, c) -> c >= before - 1e-9 && c >= 0.25 }
+            .maxByOrNull { it.second }?.first ?: point
+    }
+
+    /** Distance from [origin] along the unit axis ([ux], [uy]) to the nearest obstacle, or null beyond the limit. */
+    private fun ray(origin: MetricPoint, ux: Double, uy: Double, obstacles: List<MetricSegment>): Double? {
+        var best: Double? = null
+        for (s in obstacles) {
+            val ex = s.end.x - s.start.x
+            val ey = s.end.y - s.start.y
+            val denominator = ux * ey - uy * ex
+            if (abs(denominator) < 1e-12) continue
+            val wx = s.start.x - origin.x
+            val wy = s.start.y - origin.y
+            val t = (wx * ey - wy * ex) / denominator
+            val u = (wx * uy - wy * ux) / denominator
+            if (t > 1e-6 && t <= RAY_LIMIT_METRES && u >= -1e-9 && u <= 1 + 1e-9 && (best == null || t < best)) best = t
+        }
+        return best
+    }
 
     /** A seam between two walkable polygons is usable space. Measure distance only to exposed pieces. */
     private fun exposedBoundary(floor: MapFloor): List<MetricSegment> {

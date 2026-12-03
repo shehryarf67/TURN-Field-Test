@@ -127,7 +127,7 @@ fun floorTrackingStartStatus(building: SessionBuilding, floorTrackingEnabled: Bo
     if (building.multiFloor) {
         val floors = building.floorIds.size
         val links = building.topology.portals.map { it.linkId }.distinct().size
-        val barometer = if (barometerPresent) "barometer ready" else "no barometer: floor from Wi-Fi and stairs/lift"
+        val barometer = if (barometerPresent) "barometer ready" else "No barometer: floors change by Wi-Fi (and stairs/lift cues)"
         val heights = when {
             building.elevations != null -> " · floor heights set"
             building.floorsMissingHeight.isNotEmpty() ->

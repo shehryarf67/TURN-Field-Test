@@ -375,7 +375,7 @@ class TurnAppState {
     var surveyAcceptedSnapshots by mutableIntStateOf(8)
     var surveyCachedIgnored by mutableIntStateOf(2)
     /** Scans per Wi-Fi spot (1-20, saved with the preferences): 4 averages out scan-to-scan noise. */
-    var surveyTargetSnapshots by mutableIntStateOf(4)
+    var surveyTargetSnapshots by mutableIntStateOf(6)
     var surveyRawObservationCount by mutableIntStateOf(0)
     var surveyDistinctBssidCount by mutableIntStateOf(0)
     var surveySessionLabel by mutableStateOf("No real-device session")
@@ -526,7 +526,7 @@ class TurnAppState {
         editedRegionOriginal=null
         otherWalkableRegions.clear(); editedRegionId=null; editedRegionName="Walkable area"
         venueName = "Computing Block Pilot"
-        floorName = "Ground floor"
+        floorName = "Ground floor"; floorMirrorDefault = false
         floorLevel = 0
         floorWidthMetres = 42f
         floorHeightMetres = 28f
@@ -631,6 +631,14 @@ class TurnAppState {
     var magneticCellSizeMetres by mutableStateOf(com.turn.fieldtest.core.MagneticFingerprintMap.CELL_SIZE_METRES.toFloat())
     var magneticWalkCount by mutableIntStateOf(0)
     var magneticCorrectionsEnabled by mutableStateOf(true)
+    /** Per-floor "Mirror left/right" choices (saved); floors without one use [floorMirrorDefault]. */
+    var mirrorOverrides by mutableStateOf<Map<String, Boolean>>(emptyMap())
+    /** Default for the open floor: on for the bundled C block floors (MirroredFrame.defaultFor). */
+    var floorMirrorDefault by mutableStateOf(false)
+    /** "Mirror left/right" for the open floor: turns are reflected about the declared direction. */
+    var floorMirrored: Boolean
+        get() = activeProject?.floorId?.let { mirrorOverrides[it] } ?: floorMirrorDefault
+        set(value) { activeProject?.floorId?.let { mirrorOverrides = mirrorOverrides + (it to value) } }
     var magneticSensorStatus by mutableStateOf("Magnetometer not checked yet")
     var realMagneticStatus by mutableStateOf("Magnetic corrections not used yet")
     var realMagneticAppliedSteps by mutableIntStateOf(0)
@@ -728,7 +736,7 @@ class TurnAppState {
     }
 
     /**
-     * "Quick floor survey (5 spots)": enough spread-out spots to tell which floor you are on, one near each staircase
+     * "Quick floor survey (15 spots)": enough spread-out spots to tell which floor you are on, one near each staircase
      * and lift link (about 2 m into the corridor), shown as suggestions for review before Add all.
      */
     fun suggestQuickSurvey() {
@@ -739,12 +747,12 @@ class TurnAppState {
         }
         val spots = referencePoints.map { it to MetricPoint(it.metres.x.toDouble(), it.metres.y.toDouble()) }
         val landings = quickSurveyLandings(context.floorId, floorConnectors, spots.filter { isLandingName(it.first.label) }.map { it.second })
-        // Landings and mapper anchors keep their distance from new spots but do not count towards the 5.
+        // Landings and mapper anchors keep their distance from new spots but do not count towards the 15. Existing spots are never moved.
         val existing = spots.filterNot { isLandingName(it.first.label) }.map { it.second }
         val required = spots.count { !isOptionalSpot(it.first.label) }
         val count = (QUICK_SURVEY_SPOTS - required).coerceAtLeast(0)
         val proposals = if (count == 0) emptyList() else QuickSurveyPlanner.plan(
-            graph.floor, graph.nodes, graph.edges, landings, existing, count,
+            graph.floor, graph.nodes, graph.edges, landings, existing, count, QUICK_SURVEY_SPACING_METRES,
             representPosition = { MetricPoint(it.x.toFloat().toDouble(), it.y.toFloat().toDouble()) },
         )
         suggestedSurveyPoints.clear()
@@ -752,7 +760,7 @@ class TurnAppState {
         editorStatus = when {
             count == 0 -> "This floor already has $QUICK_SURVEY_SPOTS or more Wi-Fi spots"
             proposals.isEmpty() -> "No suitable spots with room to stand. Add a spot manually if needed."
-            proposals.size < count -> "${proposals.size} suitable spots found. Preview them before adding."
+            proposals.size < count -> "Only ${required + proposals.size} fit on this floor · ${proposals.size} new spots, preview them before adding"
             else -> "${proposals.size} quick-survey spots · review, then Add all"
         }
     }
@@ -911,7 +919,9 @@ class TurnAppState {
 @Composable
 fun rememberTurnAppState(): TurnAppState = remember { TurnAppState() }
 
-data class SurveyPointProgress(val status: String, val freshCount: Int, val target: Int?, val accessPointCount: Int)
+data class SurveyPointProgress(val status: String, val freshCount: Int, val target: Int?, val accessPointCount: Int,
+    /** Access points whose median is at least [STRONG_AP_DBM] (the ones that tell spots apart). */
+    val strongAccessPointCount: Int = 0)
 
 enum class NavigationViewOrientation { AUTO, PORTRAIT, LANDSCAPE }
 

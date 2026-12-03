@@ -19,10 +19,14 @@ The same list is on *Tools → Link floors* (C block test checklist card).
    when the app starts. On B1 and GF there are two east landings; the one at about 0.85 of the floor width (B1 (2), GF (2)) lines up
    with the east stairs on F1–F5 and is used. The other one (B1 (1), GF (1)) looks like a separate B1–GF stair and is
    not linked; if the east stairs you take start there, move the link end in *Edit*.
-3. **Quick Wi-Fi survey.** *Map setup → Wi-Fi spots → Apply to all C block floors* (or *Suggest 5 spots on this floor*,
-   then *Add all*). It reports each floor ("C-F3 added 3 (had 2) · C-F4 already had 5 · C-B1 skipped: …"). The
-   automatic stair and lift landing spots and mapper anchors are optional: they stay and do not count towards the 5.
-   Then *Record Wi-Fi*: 5 spots × 4 scans per floor, about 4 minutes per floor. After each spot the next required spot
+3. **Quick Wi-Fi survey.** *Map setup → Wi-Fi spots → Apply to all C block floors* (or *Suggest 15 spots on this
+   floor*, then *Add all*). It wants 15 spots per floor, at least 4 m apart, and only adds the missing ones: spots you
+   already recorded are never moved, renamed or overwritten, and their scans stay (a floor with 5 recorded spots gets
+   exactly 10 new ones). New spots sit on the corridor centreline (in spaces wider than 6 m, at least 1.5 m from the
+   walls). It reports each floor ("C-F3 added 10 (had 5) · C-F2 added 12, only 12 fit on this floor · C-B1 skipped:
+   …"); C-F2 and C-F5 hold fewer than 15. The automatic stair and lift landing spots and mapper anchors are optional:
+   they stay and do not count towards the 15.
+   Then *Record Wi-Fi*: 15 spots × 6 scans per floor, about 15 minutes per floor with scan throttling off. After each spot the next required spot
    is selected; walk there and tap *I'm at … · Start*. To place spots by hand, turn on *Add spot* first (and *Edit
    outline* before changing the walkable area), so a stray tap never changes the map.
 4. **Confirm the estimated landings on site.** Walk to each, adjust with *Edit* if needed, then *Confirm position*
@@ -57,15 +61,46 @@ and the displayed floor changes only once the barometer or Wi-Fi agrees. On a ph
 as active while most of the cloud is on a staircase and steps continue. A climb whose stairs cannot reach the floor
 count the evidence says (e.g. two storeys up where only one flight exists) moves nobody and is logged as REJECTED.
 
+**Barometer via the nearest link.** A confident barometric storey change (one floor count) that finds no particle in a
+stairs or lift area no longer gets rejected: the dot usually drifted sideways off the stairs. The cloud is moved to the
+far landing of the nearest link of the right kind (stairs when steps continued, the lift when there were none),
+spread over that link's area, and the banner says "detected by Barometer (nearest link)". A climb no link from the
+current floor can explain is still REJECTED. While steps continue (stairs), the detector starts a segment at 0.08 m/s
+(was 0.12), so a slow storey of stairs (3.81 m in 40 s) is caught; with no steps (lift) it still needs 0.12 m/s, and it
+settles below 0.05 m/s; settle 3 s, 4 s rate window unchanged. Checked on a 3.81 m storey: stairs 20–40 s and lift
+8–15 s, up and down, with pressure noise at 5–25 Hz; a flat walk gives no event.
+
+**No barometer (most phones in this test).** The status line says "No barometer: floors change by Wi-Fi (and
+stairs/lift cues)". Wi-Fi is then the floor switch: two scans in a row that clearly point at another floor move you
+through the nearest link to it ("detected by Wi-Fi (nearest link)"). It never switches more than once in about 15 s,
+and not while the current floor won either of the last two scans, so alternating scans keep you where you are. A stairs
+dwell cue or a lift ride plus one agreeing scan also switches ("Stairs/lift cue + Wi-Fi (nearest link)"); a cue alone
+never does. *Map options → Floor sources → Wi-Fi* off turns this off. If the floor is wrong, tap the floor chip and pick
+*I'm on C-F4*: the dot moves to that floor's nearest link landing (or, with none close, asks you to tap *I'm here*);
+logged as "Manual". Expect the floor to change one or two scans (30–60 s) after you arrive.
+
+**Mirror left/right.** *Map options → Mirror left/right* (per floor, locked while navigating, saved). It is on by
+default for the C block floors, whose drawings have left and right swapped against the building: on those floors your
+turns are reflected about the starting direction, so turning left moves the dot to the drawing's real left while
+rooms, Wi-Fi spots and links keep their saved positions. Check it in the first minute: face along a corridor, start,
+turn left into a side corridor. If the dot goes the wrong way, stop, flip the switch and start again.
+
 ### Wi-Fi survey notes
 
-- **4 scans per spot** is a good working minimum (it averages scan-to-scan noise). Hold the phone normally and turn a
-  quarter turn between scans: your body blocks signals. The default is 4 (editable 1–20, saved).
-- **5 spots per floor** is enough to tell which floor you are on. It is not enough for accurate position within a floor
-  (expect 5–10 m error); for that use *Detailed* spacing, about every 5 m along corridors (15–25 spots per C floor).
+- **6 scans per spot** is the default (editable 1–20, saved; a target you set before, e.g. 8, is kept). Hold the phone
+  normally and turn a quarter turn between scans: your body blocks signals. Half way (after 3 of 6, 4 of 8) the screen
+  says "Turn around to face the other way", because people walk each corridor both ways. Each spot shows a quality
+  line, "6 scans · 23 access points · 9 strong (≥ -75 dBm)"; a spot with few strong access points is worth redoing.
+  Only scans taken while you stand at the spot are saved, with every access point heard (no band or name filter).
+- **15 spots per floor** (the quick survey) tells the floor apart reliably and gives a rough position. Five spots only
+  tell which floor you are on (expect 5–10 m error within it).
+  When the scans match several spots equally, the app says "Wi-Fi: floor looks like C-F4 · position within the floor
+  unknown (spots look alike)" and uses the scan as floor evidence only (the usual floor gates apply, and the Wi-Fi
+  floor switch still turns it off); within the floor it only nudges the dot, never jumps it.
 - Recording uses Android's whole foreground budget: a scan every ~6.5 s until 4 scans fall within 2 minutes, then it
-  waits (the screen counts down). With scan throttling off in Developer options it scans every 5 s. About 20–40 s per
-  spot at 4 scans, against 2+ minutes before.
+  waits (the screen counts down). With scan throttling off in Developer options it scans every 5 s. At 6 scans a spot
+  takes about 2 minutes with throttling on (scans 5 and 6 wait for the budget) and about 30 s with it off, so turn
+  *Wi-Fi scan throttling* off in Developer options before surveying (15 spots: about 10–15 minutes per floor).
 - Navigation scans every 30 s with throttling on, never more than Android's 4 scans in 2 minutes. Right after a floor
   change (or a rejected one) it takes the next scan early, at survey pacing, if the budget allows. **Turn scan
   throttling off** (*Developer options → Wi-Fi scan throttling*) for field tests: navigation then scans every 8 s.

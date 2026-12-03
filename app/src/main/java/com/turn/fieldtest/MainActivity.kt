@@ -209,6 +209,7 @@ class MainActivity : ComponentActivity() {
                     },
                     onRealLiveRelocalizationRequested = runtimeViewModel::relocalizeWithNextWifi,
                     onLiveHereTapped = runtimeViewModel::placeLiveHere,
+                    onLiveFloorPicked = runtimeViewModel::pickLiveFloor,
                     onRealExport = runtimeViewModel::exportRealData,
                     onMapSaved = runtimeViewModel::savePilotMap,
                     onDestinationSelected = runtimeViewModel::selectNavigationDestination,

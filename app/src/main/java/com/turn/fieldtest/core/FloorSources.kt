@@ -35,6 +35,14 @@ data class FloorSources(
 /** What moved the floor, for the "Now on F3 · detected by Barometer" banner and the floor-change log. */
 enum class FloorChangeSource(val label: String) {
     BAROMETER("Barometer"),
+    /** A confident barometric storey change taken through the nearest link because no particle was in one. */
+    BAROMETER_NEAREST_LINK("Barometer (nearest link)"),
+    /** No barometer: two fresh Wi-Fi scans clearly on another floor, taken through the nearest link. */
+    WIFI_NEAREST_LINK("Wi-Fi (nearest link)"),
+    /** No barometer: a stairs or lift cue plus one agreeing Wi-Fi scan, through the nearest link. */
+    WIFI_CUE_NEAREST_LINK("Stairs/lift cue + Wi-Fi (nearest link)"),
+    /** "I'm on <floor>" picked by the user while navigating. */
+    MANUAL("Manual"),
     WIFI("Wi-Fi"),
     STEP_CUES("Step cues"),
     LIFT_MOTION("Lift motion"),

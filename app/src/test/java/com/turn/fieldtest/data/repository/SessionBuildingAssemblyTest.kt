@@ -71,7 +71,7 @@ class SessionBuildingAssemblyTest {
         assertEquals(mapOf("f-F3" to "F3", "f-F4" to "F4"), building.names)
         assertEquals(mapOf("f-F3" to 3, "f-F4" to 4), building.levels)
         assertEquals("Multi-floor tracking · 2 floors · 1 link · barometer ready", floorTrackingStartStatus(building, true, true))
-        assertEquals("Multi-floor tracking · 2 floors · 1 link · no barometer: floor from Wi-Fi and stairs/lift",
+        assertEquals("Multi-floor tracking · 2 floors · 1 link · No barometer: floors change by Wi-Fi (and stairs/lift cues)",
             floorTrackingStartStatus(building, true, false))
     }
 

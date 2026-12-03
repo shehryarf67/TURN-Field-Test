@@ -36,6 +36,7 @@ import com.turn.fieldtest.ui.ConnectorSave
 import com.turn.fieldtest.ui.TurnAppActions
 import com.turn.fieldtest.ui.TurnAppState
 import com.turn.fieldtest.ui.FloorLinksSave
+import com.turn.fieldtest.ui.QUICK_SURVEY_SPOTS
 import com.turn.fieldtest.ui.model.TurnDestination
 import com.turn.fieldtest.ui.theme.TurnAmber
 import com.turn.fieldtest.ui.theme.TurnMint
@@ -191,7 +192,7 @@ internal fun cBlockChecklist(cBlockFloors: Int, links: List<FloorConnector>, sur
     return listOf(
         "Import all 7 floors ($cBlockFloors of 7)" to (cBlockFloors >= 7),
         "Link C block automatically" to linked,
-        "Quick Wi-Fi survey: 5 spots × 4 scans per floor, about 4 min per floor" to (survey.isNotEmpty() && survey.all { it.done }),
+        "Quick Wi-Fi survey: $QUICK_SURVEY_SPOTS spots × 6 scans per floor, about 15 min per floor with scan throttling off" to (survey.isNotEmpty() && survey.all { it.done }),
         "Check the estimated landings on site" to (linked && estimatedUncheckedLinks(links) == 0),
         "Test with each source alone (Diagnostics → Floor detection sources), raw recording and markers on" to false,
     )

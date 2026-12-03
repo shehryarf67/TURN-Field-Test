@@ -32,17 +32,20 @@ class QuickSurveyTest {
     private val table = CBlockLinkTable.parse(File("src/main/assets/${CBlockLinks.ASSET}").readText())
 
     @Test
-    fun quickSurveyGivesFiveWalkableWellSpreadSpotsNearTheStairsAndLiftOnEveryCFloor() {
+    fun quickSurveyGivesFifteenWalkableWellSpreadSpotsNearTheStairsAndLiftOnEveryCFloor() {
         listOf("C-B1", "C-GF", "C-F1", "C-F2", "C-F3", "C-F4", "C-F5").forEach { name ->
             val p = MapperPackage.parse(File("src/main/assets/mapper/$name.json").readText())
             val floor = MapFloor(p.floorId, p.regions, p.walls)
             val east = table.landing(name, CBlockConnector.EAST_STAIRS)!!.point
             val west = table.landing(name, CBlockConnector.WEST_STAIRS)!!.point
             val lift = table.landing(name, CBlockConnector.LIFT)!!.point
-            val spots = QuickSurveyPlanner.plan(floor, p.nodes, p.edges, listOf(east, west, lift)).map { it.position }
-            assertEquals(5, spots.size, name)
+            val spots = QuickSurveyPlanner.plan(floor, p.nodes, p.edges, listOf(east, west, lift),
+                count = QUICK_SURVEY_SPOTS, minSpacingMetres = QUICK_SURVEY_SPACING_METRES).map { it.position }
+            // C-F2 and C-F5 hold fewer at 4 m with room to stand ("only N fit on this floor"); the others hold all 15.
+            if (name in setOf("C-F2", "C-F5")) assertTrue(spots.size in 9 until QUICK_SURVEY_SPOTS, "$name ${spots.size}")
+            else assertEquals(QUICK_SURVEY_SPOTS, spots.size, name)
             spots.forEach { assertTrue(floor.isWalkable(it), "$name $it walkable") }
-            spots.forEachIndexed { i, a -> spots.drop(i + 1).forEach { b -> assertTrue(a.distanceTo(b) >= 6.0, "$name $a $b spread") } }
+            spots.forEachIndexed { i, a -> spots.drop(i + 1).forEach { b -> assertTrue(a.distanceTo(b) >= QUICK_SURVEY_SPACING_METRES, "$name $a $b spread") } }
             assertTrue(spots.any { it.distanceTo(east) <= 5.0 }, "$name: a spot near the east stairs")
             assertTrue(spots.any { it.distanceTo(west) <= 5.0 || it.distanceTo(lift) <= 5.0 }, "$name: a spot near the west stairs or lift")
             listOf(east, west, lift).forEach { l -> assertTrue(spots.none { it.distanceTo(l) < 1.0 }, "$name: not on the landing itself") }
@@ -50,7 +53,7 @@ class QuickSurveyTest {
     }
 
     @Test
-    fun importedCBlockDraftValidatesAndAcceptsFiveSavableSpotsOnEveryFloor() {
+    fun importedCBlockDraftValidatesAndAcceptsFifteenSavableSpotsOnEveryFloor() {
         listOf("C-B1", "C-GF", "C-F1", "C-F2", "C-F3", "C-F4", "C-F5").forEach { name ->
             val p = MapperPackage.parse(File("src/main/assets/mapper/$name.json").readText())
             val state = TurnAppState().apply {
@@ -84,7 +87,8 @@ class QuickSurveyTest {
             val graph = state.draftNavigationGraph()
             assertEquals(emptyList(), graph.validationErrors(), "$name graph must pass the map-save check")
             val newSpots = state.referencePoints.filterNot { isLandingName(it.label) }
-            assertEquals(5, newSpots.size, name)
+            if (name in setOf("C-F2", "C-F5")) assertTrue(newSpots.size in 9 until QUICK_SURVEY_SPOTS, "$name ${newSpots.size}")
+            else assertEquals(QUICK_SURVEY_SPOTS, newSpots.size, name)
             assertTrue(newSpots.all {
                 graph.floor.isWalkable(MetricPoint(it.metres.x.toDouble(), it.metres.y.toDouble()))
             }, "$name new spots must pass the map-save check")
@@ -97,7 +101,7 @@ class QuickSurveyTest {
             listOf(WallSegment("wall", MetricPoint(12.0, 0.0), MetricPoint(12.0, 1.4))))
         val nodes = listOf(NavigationNode("a", floor.id, MetricPoint(0.0, 0.0)),
             NavigationNode("b", floor.id, MetricPoint(30.0, 0.0)))
-        val result = QuickSurveyPlanner.plan(floor, nodes, listOf(NavigationEdge("edge", "a", "b", 30.0)), emptyList())
+        val result = QuickSurveyPlanner.plan(floor, nodes, listOf(NavigationEdge("edge", "a", "b", 30.0)), emptyList(), count = 5, minSpacingMetres = 6.0)
         assertEquals(5, result.size)
         assertTrue(result.all { it.position.y in 1.0..3.0 && it.position.x in 0.85..29.15 }, result.toString())
     }
@@ -106,7 +110,7 @@ class QuickSurveyTest {
     fun quickSurveyFindsMiddleOfNarrowConnectedRegionsWithoutAGraph() {
         val floor = MapFloor("generic", listOf(rectangle(0.0, 30.0, 0.0, 0.5),
             rectangle(0.0, 30.0, 0.5, 1.0)))
-        val result = QuickSurveyPlanner.plan(floor, emptyList(), emptyList(), emptyList())
+        val result = QuickSurveyPlanner.plan(floor, emptyList(), emptyList(), emptyList(), count = 5, minSpacingMetres = 6.0)
         assertEquals(5, result.size)
         assertTrue(result.all { it.position.y in 0.4..0.6 }, result.toString())
     }
@@ -126,7 +130,7 @@ class QuickSurveyTest {
         val p = MapperPackage.parse(File("src/main/assets/mapper/C-F3.json").readText())
         val floor = MapFloor(p.floorId, p.regions, p.walls)
         val existing = listOf(MetricPoint(30.0, 11.5))
-        val spots = QuickSurveyPlanner.plan(floor, p.nodes, p.edges, emptyList(), existing, count = 3).map { it.position }
+        val spots = QuickSurveyPlanner.plan(floor, p.nodes, p.edges, emptyList(), existing, count = 3, minSpacingMetres = 6.0).map { it.position }
         assertEquals(3, spots.size)
         assertTrue(spots.all { s -> existing.all { it.distanceTo(s) >= 6.0 } })
     }
@@ -176,7 +180,7 @@ class QuickSurveyTest {
         assertEquals("1 of 2 floors fully recorded · 7/10 spots", buildingSurveySummary(floors))
         assertEquals("Every floor recorded · 10 spots on 2 floors", buildingSurveySummary(floors.map { it.copy(recorded = 5) }))
         assertNull(buildingSurveySummary(listOf(FloorSurveyProgress("a", "G", 0, 0, 0))))
-        assertTrue(surveyWaitText(5, 2, 4).startsWith("Turn a quarter turn · next scan in 5s"))
+        assertTrue(surveyWaitText(5, 1, 4).startsWith("Turn a quarter turn · next scan in 5s"))
         assertTrue(surveyWaitText(90, 4, 4).startsWith("Android allows 4 scans every 2 minutes"))
         assertEquals(3, nextSurveySpot(listOf(1, 3, 9), setOf(1), 1) { a, b -> kotlin.math.abs(a - b).toFloat() })
         assertNull(nextSurveySpot(listOf(1), setOf(1), 1) { _, _ -> 0f })

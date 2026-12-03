@@ -33,6 +33,8 @@ fun buildingSurveySummary(floors: List<FloorSurveyProgress>): String? {
  */
 fun surveyWaitText(seconds: Long, done: Int, target: Int): String = when {
     done <= 0 -> "Hold the phone normally · first scan in ${seconds}s"
+    // People walk the corridor both ways: the second half of the scans faces the other way.
+    target > 1 && done == surveyTurnAroundAt(target) -> "Turn around to face the other way · next scan in ${seconds}s ($done of $target done)"
     seconds > 20 -> "Android allows 4 scans every 2 minutes · next scan in ${seconds}s ($done of $target done)"
     else -> "Turn a quarter turn · next scan in ${seconds}s ($done of $target done)"
 }
@@ -49,8 +51,21 @@ fun surveySessionToResume(sessions: List<com.turn.fieldtest.data.local.SurveySes
         ?.takeIf { it.completionStatus in setOf("PARTIAL", "COLLECTING") && it.knownXMetres == point.xMetres && it.knownYMetres == point.yMetres &&
             it.deviceManufacturer == manufacturer && it.deviceModel == model }
 
-/** Spots per floor of the quick floor survey. */
-const val QUICK_SURVEY_SPOTS = 5
+/** Scans after which the survey asks you to turn around: half the target, rounded up (8 -> after 4, 6 -> after 3). */
+fun surveyTurnAroundAt(target: Int): Int = (target + 1) / 2
+
+/** Median RSSI at or above this marks a strong access point in a spot's quality line. */
+const val STRONG_AP_DBM = -75.0
+
+/** "6 scans · 23 access points · 9 strong (≥ -75 dBm)": whether a spot's Wi-Fi data is good. */
+fun surveySpotQualityText(scans: Int, accessPoints: Int, strong: Int): String =
+    "$scans ${if (scans == 1) "scan" else "scans"} · $accessPoints access ${if (accessPoints == 1) "point" else "points"} · $strong strong (≥ -75 dBm)"
+
+/** Required spots per floor of the quick floor survey (enough for position, not only the floor). */
+const val QUICK_SURVEY_SPOTS = 15
+
+/** Minimum spacing between quick-survey spots, metres. */
+const val QUICK_SURVEY_SPACING_METRES = 4.0
 
 /** Automatic mapper landing spots ("Stairs landing, C-F3 (1)", "Lift landing, …"): landings, not survey spots. */
 fun isLandingName(name: String): Boolean = name.trim().let { it.startsWith("Stairs landing", true) || it.startsWith("Lift landing", true) }
@@ -65,7 +80,9 @@ fun isOptionalSpot(name: String, notes: String? = null): Boolean =
     isLandingName(name) || MAPPER_ANCHOR_NAME.matches(name.trim()) || notes?.trim()?.startsWith("Mapper manual anchor", true) == true
 
 /** Per C block floor result of "Apply to all C block floors". */
-data class QuickSurveyFloorOutcome(val floorName: String, val added: Int = 0, val alreadyHad: Int = 0, val skipped: String? = null)
+data class QuickSurveyFloorOutcome(val floorName: String, val added: Int = 0, val alreadyHad: Int = 0, val skipped: String? = null,
+    /** Spots the floor still needed; when fewer were [added], the text says "only N fit on this floor". */
+    val wanted: Int = 0)
 
 /** "Quick survey: C-F3 added 3 · C-F4 already had 5 · C-B1 skipped: no walkable map" (required spots only). */
 fun quickSurveyOutcomeText(outcomes: List<QuickSurveyFloorOutcome>): String {
@@ -73,7 +90,8 @@ fun quickSurveyOutcomeText(outcomes: List<QuickSurveyFloorOutcome>): String {
     val added = outcomes.sumOf { it.added }
     val parts = outcomes.joinToString(" · ") { o -> when {
         o.skipped != null -> "${o.floorName} skipped: ${o.skipped}"
-        o.added > 0 -> "${o.floorName} added ${o.added}" + if (o.alreadyHad > 0) " (had ${o.alreadyHad})" else ""
+        o.added > 0 -> "${o.floorName} added ${o.added}" + (if (o.alreadyHad > 0) " (had ${o.alreadyHad})" else "") +
+            if (o.wanted > o.added) ", only ${o.alreadyHad + o.added} fit on this floor" else ""
         else -> "${o.floorName} already had ${o.alreadyHad}"
     } }
     return (if (added == 0) "Quick survey: nothing added · " else "Quick survey: $added spots added · ") + parts

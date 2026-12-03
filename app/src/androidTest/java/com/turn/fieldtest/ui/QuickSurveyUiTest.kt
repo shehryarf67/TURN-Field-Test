@@ -33,14 +33,21 @@ class QuickSurveyUiTest {
         markMapSaved()
     }
 
-    @Test fun quickSurveySuggestsFiveSpotsAndAddAllKeepsThem() {
-        val s = corridor()
+    @Test fun quickSurveySuggestsUpToFifteenSpotsAndAddAllKeepsThem() {
+        val s = corridor().apply {
+            // A recorded spot from an earlier survey: it stays exactly where it is and counts towards the 15.
+            referencePoints.add(MapPointUi("RP-kept", floorName, Offset(30f, 3f), "RP-01"))
+            markMapSaved()
+        }
+        val kept = s.referencePoints.single()
         compose.setContent { TurnTheme { com.turn.fieldtest.ui.screens.MapSetupScreen(s, TurnAppActions()) } }
-        compose.onNodeWithText("Suggest 5 spots on this floor").performScrollTo().performClick()
-        compose.runOnIdle { assertEquals(5, s.suggestedSurveyPoints.size) }
-        compose.onNodeWithText("Add all 5").performScrollTo().performClick()
+        compose.onNodeWithText("Suggest $QUICK_SURVEY_SPOTS spots on this floor").performScrollTo().performClick()
+        var suggested = 0
+        compose.runOnIdle { suggested = s.suggestedSurveyPoints.size; assertTrue("$suggested", suggested in 10 until QUICK_SURVEY_SPOTS) }
+        compose.onNodeWithText("Add all $suggested").performScrollTo().performClick()
         compose.runOnIdle {
-            assertEquals(5, s.referencePoints.size)
+            assertEquals(suggested + 1, s.referencePoints.size)
+            assertEquals(kept, s.referencePoints.first())
             assertTrue(s.hasUnsavedMapChanges)
         }
     }

@@ -5,6 +5,9 @@ import com.turn.fieldtest.core.BarometerHealth
 import com.turn.fieldtest.core.FloorState
 import kotlin.math.roundToInt
 
+/** Shown when a multi-floor session starts on a phone without a (switched-on) barometer. */
+const val NO_BAROMETER_NOTICE = "No barometer: floors change by Wi-Fi (and stairs/lift cues)"
+
 /** One floor of a multi-floor session, for the checkpoint floor chips and their coordinate bounds. */
 data class SessionFloorUi(val id: String, val name: String, val level: Int, val widthMetres: Double, val heightMetres: Double)
 

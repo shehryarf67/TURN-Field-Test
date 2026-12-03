@@ -110,6 +110,7 @@ class MapperImportPersistenceTest {
             }
         }
         for (name in listOf("C-B1", "C-GF", "C-F1", "C-F2", "C-F3", "C-F4", "C-F5")) {
+            var added = 0
             val source = app.assets.open("mapper/$name.json").bufferedReader().use { it.readText() }
             val project = importer.install(MapperPackage.parse(source), source, false)
             projects.add(project)
@@ -125,7 +126,9 @@ class MapperImportPersistenceTest {
                 withTimeout(20_000) { while (state.projectBusy) delay(50) }
                 assertEquals(project, state.activeProject)
                 state.suggestQuickSurvey()
-                assertEquals("$name: ${state.editorStatus}", 5, state.suggestedSurveyPoints.size)
+                added = state.suggestedSurveyPoints.size
+                // 15 per floor; C-F2 and C-F5 hold fewer ("only N fit on this floor").
+                assertTrue("$name: ${state.editorStatus}", added in 9..15)
                 state.acceptAllSuggestedSurveyPoints()
                 vm.savePilotMap()
                 withTimeout(20_000) { while (state.projectBusy) delay(50) }
@@ -133,10 +136,10 @@ class MapperImportPersistenceTest {
                 assertFalse(state.hasUnsavedMapChanges)
                 vm.openProject(project, discardDraft = true)
                 withTimeout(20_000) { while (state.projectBusy) delay(50) }
-                assertEquals(original.points.size + 5, state.referencePoints.size)
+                assertEquals(original.points.size + added, state.referencePoints.size)
             }
             val saved = repo.load(project)
-            assertEquals(original.points.size + 5, saved.points.size)
+            assertEquals(original.points.size + added, saved.points.size)
             assertTrue(saved.points.containsAll(original.points))
             assertEquals(original.regions, saved.regions)
             assertEquals(original.nodes, saved.nodes)

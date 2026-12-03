@@ -176,6 +176,20 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
     private var lastHeadingDisplayRotation: Int? = null
     private var latestRotationVector: FloatArray? = null
     private var latestMapHeadingRadians = 0.0
+    /** Session snapshot of each floor's "Mirror left/right" (the switch locks while live). */
+    private var sessionMirrorByFloor: Map<String, Boolean> = emptyMap()
+    private var headingMirrored = false
+    /** The heading the dot uses: [latestMapHeadingRadians] is the sensor heading; a mirrored floor reflects it about the declared direction. */
+    private fun mapHeadingRadians(): Double = com.turn.fieldtest.core.MirroredFrame.mapHeading(sessionInitialHeadingRadians, latestMapHeadingRadians, headingMirrored)
+    /** Keeps the heading continuous when the tracked floor's "Mirror left/right" differs from the previous floor's. */
+    private fun syncHeadingMirror(floorId: String?) {
+        val mirrored = floorId?.let { sessionMirrorByFloor[it] } ?: return
+        if (mirrored == headingMirrored) return
+        val current = mapHeadingRadians()
+        sessionInitialHeadingRadians = current; latestMapHeadingRadians = current
+        liveYawBaselineRadians = latestDeviceYawRadians
+        headingMirrored = mirrored
+    }
     private var previousGyroscopeTimestampNanos: Long? = null
     private var gyroNeedsRealignment = false
     private val stepHeadingHistory = com.turn.fieldtest.core.StepHeadingHistory()
@@ -340,6 +354,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             appState.surveyTargetSnapshots = saved.surveyScanTarget
             appState.presenceCheckEnabled = saved.buildingPresenceCheck
             appState.showArMapper = saved.showArMapper
+            appState.mirrorOverrides = saved.mirrorOverrides
             appState.mode = DataMode.valueOf(saved.dataMode.name)
             try {
                 if (appState.mode == DataMode.REAL_DEVICE) {
@@ -372,6 +387,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                     surveyScanTarget = appState.surveyTargetSnapshots,
                     buildingPresenceCheck = appState.presenceCheckEnabled,
                     showArMapper = appState.showArMapper,
+                    mirrorOverrides = appState.mirrorOverrides,
                 )
             }.distinctUntilChanged().collect { settings ->
                 try {
@@ -384,7 +400,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                         stepFreeRouting = settings.stepFreeRouting, floorDetectionOverrides = settings.floorDetectionOverrides,
                         floorSources = settings.floorSources, magneticCorrectionsEnabled = settings.magneticCorrectionsEnabled,
                         surveyScanTarget = settings.surveyScanTarget, buildingPresenceCheck = settings.buildingPresenceCheck,
-                        showArMapper = settings.showArMapper,
+                        showArMapper = settings.showArMapper, mirrorOverrides = settings.mirrorOverrides,
                     ) }
                 } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                 catch (error: Exception) { appState.projectStatus = "Could not save preferences: ${error.message}" }
@@ -907,6 +923,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         appState.pendingWallStart = null
         appState.venueName = venue.name
         appState.floorName = floor.name
+        appState.floorMirrorDefault = com.turn.fieldtest.core.MirroredFrame.defaultFor(floor.name, com.turn.fieldtest.core.CBlockLinks.mapperVenueId(floor.mapperSourceJson))
         appState.floorLevel = floor.levelNumber
         appState.floorWidthMetres = floor.widthMetres.toFloat()
         appState.floorHeightMetres = floor.heightMetres.toFloat()
@@ -1420,7 +1437,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                     val session = activePositioningSession ?: return@withLock
                     if (!appState.liveRunning) return@withLock
                     val aligned = normalizeRadians(Math.toRadians(degrees))
-                    val priorDegrees = Math.toDegrees(latestMapHeadingRadians)
+                    val priorDegrees = Math.toDegrees(mapHeadingRadians())
                     app.database.positioningDao().upsertCorrection(CorrectionEventEntity(
                         id = "COR-${UUID.randomUUID()}", positioningSessionId = session.id,
                         floorId = (if (floorCoordinator != null) appState.realLiveFloorId ?: sessionContext?.floorId ?: activeContext.floorId
@@ -1575,6 +1592,47 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    /**
+     * "I'm on <floor>" while navigating (testing fallback): re-seeds the cloud on [floorId] at the landing of the nearest
+     * link from the current estimate when one is within [MANUAL_FLOOR_LINK_METRES]; otherwise shows that floor and asks
+     * for "I'm here". Logged as Manual.
+     */
+    fun pickLiveFloor(floorId: String) {
+        viewModelScope.launch {
+            eventMutex.withLock {
+                val session = activePositioningSession ?: return@withLock
+                val coordinator = floorCoordinator ?: return@withLock
+                if (appState.mode != DataMode.REAL_DEVICE || !appState.liveRunning || floorId !in coordinator.topology.levels) return@withLock
+                val now = android.os.SystemClock.elapsedRealtimeNanos()
+                val estimate = particleFilter?.summary()
+                val landing = estimate?.let { e -> coordinator.topology.portalsFrom(e.floorId)
+                    .filter { it.toFloorId == floorId && it.fromCentre.distanceTo(e.position) <= MANUAL_FLOOR_LINK_METRES }
+                    .minByOrNull { it.fromCentre.distanceTo(e.position) } }
+                coordinator.onAbsoluteFix(floorId, com.turn.fieldtest.core.FloorFixSource.MANUAL, now, com.turn.fieldtest.core.FloorChangeSource.MANUAL)
+                drainFloorEvents()
+                val name = sessionFloorName(floorId)
+                if (landing != null) {
+                    val filter = ParticleFilter(currentPilotMap(), ParticleFilterConfig(particleCount = appState.particleCount, holdOnTotalRejection = true),
+                        session.startedAtEpochMillis + liveEstimateSequence, sessionTopology())
+                    withContext(Dispatchers.Default) {
+                        filter.initialize(AbsoluteFix(landing.toCentre, floorId, AbsoluteFixSource.MANUAL), positionStdMetres = landing.radiusMetres / 2.0)
+                    }
+                    particleFilter = filter; lastLiveMagneticObservation = null; userRelocalizePending = false
+                    wifiRelocalizationGate.reset()
+                    appState.relocalizationCount += 1
+                    appState.lastCorrectionType = "Manual floor"
+                    updateRealParticleUi()
+                    appState.realLiveStatus = "You're on $name · placed at the ${landing.label} · keep walking"
+                } else {
+                    followLiveFloor(floorId)
+                    appState.pickingHere = true
+                    appState.lastCorrectionType = "Manual floor"
+                    appState.realLiveStatus = "You're on $name · tap where you are standing"
+                }
+            }
+        }
+    }
+
     fun relocalizeWithNextWifi() {
         viewModelScope.launch {
             eventMutex.withLock {
@@ -1654,6 +1712,10 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                 rawRecorder?.let { r -> recordRaw { r.marker("Session floor sources: ${sources.describe()}", System.currentTimeMillis()) } }
                 // No coordinator means the legacy session: never let other floors reach the filter or fingerprints.
                 val building = if (coordinator == null) loaded.singleFloor() else loaded
+                // "Mirror left/right" is snapshotted per floor (the switch locks while live); stored geometry never moves.
+                sessionMirrorByFloor = building.floorMaps.mapValues { (id, m) -> com.turn.fieldtest.core.MirroredFrame.isMirrored(
+                    id, m.floor.name, com.turn.fieldtest.core.CBlockLinks.mapperVenueId(m.floor.mapperSourceJson), appState.mirrorOverrides) }
+                headingMirrored = sessionMirrorByFloor[context.floorId] ?: false
                 val saved = building.floorMaps.getValue(context.floorId)
                 sessionMap = building.metricMap
                 if (chosenStart != null) require(sessionMap!!.floors.getValue(context.floorId).isWalkable(chosenStart)) { "Known start must be inside saved walkable space" }
@@ -1685,8 +1747,10 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                 lastFloorEvent = null
                 floorEventLog.reset()
                 coordinator?.let { drainFloorEvents() }
-                appState.floorLinkNotice = if (coordinator != null) com.turn.fieldtest.core.linksOffSummary(building.excluded, building.links,
-                    building.names, max = 2)?.let { "$it · fix them in Floor links" } else null
+                appState.floorLinkNotice = if (coordinator != null) listOfNotNull(
+                    NO_BAROMETER_NOTICE.takeIf { !barometerPresent || !sources.barometer },
+                    com.turn.fieldtest.core.linksOffSummary(building.excluded, building.links,
+                    building.names, max = 2)?.let { "$it · fix them in Floor links" }).joinToString(" · ").ifEmpty { null } else null
                 appState.liveOffMap = false; appState.pickingHere = false; appState.liveLastKnown = false; wifiRelocalizationGate.reset()
                 appState.floorTrackingStatus = floorTrackingStartStatus(building, appState.floorTrackingEnabled, barometerPresent)
                     ?.let { if (coordinator != null && detection.used.isNotEmpty()) "$it · custom thresholds" else it }
@@ -2012,9 +2076,9 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     /**
-     * "Apply to all C block floors": a quick floor survey (5 spots) on every C block floor of the open building with
-     * fewer than 5 spots, saved at once. The automatic mapper landing spots are kept (they mark the stairs and lift) but
-     * do not count towards the 5; existing spots are never touched.
+     * "Apply to all C block floors": a quick floor survey (15 spots) on every C block floor of the open building with
+     * fewer than 15 spots, saved at once (only the missing ones are added; existing spots and scans are never touched). The automatic mapper landing spots are kept (they mark the stairs and lift) but
+     * do not count towards the 15.
      */
     fun applyQuickSurveyToCBlock() {
         val venueId = appState.activeProject?.venueId ?: return
@@ -2045,7 +2109,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                             var added = 0
                             val landings = quickSurveyLandings(f.id, links, landingSpots.map { MetricPoint(it.xMetres, it.yMetres) })
                             val plan = com.turn.fieldtest.core.QuickSurveyPlanner.plan(floor, saved.nodes.map { it.core() }, saved.edges.map { it.core() },
-                                landings, existing, count)
+                                landings, existing, count, QUICK_SURVEY_SPACING_METRES)
                             val names = saved.points.map { it.name }.toMutableSet()
                             var n = 1
                             plan.forEach { spot ->
@@ -2055,8 +2119,8 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                                     spot.position.x, spot.position.y, true, notes = "Quick floor survey", updatedAtEpochMillis = now))
                                 added++
                             }
-                            outcomes += if (plan.isEmpty()) QuickSurveyFloorOutcome(f.name, alreadyHad = existing.size, skipped = "no room for more spots")
-                                else QuickSurveyFloorOutcome(f.name, added = added, alreadyHad = existing.size)
+                            outcomes += if (plan.isEmpty()) QuickSurveyFloorOutcome(f.name, alreadyHad = existing.size, skipped = "only ${existing.size} fit on this floor")
+                                else QuickSurveyFloorOutcome(f.name, added = added, alreadyHad = existing.size, wanted = count)
                         }
                 }
                 appState.projects = projects.observeProjects().first()
@@ -2433,6 +2497,57 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         val tracking = particleFilter?.takeIf { !it.isLost && !userRelocalizePending }
         val meanOffMap = match.estimatedPosition != null && match.estimatedFloorId != null &&
             currentPilotMap().floors[match.estimatedFloorId]?.isWalkable(match.estimatedPosition) != true
+        // No barometer: Wi-Fi floor identity is the main floor switch (two agreeing scans, or one after a stairs/lift cue).
+        val switchCoordinator = floorCoordinator
+        if (tracking != null && switchCoordinator != null && !match.unlikeDatabase) {
+            val switched = withContext(Dispatchers.Default) {
+                switchCoordinator.onWifiFloorEvidence(match.floorEvidence, tracking, android.os.SystemClock.elapsedRealtimeNanos())
+            }
+            drainFloorEvents()
+            if (switched?.accepted == true) {
+                val floorName = sessionFloorName(switched.summary?.floorId)
+                appState.realWifiPosition = null
+                appState.realWifiFixEpochMillis = null
+                appState.lastCorrectionType = "Wi-Fi floor change"
+                appState.realWifiEvidenceStatus = "Wi-Fi: you're on $floorName · moved through the nearest stairs or lift; position is approximate"
+                appState.realLiveStatus = appState.realWifiEvidenceStatus
+                updateRealParticleUi()
+                return
+            }
+        }
+        // Few spots per floor: the spots look alike, so the position is ambiguous, but the floor can still be clear.
+        // That floor is Wi-Fi floor evidence (through the coordinator's usual gates and the Wi-Fi floor switch); the
+        // position is only reweighted within the floor, never jumped.
+        val floorOnly = match.takeIf { it.spatiallyAmbiguous && !it.unlikeDatabase }?.floorOnly()
+        if (tracking != null && floorOnly != null) {
+            val coordinator = floorCoordinator
+            val floorName = sessionFloorName(floorOnly.estimatedFloorId)
+            val leading = tracking.summary()?.floorId
+            val result = withContext(Dispatchers.Default) {
+                if (coordinator == null || floorOnly.estimatedFloorId == leading)
+                    tracking.correctWithWifi(floorOnly, preserveFloorWeights = coordinator != null, reweightOnly = true)
+                else coordinator.correctWithWifi(tracking, floorOnly, android.os.SystemClock.elapsedRealtimeNanos())
+            }
+            drainFloorEvents()
+            appState.realWifiPosition = null
+            appState.realWifiFixEpochMillis = null
+            appState.realWifiFloorId = floorOnly.estimatedFloorId
+            appState.lastCorrectionType = when (result.kind) {
+                WifiCorrectionKind.GLOBAL_RELOCALIZATION -> "Wi-Fi floor change"
+                WifiCorrectionKind.APPLIED -> "Wi-Fi floor known · reweight only"
+                else -> "Wi-Fi floor known · waiting"
+            }
+            appState.realWifiEvidenceStatus = when (result.kind) {
+                WifiCorrectionKind.GLOBAL_RELOCALIZATION -> "Wi-Fi: you're on $floorName · moved there; position within the floor is approximate (few Wi-Fi spots)"
+                WifiCorrectionKind.DEFERRED_CROSS_FLOOR -> "Wi-Fi: you're likely on $floorName · waiting for confirmation; position within the floor unknown"
+                WifiCorrectionKind.APPLIED -> "Wi-Fi: you're on $floorName · position within the floor unknown (spots look alike), so it only nudges the dot"
+                else -> "Wi-Fi: floor looks like $floorName · position within the floor unknown (spots look alike)"
+            }
+            appState.realLiveStatus = appState.realWifiEvidenceStatus
+            if (result.kind == WifiCorrectionKind.GLOBAL_RELOCALIZATION) appState.relocalizationCount += 1
+            updateRealParticleUi()
+            return
+        }
         if (tracking != null && !match.unlikeDatabase && match.neighbours.isNotEmpty() && (match.spatiallyAmbiguous || meanOffMap)) {
             val result = withContext(Dispatchers.Default) {
                 tracking.correctWithWifi(match, preserveFloorWeights = floorCoordinator != null, reweightOnly = true)
@@ -2440,7 +2555,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             appState.realWifiPosition = null
             appState.realWifiFixEpochMillis = null
             appState.lastCorrectionType = if (result.kind == WifiCorrectionKind.APPLIED) "Wi-Fi reweight only" else "confidence degraded"
-            appState.realWifiEvidenceStatus = (if (match.spatiallyAmbiguous) "Ambiguous Wi-Fi: similar matches at distant reference points"
+            appState.realWifiEvidenceStatus = (if (match.spatiallyAmbiguous) ambiguousWifiText(match)
                 else "Wi-Fi average falls outside walkable space") + " · used to reweight the current position only"
             appState.realLiveStatus = appState.realWifiEvidenceStatus
             updateRealParticleUi()
@@ -2452,7 +2567,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             appState.realWifiPosition = null
             appState.realWifiFixEpochMillis = null
             appState.realWifiEvidenceStatus = when {
-                match.spatiallyAmbiguous -> "Ambiguous Wi-Fi: similar matches at distant reference points · correction not applied"
+                match.spatiallyAmbiguous -> ambiguousWifiText(match) + " · correction not applied"
                 match.estimatedPosition == null -> "Insufficient shared APs: need at least 3 per candidate · correction not applied"
                 else -> "Fresh scan unlike saved fingerprints · correction not applied"
             }
@@ -2521,7 +2636,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             if (rawPdrTracker == null) {
                 rawPdrTracker = PdrTracker(
                 initialPosition = match.estimatedPosition,
-                initialHeadingRadians = latestMapHeadingRadians,
+                initialHeadingRadians = mapHeadingRadians(),
                 stepProcessor = StepProcessor(availableSteps),
                 strideModel = StrideModel(appState.strideMetres.toDouble()),
             )
@@ -2685,7 +2800,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                     floorId = summary.floorId,
                     xMetres = summary.position.x,
                     yMetres = summary.position.y,
-                    headingRadians = latestMapHeadingRadians,
+                    headingRadians = mapHeadingRadians(),
                     confidenceRadiusMetres = summary.uncertaintyRadiusMetres,
                     confidenceScore = summary.confidence,
                     floorConfidence = summary.floorConfidence,
@@ -2799,6 +2914,11 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    /** An ambiguous Wi-Fi match: says whether the floor is still known, rather than a generic "ambiguous". */
+    private fun ambiguousWifiText(match: WifiMatchResult): String = match.floorEvidence?.takeIf { it.clear }
+        ?.let { "Wi-Fi: floor looks like ${sessionFloorName(it.floorId)}, but the position within it is unknown (the Wi-Fi spots look alike)" }
+        ?: "Wi-Fi can't tell where you are: several distant Wi-Fi spots match equally"
+
     private fun sessionFloorName(floorId: String?): String = floorId?.let { id ->
         sessionBuilding?.names?.get(id) ?: appState.projects.firstOrNull { it.floorId == id }?.floorName
     } ?: "another floor"
@@ -2852,7 +2972,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         appState.realLiveInitialized = true
         appState.realLivePosition = summary.position.toUiOffset()
         appState.liveEstimateEpochMillis = System.currentTimeMillis()
-        appState.realLiveFloorId = summary.floorId
+        appState.realLiveFloorId = summary.floorId; syncHeadingMirror(summary.floorId)
         appState.realLiveConfidence = summary.confidence
         appState.realLiveFloorConfidence = summary.floorConfidence
         appState.realLiveUncertaintyMetres = summary.uncertaintyRadiusMetres
@@ -2920,7 +3040,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         appState.realLiveInitialized = true
         appState.realLivePosition = point
         if (fresh) appState.liveEstimateEpochMillis = nowMillis
-        appState.realLiveFloorId = summary.floorId
+        appState.realLiveFloorId = summary.floorId; syncHeadingMirror(summary.floorId)
         appState.realLiveConfidence = summary.confidence
         appState.realLiveFloorConfidence = decision.vote
         appState.realLiveUncertaintyMetres = summary.uncertaintyRadiusMetres
@@ -3083,7 +3203,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             drainFloorEvents()
         }
         val sources = if (sensorSource.state.value.selectedStepSource == TurnSensorType.STEP_DETECTOR) setOf(StepSource.STEP_DETECTOR) else emptySet()
-        rawPdrTracker = PdrTracker(point, latestMapHeadingRadians, StepProcessor(sources), StrideModel(appState.strideMetres.toDouble()))
+        rawPdrTracker = PdrTracker(point, mapHeadingRadians(), StepProcessor(sources), StrideModel(appState.strideMetres.toDouble()))
         rawPdrFloorId = floorId
         appState.realRawPdrPosition = point.toUiOffset(); appState.realRawPdrTrail = listOf(point.toUiOffset())
         multiFloorRawPdrTrail = appState.realRawPdrTrail
@@ -3094,7 +3214,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         repositories.positioning.saveEstimate(PositionEstimateEntity(
             id = "EST-${session.id}-MANUAL", positioningSessionId = session.id, sequence = liveEstimateSequence++,
             method = "FUSED", floorId = floorId, xMetres = summary.position.x, yMetres = summary.position.y,
-            headingRadians = latestMapHeadingRadians, confidenceRadiusMetres = summary.uncertaintyRadiusMetres,
+            headingRadians = mapHeadingRadians(), confidenceRadiusMetres = summary.uncertaintyRadiusMetres,
             confidenceScore = summary.confidence, floorConfidence = summary.floorConfidence, stepCount = 0,
             timestampEpochMillis = System.currentTimeMillis(), status = "MANUAL_INITIALIZATION"))
     }
@@ -3105,9 +3225,9 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             val session = rows.filter { it.completionStatus == "COMPLETED" }.maxByOrNull { it.startedAtEpochMillis }
                 ?: rows.maxBy { it.startedAtEpochMillis }
             val count = repositories.surveys.snapshotsForAggregation(session.id).count { it.isFresh && it.resultsUpdated }
-            val aps = repositories.surveys.aggregatesForSession(session.id).size
+            val aggregates = repositories.surveys.aggregatesForSession(session.id)
             SurveyPointProgress(if (session.completionStatus == "COLLECTING") "PARTIAL" else session.completionStatus,
-                count, session.targetSnapshotCount, aps)
+                count, session.targetSnapshotCount, aggregates.size, aggregates.count { it.medianRssiDbm >= STRONG_AP_DBM })
         }
         if (appState.activeProject == context) appState.surveyPointProgress = values
         // Every floor of the building, for "C-F3: 5/5 spots recorded" and the building summary.
@@ -3280,7 +3400,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                         if (validRotationSample && yaw.isFinite()) {
                             lastLiveHeadingSensorNanos = sample.sensorTimestampNanos
                             lastHeadingReceiptEpochMillis = sample.receivedAtEpochMillis
-                            stepHeadingHistory.record(sample.sensorTimestampNanos, latestMapHeadingRadians)
+                            stepHeadingHistory.record(sample.sensorTimestampNanos, mapHeadingRadians())
                             appState.realHeadingAligned = true
                             appState.realHeadingStatus = "Heading aligned · check the arrow before walking"
                         }
@@ -3314,12 +3434,12 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                 // Natural-axis +z is counter-clockwise for a face-up phone; display turns are handled above.
                 latestMapHeadingRadians = normalizeRadians(latestMapHeadingRadians + z * deltaSeconds)
             }
-            if (appState.liveRunning) stepHeadingHistory.record(sample.sensorTimestampNanos, latestMapHeadingRadians)
+            if (appState.liveRunning) stepHeadingHistory.record(sample.sensorTimestampNanos, mapHeadingRadians())
         }
         val uiNow = android.os.SystemClock.elapsedRealtimeNanos()
         if (uiNow - lastHeadingUiPublishNanos >= 100_000_000L) {
             lastHeadingUiPublishNanos = uiNow
-            appState.realLiveHeadingDegrees = latestMapHeadingRadians * 180.0 / PI
+            appState.realLiveHeadingDegrees = mapHeadingRadians() * 180.0 / PI
             appState.realHeadingSampleEpochMillis = lastHeadingReceiptEpochMillis
         }
     }
@@ -3345,7 +3465,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                 id = "PDR-${sensorSession.id}-$sequence", sensorSessionId = sensorSession.id,
                 sequence = sequence, eventType = "STEP", source = StepSource.STEP_DETECTOR.name,
                 timestampEpochMillis = sample.receivedAtEpochMillis, sensorTimestampNanos = sample.sensorTimestampNanos,
-                stepDelta = 0, strideMetres = 0.0, headingRadians = latestMapHeadingRadians,
+                stepDelta = 0, strideMetres = 0.0, headingRadians = mapHeadingRadians(),
                 accepted = false, rejectionReason = rejection))
             appState.realLiveStepStatus = when (rejection) {
                 "POSITION_NOT_INITIALIZED" -> "Step detected · choose a known start or wait for a confident Wi-Fi position"
@@ -3551,6 +3671,8 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
     companion object {
 
         const val MAX_TRAIL_POINTS = 500
+        /** "I'm on <floor>": a link this close to the estimate places you at its landing on the picked floor. */
+        const val MANUAL_FLOOR_LINK_METRES = 15.0
         private const val C_LINK_UPGRADE_KEY = "c_block_links_checked_v1"
         const val OFF_MAP_TEXT = "Off the map here · tap I'm here, or keep walking to a mapped area"
         const val NO_STEP_EVENTS_TEXT = "No step events: Physical activity not allowed"
