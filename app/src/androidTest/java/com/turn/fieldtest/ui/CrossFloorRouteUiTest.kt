@@ -69,6 +69,7 @@ class CrossFloorRouteUiTest {
 
     private fun live(position: Offset) = withOtherFloors(fixture()).apply {
         liveRunning = true; sessionLocked = true; realLiveInitialized = true; realLivePosition = position
+        liveEstimateEpochMillis = System.currentTimeMillis()
         realLiveFloorId = floor4; liveSessionKey = ProjectContext("canvas-v", floor4)
         liveFloorTracking = LiveFloorUi(floor4, "Floor 4", 4, 0.92, FloorState.CONFIRMED, BarometerHealth.OK, null,
             listOf(SessionFloorUi(floor4, "Floor 4", 4, 20.0, 20.0), SessionFloorUi(floor5, "Floor 5", 5, 20.0, 20.0)), floor4)

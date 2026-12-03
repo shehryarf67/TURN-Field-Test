@@ -35,6 +35,7 @@ import com.turn.fieldtest.data.repository.destinationAreas
 import com.turn.fieldtest.ui.ConnectorSave
 import com.turn.fieldtest.ui.TurnAppActions
 import com.turn.fieldtest.ui.TurnAppState
+import com.turn.fieldtest.ui.FloorLinksSave
 import com.turn.fieldtest.ui.model.TurnDestination
 import com.turn.fieldtest.ui.theme.TurnAmber
 import com.turn.fieldtest.ui.theme.TurnMint
@@ -69,8 +70,12 @@ fun FloorLinksScreen(state: TurnAppState, actions: TurnAppActions) {
     var aligning by remember { mutableStateOf(false) }
     val locked = state.floorLinksBusy || state.sessionLocked
     val alignments = buildingAlignments(state)
-    editing?.let { e -> LinkEditorPanel(state, floors, e, alignments, { editing = it }, onCancel = { editing = null }) { save -> actions.onConnectorSaved(save); editing = null }; return }
-    if (aligning) { AlignFloorsPanel(state, floors, alignments, locked, onClose = { aligning = false }) { id, a -> actions.onFloorAlignmentSaved(id, a); aligning = false }; return }
+    // The editors stay open until the save succeeds; a failure shows its reason with Retry (D5).
+    LaunchedEffect(state.floorLinksSave) {
+        if (state.floorLinksSave == FloorLinksSave.Saved) { editing = null; aligning = false; state.floorLinksSave = null }
+    }
+    editing?.let { e -> LinkEditorPanel(state, floors, e, alignments, { editing = it }, onCancel = { editing = null; state.floorLinksSave = null }) { save -> actions.onConnectorSaved(save) }; return }
+    if (aligning) { AlignFloorsPanel(state, floors, alignments, locked, onClose = { aligning = false; state.floorLinksSave = null }) { id, a -> actions.onFloorAlignmentSaved(id, a) }; return }
     deleting?.let { c ->
         AlertDialog(onDismissRequest = { deleting = null }, title = { Text("Remove ${c.entity.label}?") },
             text = { Text("Routes and floor changes will no longer use this link. You can add it again later.") },
@@ -372,6 +377,7 @@ private fun AlignFloorsPanel(state: TurnAppState, floors: List<ProjectSummary>, 
                 }
                 Button(onClick = { onSave(moving!!, a) }, enabled = !locked && placement.isSuccess, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
                     shape = CircleShape) { Text("Save alignment") }
+                EditorSaveStatus(state) { onSave(moving!!, a) }
             }
         }
         // The pair's alignment may be stored on either floor.
@@ -517,6 +523,20 @@ private fun LinkEditorPanel(state: TurnAppState, floors: List<ProjectSummary>, e
         Button(onClick = { draft?.let { onSave(ConnectorSave(it, e.bidirectional, e.accessible, e.verified, e.replacingId)) } },
             enabled = problems.isEmpty() && !state.floorLinksBusy, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
             shape = CircleShape) { Text("Save link") }
+        EditorSaveStatus(state) { draft?.let { onSave(ConnectorSave(it, e.bidirectional, e.accessible, e.verified, e.replacingId)) } }
+    }
+}
+
+/** Under an editor's Save: "Saving…", or why the save failed with Retry. Nothing once idle. */
+@Composable
+private fun EditorSaveStatus(state: TurnAppState, onRetry: () -> Unit) {
+    when (val save = state.floorLinksSave) {
+        FloorLinksSave.Saving -> Text("Saving…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        is FloorLinksSave.Failed -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Not saved: ${save.message}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            OutlinedButton(onClick = onRetry, enabled = !state.floorLinksBusy, modifier = Modifier.fillMaxWidth()) { Text("Retry") }
+        }
+        else -> Unit
     }
 }
 

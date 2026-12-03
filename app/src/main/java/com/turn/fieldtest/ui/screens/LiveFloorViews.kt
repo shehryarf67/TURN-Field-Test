@@ -145,7 +145,7 @@ internal fun StepFreeRouteOption(state: TurnAppState) {
         Icon(Icons.Outlined.Accessibility, null)
         Column(Modifier.weight(1f).padding(start = 12.dp)) {
             Text("Step-free routes")
-            Text("Between floors, use only lifts and ramps", style = MaterialTheme.typography.bodySmall,
+            Text("Avoid stairs and steps, on this floor and between floors", style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Switch(state.stepFreeRouting, { state.stepFreeRouting = it },

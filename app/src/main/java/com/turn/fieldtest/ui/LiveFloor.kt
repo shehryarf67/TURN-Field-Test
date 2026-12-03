@@ -32,6 +32,31 @@ data class LiveDestination(val id: String, val floorId: String, val name: String
 /** The fused trail and Wi-Fi fixes of one floor, in that floor's frame. */
 data class FloorTrails(val fused: List<Offset> = emptyList(), val wifi: List<Offset> = emptyList())
 
+/** Headline while turn instructions wait for a fresh estimate on a confirmed floor; the destination stays selected. */
+const val FINDING_POSITION_TEXT = "Finding your position…"
+/** An estimate older than this (seconds) gives no turn instructions (the pill already says "Signal lost"). */
+const val GUIDANCE_FRESH_SECONDS = 20L
+
+/**
+ * Turn instructions only from a fresh estimate ([ageSeconds]) on a confirmed floor, never from a last-known position
+ * kept while the confirmed floor has no estimate of its own.
+ */
+fun guidanceReady(initialized: Boolean, ageSeconds: Long?, floor: LiveFloorUi?, lastKnown: Boolean): Boolean =
+    initialized && !lastKnown && ageSeconds != null && ageSeconds <= GUIDANCE_FRESH_SECONDS &&
+        (floor == null || floor.state == FloorState.CONFIRMED)
+
+/** The position shown for the confirmed floor: its own estimate, else the last known one (marked), else lost. */
+sealed interface ConfirmedFloorEstimate {
+    data class OnFloor(val summary: com.turn.fieldtest.core.ParticleSummary) : ConfirmedFloorEstimate
+    /** The cloud is elsewhere: keep the last position on this floor, marked as last known. Never another floor's. */
+    data object LastKnown : ConfirmedFloorEstimate
+    data object Lost : ConfirmedFloorEstimate
+}
+
+fun confirmedFloorEstimate(filter: com.turn.fieldtest.core.ParticleFilter, floorId: String): ConfirmedFloorEstimate =
+    filter.summary(floorId)?.let { ConfirmedFloorEstimate.OnFloor(it) }
+        ?: if (filter.summary() != null) ConfirmedFloorEstimate.LastKnown else ConfirmedFloorEstimate.Lost
+
 const val FLOOR_BANNER_MILLIS = 6_000L
 private const val ANNOUNCE_VOTE = 0.8
 

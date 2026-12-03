@@ -8,21 +8,30 @@ tuned.
 
 The same list is on *Tools → Link floors* (C block test checklist card).
 
-1. **Import all 7 floors.** *Buildings → Add floor* with C-B1, C-GF, C-F1 … C-F5 into one building. Adding the last one
-   links the block automatically.
+1. **Import all 7 floors.** *Buildings → Import all 7 C block floors* adds C-B1, C-GF, C-F1 … C-F5 to one building in
+   one go (it never replaces a floor that is already there) and then links the block. *Add floor* one by one still works.
 2. **Link C block automatically.** *Link floors → Link C block automatically* (safe to tap again: it never doubles a
    link). It adds east and west stairs between neighbouring floors (12) and the lift between every pair of floors (21),
-   and sets the floor heights to 3.81 m ± 0.15 m per storey (25 steps × 6 in). Links at an **estimated** landing are
-   named "… (estimated position — check on site)" and saved unchecked: west stairs on B1, GF, F2, F5 and the lift on
-   GF–F4. On B1 and GF there are two east landings; the one at about 0.85 of the floor width (B1 (2), GF (2)) lines up
+   and fills in any missing floor heights with 3.81 m ± 0.15 m per storey (25 steps × 6 in); heights you set yourself
+   are kept. Every link is saved **checked**, so tracking uses it straight away. Links at an **estimated** landing keep
+   the name "… (estimated position — check on site)" and get a wider 4 m area (2 m otherwise): west stairs on B1, GF,
+   F2, F5 and the lift on GF–F4. C links saved unchecked by an earlier version are switched on by this button and once
+   when the app starts. On B1 and GF there are two east landings; the one at about 0.85 of the floor width (B1 (2), GF (2)) lines up
    with the east stairs on F1–F5 and is used. The other one (B1 (1), GF (1)) looks like a separate B1–GF stair and is
    not linked; if the east stairs you take start there, move the link end in *Edit*.
 3. **Quick Wi-Fi survey.** *Map setup → Wi-Fi spots → Apply to all C block floors* (or *Suggest 5 spots on this floor*,
-   then *Add all*). The automatic stair and lift landing spots stay and do not count towards the 5. Then *Record Wi-Fi*: 5 spots × 4 scans per floor, about 4 minutes per floor. After each spot the next
-   one is selected; walk there and tap *I'm at … · Start*.
-4. **Check the estimated landings on site.** Walk to each, adjust with *Edit* if needed, then *Mark checked on site*.
-   To test before checking, turn on *Map options → Use unchecked floor links*.
+   then *Add all*). It reports each floor ("C-F3 added 3 (had 2) · C-F4 already had 5 · C-B1 skipped: …"). The
+   automatic stair and lift landing spots and mapper anchors are optional: they stay and do not count towards the 5.
+   Then *Record Wi-Fi*: 5 spots × 4 scans per floor, about 4 minutes per floor. After each spot the next required spot
+   is selected; walk there and tap *I'm at … · Start*. To place spots by hand, turn on *Add spot* first (and *Edit
+   outline* before changing the walkable area), so a stray tap never changes the map.
+4. **Confirm the estimated landings on site.** Walk to each, adjust with *Edit* if needed, then *Confirm position*
+   (this drops "estimated" from the name).
 5. **Test each source alone** (matrix below), with raw recording and markers on.
+
+The screen stays on while navigation or a recording runs, so the phone does not lock mid-course. If the start status
+says "N links off: …" or a banner says a floor change was not followed, it names the link and why (switched off, not
+checked on site, an end outside the walkable map, …): fix it in *Link floors*.
 
 ### Per-source test matrix
 
@@ -37,13 +46,16 @@ and each CONFIRMED row has `source=…`.
 |---|---|---|---|---|---|---|
 | A | on | off | off | off | stairs up 2, down 2; lift 3 floors | every change by Barometer; heights logged per storey |
 | B | off | on | off | off | same | changes only after 3 strong scans on the new floor (slower) |
-| C | off | off | on | off | same | stairs/lift dwell cues seed the far floor; may need Wi-Fi or Relocalise |
+| C | off | off | on | off | same | stairs/lift dwell cues only seed particles on the far floor; they cannot switch the displayed floor by themselves, so expect Wi-Fi or Relocalise to confirm it |
 | D | off | off | off | on | lift rides only | "lift motion UP/DOWN … s ≈ n floor(s)" rows; a weak hint |
 | E | on | on | on | on | everything | the real configuration |
 | F | off | off | off | off | one staircase | floor never changes until Relocalise |
 
 With all sources off the floor changes only when you relocalise. With Wi-Fi off, Wi-Fi still corrects your position on
-the current floor.
+the current floor. Step cues (stairs and lift dwell) only seed: they put some particles on the floor the link leads to,
+and the displayed floor changes only once the barometer or Wi-Fi agrees. On a phone without a barometer the stairs count
+as active while most of the cloud is on a staircase and steps continue. A climb whose stairs cannot reach the floor
+count the evidence says (e.g. two storeys up where only one flight exists) moves nobody and is logged as REJECTED.
 
 ### Wi-Fi survey notes
 
@@ -53,10 +65,16 @@ the current floor.
   (expect 5–10 m error); for that use *Detailed* spacing, about every 5 m along corridors (15–25 spots per C floor).
 - Recording uses Android's whole foreground budget: a scan every ~6.5 s until 4 scans fall within 2 minutes, then it
   waits (the screen counts down). With scan throttling off in Developer options it scans every 5 s. About 20–40 s per
-  spot at 4 scans, against 2+ minutes before. Navigation keeps its even 30 s pacing.
+  spot at 4 scans, against 2+ minutes before.
+- Navigation scans every 30 s with throttling on, never more than Android's 4 scans in 2 minutes. Right after a floor
+  change (or a rejected one) it takes the next scan early, at survey pacing, if the budget allows. **Turn scan
+  throttling off** (*Developer options → Wi-Fi scan throttling*) for field tests: navigation then scans every 8 s.
 - A partly recorded spot resumes its own session (its scans are kept). A spot with only partial or failed recordings
   can be removed in Map setup.
-- *Record Wi-Fi* shows "C-F3: 5/5 spots recorded" and a building summary, so you can see when the whole block is done.
+- *Record Wi-Fi* shows "C-F3: 5/5 spots recorded (+2 optional)" and a building summary, so you can see when the whole
+  block is done. Only required spots count; recorded landings and anchors show as optional.
+- *Record Wi-Fi* saves new or moved spots on the way in, but not outline, wall or path edits: save those in Map setup
+  first.
 
 ### "Not in this building" check
 
@@ -69,7 +87,7 @@ networks; until then Live locate says "Record Wi-Fi to let the app check you're 
   weak (a basement, an unsurveyed wing), counts as still inside, and a scan that heard nothing at all is ignored. Then: an amber banner ("You don't seem to be in C block.
   Your position is paused until its Wi-Fi is seen again."), a grey dot, directions paused, and steps and Wi-Fi no longer
   move the position (the particle filter is frozen, so it cannot drift over the map). With scan throttling on, live
-  scans come every 30 s, so this takes about 90 s; with throttling off, about 30 s.
+  scans come every 30 s, so this takes about 90 s; with throttling off (a scan every 8 s), about 25 s.
 - **Coming back.** A scan that hears at least 3 recorded networks resumes automatically and the next confident Wi-Fi
   match re-fixes the position through the normal Wi-Fi start rules (with Wi-Fi floor detection off, only on the floor
   you were on). If nothing matches, the banner offers *Set my position*.
@@ -105,20 +123,26 @@ Do this for every course, one recording per course:
 2. *Diagnostics → Raw sensor recording → Start recording*.
 3. Tap **Arrived on… <start floor>** right away. The replay needs this first marker.
 4. Start navigation (*Explore → Start navigation*) from your known position, pick the destination and follow the route.
-5. Tap the markers **as it happens**:
+5. Tap the markers **as it happens**. While recording, the navigation card shows a marker strip (scroll it sideways),
+   so you do not have to go back to Diagnostics; each tap buzzes and the line under it names what was marked
+   ("Marked: Arrived on C-F3"):
 
-   | When | Tap |
+   | When | Tap (navigation card / Diagnostics) |
    |---|---|
-   | First foot on the stairs | *Start stairs up* / *Start stairs down* |
-   | Lift doors close | *Enter lift up* / *Enter lift down* |
-   | Off the stairs onto the landing, or lift doors open on the new floor | *Arrived on… <that floor>* |
+   | First foot on the stairs | *Stairs ↑* / *Stairs ↓* (*Start stairs up* / *down*) |
+   | Lift doors close | *Lift ↑* / *Lift ↓* (*Enter lift up* / *down*) |
+   | Off the stairs onto the landing, or lift doors open on the new floor | *Arrived on <that floor>* |
    | Standing and waiting (at a lift, at a checkpoint) | *Standing still* (optional) |
 
    Tap *Arrived on…* once for each floor you actually get off at. A lift ride with no stop in between needs one
    *Enter lift* and one *Arrived on…*.
 6. At the destination, write down whether the route got you there (see §5) and tap *End navigation*.
-7. *Stop recording*, then **Save recording… right away.** The next *Start recording* overwrites the last one.
-   Name the file after the course and phone, e.g. `stairs-gf-f4-pixel.csv`.
+7. *Stop recording*. Each recording is kept as its own timestamped file in *Diagnostics → Recordings*; *Save…* or
+   *Share* it from there, named after the course and phone, e.g. `stairs-gf-f4-pixel.csv`.
+
+If the dot leaves the map ("Off the map here") or you know it is wrong, tap *I'm here* on the navigation card, then tap
+where you stand. Turn instructions show only from a fresh position on a confirmed floor; otherwise the banner says
+"Finding your position…" and the destination stays selected. *Step-free routes* now also avoid steps on the same floor.
 
 ## 3. Courses
 

@@ -53,6 +53,10 @@ import com.turn.fieldtest.ui.connectorBannerText
 import com.turn.fieldtest.ui.floorBannerVisible
 import com.turn.fieldtest.ui.floorLeg
 import com.turn.fieldtest.ui.floorLegRows
+import com.turn.fieldtest.ui.sameFloorRoute
+import com.turn.fieldtest.ui.noStepFreeRouteText
+import com.turn.fieldtest.ui.guidanceReady
+import com.turn.fieldtest.ui.FINDING_POSITION_TEXT
 import com.turn.fieldtest.ui.floorTrackingOffRouteText
 import com.turn.fieldtest.ui.otherFloorPlaceGroups
 import com.turn.fieldtest.ui.model.TurnDestination
@@ -152,14 +156,17 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
     val previewStart = state.manualStartPoint
     val startChosen = previewStart != null || wifiStartChosen
     val destinationNode = previewGraph?.nodes?.firstOrNull { it.poiId == selected?.id && selected != null }
-    val routePreview = remember(previewGraph, previewStart, selected?.id, state.liveRunning) {
-        if(state.liveRunning || previewStart==null || destinationNode==null) null else
-            runCatching { previewGraph?.route(MetricPoint(previewStart.x.toDouble(),previewStart.y.toDouble()),destinationNode.id) }.getOrNull()
+    // Step-free routes apply to the preview and the distances in the list too (D1).
+    val previewResult = remember(previewGraph, previewStart, selected?.id, state.liveRunning, state.stepFreeRouting) {
+        if (state.liveRunning || previewStart == null || destinationNode == null || previewGraph == null) null else runCatching {
+            sameFloorRoute(previewGraph, MetricPoint(previewStart.x.toDouble(), previewStart.y.toDouble()), destinationNode.id, state.stepFreeRouting)
+        }.getOrNull()
     }
-    val placeDistances = remember(previewGraph, previewStart) {
+    val routePreview = previewResult?.route
+    val placeDistances = remember(previewGraph, previewStart, state.stepFreeRouting) {
         if (previewGraph == null || previewStart == null) emptyMap() else previewGraph.nodes.filter { it.poiId != null }.mapNotNull { node ->
-            runCatching { previewGraph.route(MetricPoint(previewStart.x.toDouble(), previewStart.y.toDouble()), node.id) }.getOrNull()
-                ?.let { node.poiId!! to it.distanceMetres }
+            runCatching { sameFloorRoute(previewGraph, MetricPoint(previewStart.x.toDouble(), previewStart.y.toDouble()), node.id,
+                state.stepFreeRouting).route }.getOrNull()?.let { node.poiId!! to it.distanceMetres }
         }.toMap()
     }
     // Route preview to another floor: planned by the view model for the chosen start (phase 3).
@@ -178,6 +185,7 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
         selected == null -> null
         destinationNode == null -> "${selected.name} has no connected path yet. Connect its entrance in Map setup."
         previewStart == null && wifiStartChosen -> "The route appears once Wi-Fi finds you."
+        previewStart != null && routePreview == null && previewResult?.stepFreeBlocked == true -> noStepFreeRouteText(selected.name)
         previewStart != null && routePreview == null -> "No walkable route from this start. Choose another start or check paths in Map setup."
         else -> null
     }
@@ -245,7 +253,9 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
     val live = state.liveRunning || state.liveStarting || state.liveCloseFailed
     // Phase 3: on a route to another floor, the shown floor's leg leads to its link rather than the destination.
     val liveLeg = if (state.liveRunning) state.liveFloorRoute?.let { floorLeg(it, state.activeProject?.floorId) } else null
-    val instruction = if (state.liveRunning && selectedName != null && state.routePoints.size >= 2)
+    // Turn instructions only from a fresh estimate on a confirmed floor (D2); otherwise "Finding your position…".
+    val guidance = guidanceReady(state.realLiveInitialized, age, state.liveFloorTracking, state.liveLastKnown)
+    val instruction = if (state.liveRunning && guidance && selectedName != null && state.routePoints.size >= 2)
         nextInstruction(state.routePoints, liveLeg?.target ?: selectedName) else null
     val floorBanner = live && floorBannerVisible(state.liveFloorTracking, now)
     val connectorBanner = if (state.liveRunning) connectorBannerText(liveLeg,
@@ -321,6 +331,7 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
                                 instruction != null -> "Continue %.0f m".format(instruction.distanceMetres)
                                 state.liveStarting -> "Starting…"
                                 !state.realLiveInitialized -> "Finding your position"
+                                state.liveRunning && selectedName != null && !guidance -> FINDING_POSITION_TEXT
                                 selected == null -> "Showing your position"
                                 else -> state.routeStatus
                             }, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 2)

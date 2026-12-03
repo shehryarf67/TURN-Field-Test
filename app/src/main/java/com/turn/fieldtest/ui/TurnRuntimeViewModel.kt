@@ -593,19 +593,31 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    private fun connectorAction(working: String, block: suspend () -> String) {
-        if (appState.floorLinksBusy || appState.sessionLocked) { appState.floorLinksStatus = "Finish the running session first"; return }
+    /** Runs a Floor links change; [editor] saves report to the open editor, which stays open until [FloorLinksSave.Saved]. */
+    private fun connectorAction(working: String, editor: Boolean = false, block: suspend () -> String) {
+        if (appState.floorLinksBusy || appState.sessionLocked) {
+            appState.floorLinksStatus = "Finish the running session first"
+            if (editor) appState.floorLinksSave = FloorLinksSave.Failed("Finish the running session first")
+            return
+        }
         appState.floorLinksBusy = true; appState.floorLinksStatus = working
+        if (editor) appState.floorLinksSave = FloorLinksSave.Saving
         viewModelScope.launch {
             try {
                 appState.floorLinksStatus = block()
+                if (editor) appState.floorLinksSave = FloorLinksSave.Saved
                 appState.activeProject?.venueId?.let { appState.floorConnectors = connectorRepository.connectors(it) }
-            } catch (error: Exception) { appState.floorLinksStatus = "Not saved: ${error.message ?: error.javaClass.simpleName}" }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                val message = error.message ?: error.javaClass.simpleName
+                appState.floorLinksStatus = "Not saved: $message"
+                if (editor && appState.floorLinksSave == FloorLinksSave.Saving) appState.floorLinksSave = FloorLinksSave.Failed(message)
+            }
             finally { appState.floorLinksBusy = false }
         }
     }
 
-    fun saveConnector(save: ConnectorSave) = connectorAction("Saving link…") {
+    fun saveConnector(save: ConnectorSave) = connectorAction("Saving link…", editor = true) {
         connectorRepository.save(save.draft, save.bidirectional, save.accessible, save.verifiedOnSite, save.replacingId)
         // Matched by position, not name: a suggestion renamed during review is still the same staircase.
         appState.connectorSuggestions = appState.connectorSuggestions.filterNot { it.sameEndsAs(save.draft) }
@@ -633,7 +645,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
 
     /** Saves (or with null removes) [floorId]'s alignment onto another floor of the open building. */
     fun saveFloorAlignment(floorId: String, alignment: com.turn.fieldtest.core.FloorAlignment?) =
-        connectorAction(if (alignment == null) "Removing alignment…" else "Saving alignment…") {
+        connectorAction(if (alignment == null) "Removing alignment…" else "Saving alignment…", editor = alignment != null) {
             projects.setFloorAlignment(floorId, alignment, System.currentTimeMillis())
             refreshFloorLinks(withFloorMaps = true)
             if (alignment == null) "Alignment removed" else "Floors aligned · use it to place and check link ends"
@@ -1665,7 +1677,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                 coordinator?.let { drainFloorEvents() }
                 appState.floorLinkNotice = if (coordinator != null) com.turn.fieldtest.core.linksOffSummary(building.excluded, building.links,
                     building.names)?.let { "$it · fix them in Floor links" } else null
-                appState.liveOffMap = false; appState.pickingHere = false; wifiRelocalizationGate.reset()
+                appState.liveOffMap = false; appState.pickingHere = false; appState.liveLastKnown = false; wifiRelocalizationGate.reset()
                 appState.floorTrackingStatus = floorTrackingStartStatus(building, appState.floorTrackingEnabled, barometerPresent)
                     ?.let { if (coordinator != null && detection.used.isNotEmpty()) "$it · custom thresholds" else it }
                     ?.let { if (coordinator != null && sources != com.turn.fieldtest.core.FloorSources.DEFAULT)
@@ -2747,7 +2759,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         presence = null
         sensorSource.setLiftMotionSampling(false)
         appState.outOfBuilding = false; appState.presenceBanner = null; appState.presenceHint = null
-        appState.floorLinkNotice = null; appState.liveOffMap = false; appState.pickingHere = false
+        appState.floorLinkNotice = null; appState.liveOffMap = false; appState.pickingHere = false; appState.liveLastKnown = false
     }
 
     /**
@@ -2851,8 +2863,9 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
     ) {
         val decision = coordinator.decide(filter, android.os.SystemClock.elapsedRealtimeNanos())
         drainFloorEvents()
-        val summary = filter.summary(decision.floorId) ?: filter.summary()
-        if (summary == null) {
+        // Only the confirmed floor's own estimate is shown: never another floor's position (D2).
+        val estimate = confirmedFloorEstimate(filter, decision.floorId)
+        if (estimate == ConfirmedFloorEstimate.Lost) {
             appState.realLiveInitialized = false
             appState.realLivePosition = null
             appState.realParticleCloud = emptyList()
@@ -2882,6 +2895,17 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             startFloorId = sessionContext?.floorId ?: decision.floorId,
             detectedBy = coordinator.lastChangeSource?.label,
         )
+        if (estimate !is ConfirmedFloorEstimate.OnFloor) {
+            // The cloud is on another floor: keep the last position on this floor marked as last known (none after a
+            // floor swap, whose frame differs), no instructions, the destination kept.
+            appState.liveLastKnown = true
+            if (followed != null) { appState.realLivePosition = null; appState.realParticleCloud = emptyList() }
+            appState.clearRoute(); appState.routeStatus = FINDING_POSITION_TEXT
+            appState.realLiveStatus = "Finding your position on ${sessionFloorName(decision.floorId)}…"
+            return
+        }
+        appState.liveLastKnown = false
+        val summary = estimate.summary
         val point = summary.position.toUiOffset()
         appState.realLiveInitialized = true
         appState.realLivePosition = point
@@ -2939,9 +2963,15 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                 ?.takeIf { floorCoordinator == null && appState.destinations.none { d -> d.id == destination } }
             appState.routeStatus = elsewhere?.let { noLinkedFloorText(it) } ?: "Connect this destination to the saved path graph"; return
         }
-        val route = graph.route(MetricPoint(position.x.toDouble(), position.y.toDouble()), node.id)
+        // Step-free applies on this floor too, including every reroute (D1).
+        val found = sameFloorRoute(graph, MetricPoint(position.x.toDouble(), position.y.toDouble()), node.id, appState.stepFreeRouting)
+        val route = found.route
         if (route == null) {
-            appState.clearRoute(); appState.routeStatus = "No walkable route from here. Check the paths in Map setup, or find your position again."; return
+            appState.clearRoute()
+            val name = appState.destinations.firstOrNull { it.id == destination }?.name ?: appState.liveDestination?.name ?: "this place"
+            appState.routeStatus = if (found.stepFreeBlocked) noStepFreeRouteText(name)
+                else "No walkable route from here. Check the paths in Map setup, or find your position again."
+            return
         }
         appState.routePoints = route.points.map { it.toUiOffset() }
         appState.remainingDistanceMetres = route.distanceMetres

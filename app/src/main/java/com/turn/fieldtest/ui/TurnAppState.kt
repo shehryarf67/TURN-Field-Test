@@ -23,6 +23,13 @@ import kotlin.math.hypot
 import com.turn.fieldtest.data.local.*
 import com.turn.fieldtest.core.*
 
+/** The Floor links editors' save (D5): they stay open while [Saving] and on [Failed], and close on [Saved]. */
+sealed interface FloorLinksSave {
+    data object Saving : FloorLinksSave
+    data object Saved : FloorLinksSave
+    data class Failed(val message: String) : FloorLinksSave
+}
+
 @Stable
 class TurnAppState {
     var editedRegionId by mutableStateOf<String?>(null)
@@ -258,6 +265,10 @@ class TurnAppState {
     var compactMenuOpen by mutableStateOf(false)
     var toolsHome by mutableStateOf(false)
     var mapSetupSection by mutableStateOf("Scale")
+    /** Live: the dot is the last known position on the confirmed floor (the estimate is elsewhere); no instructions. */
+    var liveLastKnown by mutableStateOf(false)
+    /** Floor links: the link or alignment editor's save, which keeps it open until saved (D5). */
+    var floorLinksSave by mutableStateOf<FloorLinksSave?>(null)
     /** A denied permission or Location off, explained on the card that asked; null when nothing to explain. */
     var permissionNotice by mutableStateOf<com.turn.fieldtest.platform.permissions.PermissionNotice?>(null)
     /** Settings → Permissions with their real status; empty until first checked. */

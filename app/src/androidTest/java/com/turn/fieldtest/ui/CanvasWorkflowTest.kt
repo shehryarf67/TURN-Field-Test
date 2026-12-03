@@ -137,6 +137,7 @@ class CanvasWorkflowTest {
     @Test fun liveNavigationShowsTurnByTurnBannerAndStats() {
         val state = fixture().apply {
             liveRunning = true; realLiveInitialized = true; realLivePosition = Offset(5f, 3f); selectedDestinationId = "lab"
+            liveEstimateEpochMillis = System.currentTimeMillis()
             routePoints = listOf(Offset(5f, 3f), Offset(15f, 3f)); remainingDistanceMetres = 10.0; realLiveUncertaintyMetres = 1.8
         }
         compose.setContent { TurnApp(state) }
@@ -145,6 +146,20 @@ class CanvasWorkflowTest {
         compose.onNodeWithText("±1.8 m").assertExists()
         compose.onNodeWithText("Change destination").assertExists()
         compose.onNodeWithText("End navigation").assertIsDisplayed()
+    }
+
+    @Test fun staleOrLastKnownPositionGivesNoTurnInstructionsButKeepsTheDestination() {
+        val state = fixture().apply {
+            liveRunning = true; realLiveInitialized = true; realLivePosition = Offset(5f, 3f); selectedDestinationId = "lab"
+            liveEstimateEpochMillis = System.currentTimeMillis() - 60_000L
+            routePoints = listOf(Offset(5f, 3f), Offset(15f, 3f)); remainingDistanceMetres = 10.0
+        }
+        compose.setContent { TurnApp(state) }
+        compose.onNodeWithText("Finding your position…").assertIsDisplayed()
+        compose.onNodeWithText("Continue 10 m").assertDoesNotExist()
+        compose.runOnIdle { state.liveEstimateEpochMillis = System.currentTimeMillis(); state.liveLastKnown = true }
+        compose.onNodeWithText("Finding your position…").assertIsDisplayed()
+        compose.runOnIdle { assertEquals("lab", state.selectedDestinationId) }
     }
 
     @Test fun toolsRetainMapperAndAllResearchDestinations() {

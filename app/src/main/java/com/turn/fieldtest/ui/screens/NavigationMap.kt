@@ -458,7 +458,8 @@ internal fun NavigationMap(
                         }
                     }
                     // Not in the building (presence check): the dot greys out while the position is paused.
-                    val dotColor = if (state.outOfBuilding) palette.outline else accent
+                    // A last-known position (the estimate is on another floor) is grey too, so it is never read as live.
+                    val dotColor = if (state.outOfBuilding || state.liveLastKnown) palette.outline else accent
                     dotPosition?.let {
                         val p = project(if (dotGlide.isRunning || dotGlideReady) dotGlide.value else it)
                         state.realLiveUncertaintyMetres?.takeIf { state.liveRunning && it.isFinite() }?.let { u ->

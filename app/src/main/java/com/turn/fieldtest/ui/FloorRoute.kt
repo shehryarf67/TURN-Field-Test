@@ -134,6 +134,22 @@ fun routeToPlace(
     return router.route(fromFloorId, start, destinationFloorId, node.id, stepFree)
 }
 
+/** A route on one floor; [stepFreeBlocked] when only a way with steps exists while step-free routes are on. */
+data class SameFloorRoute(val route: com.turn.fieldtest.core.NavigationRoute?, val stepFreeBlocked: Boolean)
+
+/**
+ * The same-floor route every screen uses (preview, distances, live route and reroutes): with [stepFree] only
+ * step-free edges, so an inaccessible shortcut is never taken.
+ */
+fun sameFloorRoute(graph: NavigationGraph, start: MetricPoint, nodeId: String, stepFree: Boolean): SameFloorRoute {
+    val route = graph.route(start, nodeId, accessibleOnly = stepFree)
+    return SameFloorRoute(route, route == null && stepFree && graph.route(start, nodeId) != null)
+}
+
+/** Status when the only way to [destinationName] has steps. */
+fun noStepFreeRouteText(destinationName: String) =
+    "No step-free route to $destinationName · turn off Step-free routes to see the way with steps"
+
 /** One short status per reason a route to another floor could not be found. */
 fun routeFailureText(reason: RouteFailure, destinationName: String, floorName: String, stepFree: Boolean, uncheckedLinksAllowed: Boolean): String =
     when (reason) {
