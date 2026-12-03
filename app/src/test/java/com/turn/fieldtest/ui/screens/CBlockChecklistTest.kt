@@ -19,7 +19,10 @@ class CBlockChecklistTest {
         val links = listOf(link("East stairs", true), link("West stairs" + CBlockLinks.ESTIMATED_SUFFIX, false), link("Lift", true))
         val survey = listOf(FloorSurveyProgress("a", "C-F3", 3, 5, 5), FloorSurveyProgress("b", "C-F4", 4, 5, 5))
         assertEquals(listOf(false, true, true, false, false), cBlockChecklist(2, links, survey).map { it.second })
-        val checked = links.map { it.copy(entity = it.entity.copy(verifiedOnSite = true)) }
+        // Saved checked, the estimated link still waits for Confirm position, which drops its note.
+        assertEquals(listOf(false, true, true, false, false),
+            cBlockChecklist(2, links.map { it.copy(entity = it.entity.copy(verifiedOnSite = true)) }, survey).map { it.second })
+        val checked = links.map { it.copy(entity = it.entity.copy(verifiedOnSite = true, label = CBlockLinks.confirmedLabel(it.entity.label))) }
         assertEquals(listOf(false, true, true, true, false), cBlockChecklist(2, checked, survey).map { it.second })
         assertEquals("Import all 7 floors (7 of 7)", cBlockChecklist(7, emptyList(), emptyList()).first().first)
         assertEquals(true, cBlockChecklist(7, emptyList(), emptyList()).first().second)

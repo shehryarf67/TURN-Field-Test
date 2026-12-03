@@ -54,16 +54,16 @@ class CBlockLinksTest {
         assertEquals(6, stairs.count { it.draft.label.startsWith("West stairs") })
         assertTrue(stairs.none { it.accessible }); assertTrue(lift.all { it.accessible })
         assertEquals(21, lift.map { setOf(it.draft.fromFloorId, it.draft.toFloorId) }.distinct().size)
-        assertTrue(plan.all { it.draft.activationRadiusMetres == 2.0 && it.draft.label.length <= 60 })
+        assertTrue(plan.all { it.draft.activationRadiusMetres == (if (it.estimated) 4.0 else 2.0) && it.draft.label.length <= 60 })
         // Lift travel time scales with the floors ridden.
         assertEquals(6 * 25.0, lift.single { levels[it.draft.fromFloorId] == -1 && levels[it.draft.toFloorId] == 5 }.draft.travelTimeSeconds)
     }
 
-    @Test fun estimatedLandingsAreLabelledAndLeftUnchecked() {
+    @Test fun everyLinkIsSavedCheckedAndEstimatedLandingsKeepTheirLabel() {
         val plan = CBlockLinks.plan(floors, table, emptyList())
         plan.forEach { p ->
             assertEquals(p.estimated, p.draft.label.endsWith(CBlockLinks.ESTIMATED_SUFFIX), p.draft.label)
-            assertEquals(!p.estimated, p.verifiedOnSite, p.draft.label)
+            assertTrue(p.verifiedOnSite, p.draft.label)
         }
         // East stairs are real on every floor; west stairs only F3-F4; the lift only B1-F5.
         assertTrue(plan.filter { it.draft.label.startsWith("East stairs") }.none { it.estimated })
@@ -115,5 +115,30 @@ class CBlockLinksTest {
         val s = CBlockLinks.elevationSigmas(floors, table)
         assertEquals(0.0, s.getValue("id-C-GF")); assertEquals(0.15, s.getValue("id-C-B1"), 1e-9)
         assertEquals(kotlin.math.sqrt(4.0) * 0.15, s.getValue("id-C-F4"), 1e-9)
+    }
+
+    @Test fun earlierUncheckedAutoLinksAreUpgradedButHandNamedLinksAreNot() {
+        val estimated = "Lift" + CBlockLinks.ESTIMATED_SUFFIX
+        assertEquals(true to 4.0, CBlockLinks.upgrade(estimated, ConnectorKind.LIFT, verifiedOnSite = false, radiusMetres = 2.0))
+        assertEquals(true to 2.0, CBlockLinks.upgrade("East stairs", ConnectorKind.STAIRS, false, 2.0))
+        assertEquals(true to 4.0, CBlockLinks.upgrade("West stairs" + CBlockLinks.ESTIMATED_SUFFIX, ConnectorKind.STAIRS, true, 2.0))
+        assertNull(CBlockLinks.upgrade("East stairs", ConnectorKind.STAIRS, true, 2.0), "already up to date")
+        assertNull(CBlockLinks.upgrade("Stairs 2", ConnectorKind.STAIRS, false, 2.0), "named by hand")
+        assertNull(CBlockLinks.upgrade("Lift", ConnectorKind.STAIRS, false, 2.0), "another kind")
+        assertEquals("Lift", CBlockLinks.confirmedLabel(estimated))
+        assertTrue(CBlockLinks.isEstimated(estimated)); assertFalse(CBlockLinks.isEstimated("Lift"))
+    }
+
+    @Test fun missingCBlockHeightsAreFilledAndSetOnesKept() {
+        val none = floors.associate { it.floorId to null as Double? }
+        assertEquals(CBlockLinks.elevations(floors, table), CBlockLinks.missingHeights(floors, table, none))
+        val some = none + ("id-C-GF" to 0.1)
+        val filled = requireNotNull(CBlockLinks.missingHeights(floors, table, some))
+        assertEquals(0.1, filled.getValue("id-C-GF")); assertEquals(19.05, filled.getValue("id-C-F5")!!, 1e-9)
+        assertNull(CBlockLinks.missingHeights(floors, table, CBlockLinks.elevations(floors, table)), "nothing missing")
+        // With a non-C floor without a height the filled set is incomplete, which the repository refuses to save.
+        val withLobby = floors + CBlockFloor("lobby", "Lobby", 9)
+        val partial = requireNotNull(CBlockLinks.missingHeights(withLobby, table, none + ("lobby" to null)))
+        assertNotNull(FloorElevations.validationError(levels + ("lobby" to 9), partial))
     }
 }

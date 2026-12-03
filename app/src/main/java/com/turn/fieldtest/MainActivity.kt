@@ -205,6 +205,7 @@ class MainActivity : ComponentActivity() {
                         withWifiPermissions(runtimeViewModel::requestLiveScan)
                     },
                     onRealLiveRelocalizationRequested = runtimeViewModel::relocalizeWithNextWifi,
+                    onLiveHereTapped = runtimeViewModel::placeLiveHere,
                     onRealExport = runtimeViewModel::exportRealData,
                     onMapSaved = runtimeViewModel::savePilotMap,
                     onDestinationSelected = runtimeViewModel::selectNavigationDestination,

@@ -69,6 +69,25 @@ internal fun LiveFloorBanner(floor: LiveFloorUi, onRelocalize: () -> Unit) {
 }
 
 /**
+ * A short live notice with one action, e.g. which floor link is off after a rejected floor change, or "off the map"
+ * with I'm here. Amber, with near-black text for AA contrast in light and dark mode.
+ */
+@Composable
+internal fun LiveNoticeBanner(text: String, actionLabel: String, onAction: () -> Unit) {
+    val ink = Color(0xFF1C1C1E)
+    Surface(shape = RoundedCornerShape(22.dp), modifier = Modifier.softShadow(RoundedCornerShape(22.dp), 12.dp),
+        color = TurnAmber.copy(alpha = 0.97f), contentColor = ink) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)
+            .semantics { liveRegion = LiveRegionMode.Polite }, verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Outlined.Stairs, null, tint = ink)
+            Text(text, Modifier.weight(1f).padding(horizontal = 12.dp), style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold, color = ink, maxLines = 4)
+            TextButton(onClick = onAction, colors = ButtonDefaults.textButtonColors(contentColor = ink)) { Text(actionLabel) }
+        }
+    }
+}
+
+/**
  * "Not in this building" (presence check): while out, an amber banner with "I'm in the building"; once back and waiting
  * for a Wi-Fi fix, "Set my position" (Relocalize) in case nothing matches.
  */

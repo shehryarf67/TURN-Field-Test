@@ -122,7 +122,7 @@ fun FloorLinksScreen(state: TurnAppState, actions: TurnAppActions) {
         Text("Links (${state.floorConnectors.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         if (state.floorConnectors.isEmpty()) Text("No links yet — tap New link and mark your stairs on both floors.", style = MaterialTheme.typography.bodySmall)
         state.floorConnectors.forEach { c -> LinkCard(c, linkProblems(state, c), linkAlignmentNote(c, alignments), !locked,
-            onVerify = { actions.onConnectorVerified(c.entity.id, !c.entity.verifiedOnSite) }, onEdit = { editing = c.toEditor() }, onDelete = { deleting = c }) }
+            onVerify = { actions.onConnectorVerified(c.entity.id, CBlockLinks.isEstimated(c.entity.label) || !c.entity.verifiedOnSite) }, onEdit = { editing = c.toEditor() }, onDelete = { deleting = c }) }
         Text("Optional extras", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         Text("Both help a home where floors are lower than an office building, or were mapped separately with the phone. Navigation works without them.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -132,9 +132,12 @@ fun FloorLinksScreen(state: TurnAppState, actions: TurnAppActions) {
     }
 }
 
-/** Links saved by the C block linker at an estimated landing that nobody has checked on site yet. */
+/**
+ * Links saved by the C block linker at an estimated landing that nobody has confirmed on site yet. They are saved as
+ * checked so tracking uses them, and keep the "estimated position" note until Confirm position removes it.
+ */
 internal fun estimatedUncheckedLinks(links: List<FloorConnector>) =
-    links.count { it.entity.label.endsWith(CBlockLinks.ESTIMATED_SUFFIX) && !it.entity.verifiedOnSite }
+    links.count { CBlockLinks.isEstimated(it.entity.label) }
 
 /** One tap links the bundled C block floors: east and west stairs between neighbouring floors and the lift to every floor. */
 @Composable
@@ -149,8 +152,8 @@ private fun CBlockLinkCard(state: TurnAppState, cBlockFloors: Int, enabled: Bool
             com.turn.fieldtest.ui.components.PrimaryButton(onClick = onLink, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
                 Icon(Icons.Outlined.Link, null); Spacer(Modifier.width(6.dp)); Text("Link C block automatically")
             }
-            if (estimated > 0) Text("$estimated link${if (estimated == 1) " is" else "s are"} estimated. Walk to each, then tap Mark checked on site. " +
-                "To test before checking, turn on Use unchecked floor links in Map options.",
+            if (estimated > 0) Text("$estimated link${if (estimated == 1) " is" else "s are"} estimated. Tracking already uses " +
+                "${if (estimated == 1) "it" else "them"} with a wider 4 m area. Walk to each, then tap Confirm position, or Edit to move it.",
                 style = MaterialTheme.typography.bodySmall, color = TurnAmber, fontWeight = FontWeight.Bold)
         }
     }
@@ -434,13 +437,17 @@ private fun LinkCard(c: FloorConnector, problems: List<String>, alignment: LinkA
             }
             Text("${c.kind.label} · %.0f s · ${if (c.entity.accessible) "step-free" else "has steps"}".format(c.entity.travelTimeSeconds),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(if (c.entity.verifiedOnSite) "Checked on site" else "Not yet checked on site", style = MaterialTheme.typography.labelMedium,
-                color = if (c.entity.verifiedOnSite) TurnMint else TurnAmber, fontWeight = FontWeight.Bold)
+            val estimated = CBlockLinks.isEstimated(c.entity.label)
+            Text(when { estimated -> "Estimated position · used for tracking, confirm on site"
+                    c.entity.verifiedOnSite -> "Checked on site"
+                    else -> "Not yet checked on site" }, style = MaterialTheme.typography.labelMedium,
+                color = if (c.entity.verifiedOnSite && !estimated) TurnMint else TurnAmber, fontWeight = FontWeight.Bold)
             problems.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
             alignment?.let { Text(it.message, style = MaterialTheme.typography.bodySmall,
                 color = if (it.consistent) MaterialTheme.colorScheme.onSurfaceVariant else TurnAmber) }
             Row {
-                TextButton(onClick = onVerify, enabled = enabled) { Text(if (c.entity.verifiedOnSite) "Mark not checked" else "Mark checked on site") }
+                TextButton(onClick = onVerify, enabled = enabled) { Text(when { estimated -> "Confirm position"
+                    c.entity.verifiedOnSite -> "Mark not checked"; else -> "Mark checked on site" }) }
                 TextButton(onClick = onEdit, enabled = enabled) { Text("Edit") }
                 TextButton(onClick = onDelete, enabled = enabled) { Text("Remove") }
             }

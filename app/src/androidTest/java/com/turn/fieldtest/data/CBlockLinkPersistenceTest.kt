@@ -47,13 +47,35 @@ class CBlockLinkPersistenceTest {
         assertEquals(7, first.cBlockFloors); assertEquals(33, first.created); assertEquals(25, first.estimated); assertTrue(first.heightsSet)
         val links = repo.connectors(venue)
         assertEquals(12, links.count { it.kind == ConnectorKind.STAIRS }); assertEquals(21, links.count { it.kind == ConnectorKind.LIFT })
-        assertEquals(8, links.count { it.entity.verifiedOnSite })
+        // Every link is used for tracking at once; estimated ones keep their note and a wider area.
+        assertEquals(33, links.count { it.entity.verifiedOnSite })
+        assertEquals(25, links.count { it.entity.activationRadiusMetres == CBlockLinks.ESTIMATED_RADIUS_METRES })
         val floors = database.floorPlanDao().observeFloors(venue).first()
         floors.forEach { assertEquals(it.levelNumber * 3.81, it.elevationMetres!!, 1e-9) }
         // Idempotent: a second run adds nothing and leaves the heights alone.
         val second = repo.linkCBlock(venue, table, 20L)
-        assertEquals(0, second.created); assertFalse(second.heightsSet)
+        assertEquals(0, second.created); assertFalse(second.heightsSet); assertEquals(0, second.upgraded)
         assertEquals(33, repo.connectors(venue).size)
+        // Confirming an estimated link on site drops its note.
+        val estimated = repo.connectors(venue).first { CBlockLinks.isEstimated(it.entity.label) }
+        repo.setVerified(estimated.entity.id, true)
+        assertEquals(CBlockLinks.confirmedLabel(estimated.entity.label), repo.connectors(venue).first { it.entity.id == estimated.entity.id }.entity.label)
+    }
+
+    @Test fun linksSavedUncheckedByAnEarlierVersionAreUpgraded() = runBlocking {
+        val database = TurnDatabase.build(context, name).also { db = it }
+        val venue = cBlock(database, listOf("C-F3", "C-F4"))
+        val table = CBlockLinkTable.parse(text(CBlockLinks.ASSET))
+        val repo = ConnectorRepository(database)
+        repo.linkCBlock(venue, table, 10L)
+        // What the earlier linker saved: estimated links unchecked at 2 m.
+        repo.connectors(venue).forEach { database.floorPlanDao().upsertTransition(it.entity.copy(verifiedOnSite = false, activationRadiusMetres = 2.0)) }
+        assertEquals(3, repo.upgradeCBlockLinks(venue, table))
+        val links = repo.connectors(venue)
+        assertTrue(links.all { it.entity.verifiedOnSite })
+        assertEquals(2.0, links.single { it.entity.label == "West stairs" }.entity.activationRadiusMetres, 0.0)
+        assertEquals(4.0, links.single { it.entity.label.startsWith("Lift") }.entity.activationRadiusMetres, 0.0)
+        assertEquals(0, repo.upgradeCBlockLinks(venue, table))
     }
 
     @Test fun aPartialBlockLinksWhatIsThereAndKeepsHandMadeLinks() = runBlocking {

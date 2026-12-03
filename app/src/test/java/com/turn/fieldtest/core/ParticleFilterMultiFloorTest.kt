@@ -109,9 +109,10 @@ class ParticleFilterMultiFloorTest {
         assertFalse(atStairs.applyVerticalEvidence(up().copy(direction = VerticalDirection.DOWN)).accepted)
         assertFalse(atStairs.applyVerticalEvidence(up(kind = VerticalKindHint.LIFT)).accepted)
         assertEquals(atStairsBefore, atStairs.particles)
-        // Two floors up with only one link: movers stop on the intermediate floor instead of being dropped.
-        assertTrue(atStairs.applyVerticalEvidence(up(floors = setOf(2))).accepted)
-        assertEquals(0.85, atStairs.vote("F2"), 1e-9)
+        // Two floors up with only one link: no chain reaches two floors, so nobody moves (they no longer stop on F2,
+        // a floor the evidence rules out).
+        assertFalse(atStairs.applyVerticalEvidence(up(floors = setOf(2))).accepted)
+        assertEquals(atStairsBefore, atStairs.particles)
     }
 
     @Test
@@ -286,11 +287,15 @@ class ParticleFilterMultiFloorTest {
         assertTrue(chained.particles.filter { it.floorId == "F3" }.all { it.position.distanceTo(MetricPoint(5.0, 5.0)) <= 3.0 })
         assertTrue(chained.events.last().detail.contains("stairs-12, stairs-23"))
 
-        // With only one hop allowed the movers stop on the intermediate floor.
+        // With only one hop allowed no chain covers two floors: rejected, nobody moves to the intermediate floor.
         val oneHop = filter(threeFloorMap, threeFloors, config.copy(maxHops = 1)).start(2.0, 2.0, std = 0.2)
-        assertTrue(oneHop.applyVerticalEvidence(up(setOf(2), VerticalKindHint.STAIRS)).accepted)
-        assertEquals(0.85, oneHop.vote("F2"), 1e-9)
+        assertFalse(oneHop.applyVerticalEvidence(up(setOf(2), VerticalKindHint.STAIRS)).accepted)
+        assertEquals(0.0, oneHop.vote("F2"))
         assertEquals(0.0, oneHop.vote("F3"))
+        // The earlier behaviour, kept behind requireCompleteChains = false, stopped them on F2.
+        val legacy = filter(threeFloorMap, threeFloors, config.copy(maxHops = 1, requireCompleteChains = false)).start(2.0, 2.0, std = 0.2)
+        assertTrue(legacy.applyVerticalEvidence(up(setOf(2), VerticalKindHint.STAIRS)).accepted)
+        assertEquals(0.85, legacy.vote("F2"), 1e-9)
     }
 
     @Test

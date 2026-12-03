@@ -9,6 +9,7 @@ import com.turn.fieldtest.core.FloorTopologyBuilder
 import com.turn.fieldtest.core.MapFloor
 import com.turn.fieldtest.core.MetricMap
 import com.turn.fieldtest.core.MetricPoint
+import com.turn.fieldtest.core.linksOffSummary
 
 /**
  * Everything a live session needs about the building, frozen at session start (plan Step 7).
@@ -32,6 +33,10 @@ data class SessionBuilding(
     val startLinkIds: Set<String> = emptySet(),
     /** Real elevations of every session floor, or null (nominal storey height, the behaviour before schema 8). */
     val elevations: FloorElevations? = null,
+    /** Every link considered at session start (also the excluded ones), to name a link that is off. */
+    val links: List<FloorLinkInput> = emptyList(),
+    /** Session floors without a saved height while others have one (heights then fall back to standard storeys). */
+    val floorsMissingHeight: List<String> = emptyList(),
 ) {
     val multiFloor: Boolean get() = !topology.isEmpty
 
@@ -45,7 +50,7 @@ data class SessionBuilding(
         return copy(
             floorMaps = mapOf(start.floorId to saved), metricMap = saved.metricMap(), topology = FloorTopology.NONE,
             floorIds = setOf(start.floorId), names = mapOf(start.floorId to saved.floor.name),
-            levels = mapOf(start.floorId to saved.floor.levelNumber), elevations = null,
+            levels = mapOf(start.floorId to saved.floor.levelNumber), elevations = null, floorsMissingHeight = emptyList(),
         )
     }
 }
@@ -65,6 +70,7 @@ fun assembleSessionBuilding(
     fun single(excluded: List<ExcludedLink>, skipped: List<Pair<String, String>>, links: Int) = SessionBuilding(
         start.context, mapOf(startId to start), startMap, FloorTopology.NONE, setOf(startId),
         mapOf(startId to start.floor.name), mapOf(startId to start.floor.levelNumber), excluded, skipped, links, startLinks,
+        links = connectors.map { it.toLinkInput() },
     )
     if (!floorTrackingEnabled || connectors.isEmpty()) return single(emptyList(), emptyList(), 0)
     val skipped = mutableListOf<Pair<String, String>>()
@@ -95,6 +101,10 @@ fun assembleSessionBuilding(
         startLinkIds = startLinks,
         elevations = FloorElevations.of(ids.associateWith { levels.getValue(it) }, ids.associateWith { usable.getValue(it).floor.elevationMetres },
             ids.associateWith { usable.getValue(it).floor.elevationSigmaMetres }),
+        links = links,
+        floorsMissingHeight = ids.map { usable.getValue(it).floor }.let { fs ->
+            if (fs.any { it.elevationMetres != null }) fs.filter { it.elevationMetres == null }.sortedBy { it.levelNumber }.map { it.name } else emptyList()
+        },
     )
 }
 
@@ -118,8 +128,14 @@ fun floorTrackingStartStatus(building: SessionBuilding, floorTrackingEnabled: Bo
         val floors = building.floorIds.size
         val links = building.topology.portals.map { it.linkId }.distinct().size
         val barometer = if (barometerPresent) "barometer ready" else "no barometer: floor from Wi-Fi and stairs/lift"
-        val heights = if (building.elevations != null) " · floor heights set" else ""
-        return "Multi-floor tracking · $floors floors · $links ${if (links == 1) "link" else "links"} · $barometer$heights"
+        val heights = when {
+            building.elevations != null -> " · floor heights set"
+            building.floorsMissingHeight.isNotEmpty() ->
+                " · floor heights incomplete (no height for ${building.floorsMissingHeight.joinToString(", ")}): using standard storeys"
+            else -> ""
+        }
+        val off = linksOffSummary(building.excluded, building.links, building.names)?.let { " · $it" }.orEmpty()
+        return "Multi-floor tracking · $floors floors · $links ${if (links == 1) "link" else "links"} · $barometer$heights$off"
     }
     val unchecked = building.excluded.count { it.reason == ExclusionReason.UNVERIFIED && it.linkId in building.startLinkIds }
     if (unchecked > 0) {

@@ -19,15 +19,22 @@ data class FloorConnector(
 }
 
 /** What "Link C block automatically" did: [created] new links ([estimated] of them at estimated landings). */
-data class CBlockLinkResult(val cBlockFloors: Int, val created: Int, val estimated: Int, val problems: List<String>, val heightsSet: Boolean, val storeyMetres: Double = 3.81, val storeySigmaMetres: Double = 0.15) {
+data class CBlockLinkResult(val cBlockFloors: Int, val created: Int, val estimated: Int, val problems: List<String>, val heightsSet: Boolean, val storeyMetres: Double = 3.81, val storeySigmaMetres: Double = 0.15,
+    /** Links an earlier version saved unchecked, now checked (and widened when estimated). */
+    val upgraded: Int = 0,
+    /** Why missing C block floor heights were not filled in, or null. */
+    val heightsProblem: String? = null) {
     fun message(): String = buildString {
         append(when {
             cBlockFloors < 2 -> "Add at least two C block floors first"
-            created == 0 && problems.isEmpty() -> "C block is already linked · nothing new to add"
+            created == 0 && problems.isEmpty() && upgraded == 0 && !heightsSet -> "C block is already linked · nothing new to add"
+            created == 0 && problems.isEmpty() -> "C block is already linked"
             else -> "Linked C block: $created new link${if (created == 1) "" else "s"}"
         })
-        if (estimated > 0) append(" · $estimated at estimated spots, check them on site")
+        if (upgraded > 0) append(" · $upgraded earlier link${if (upgraded == 1) "" else "s"} now used for tracking")
+        if (estimated > 0) append(" · $estimated at estimated spots, confirm them on site")
         if (heightsSet) append(String.format(java.util.Locale.ROOT, " · floor heights set to %.2f ± %.2f m per storey", storeyMetres, storeySigmaMetres))
+        heightsProblem?.let { append(" · floor heights not filled in: $it") }
         if (problems.isNotEmpty()) append(" · ${problems.size} skipped: ${problems.first()}")
     }
 }
@@ -74,7 +81,9 @@ class ConnectorRepository(private val database: TurnDatabase, private val projec
 
     suspend fun setVerified(id: String, verified: Boolean) {
         val entity = requireNotNull(connectorById(id)) { "This link no longer exists" }
-        floors.upsertTransition(entity.copy(verifiedOnSite = verified))
+        // Confirming a C block link placed at an estimated landing also drops its "estimated position" note.
+        val label = if (verified) CBlockLinks.confirmedLabel(entity.label) else entity.label
+        floors.upsertTransition(entity.copy(verifiedOnSite = verified, label = label))
     }
 
     /** Unsaved stair links proposed from each floor's numbered stair landings (adjacent levels only). */
@@ -92,10 +101,12 @@ class ConnectorRepository(private val database: TurnDatabase, private val projec
 
     /**
      * Saves every missing C block link (east and west stairs between adjacent levels, the lift between every pair of
-     * floors) from [table], validated like [save]; existing links are never duplicated. When every floor of the
-     * building is a C block floor and no heights are set yet, it also sets the storey heights from the table.
+     * floors) from [table], validated like [save]; existing links are never duplicated. Links the linker saved earlier
+     * as unchecked are upgraded first ([upgradeCBlockLinks]). C block floors without a height get the table's storey
+     * heights when that leaves every floor of the building with one.
      */
     suspend fun linkCBlock(venueId: String, table: CBlockLinkTable, now: Long): CBlockLinkResult = database.withTransaction {
+        val upgraded = upgradeCBlockLinks(venueId, table)
         val entities = floors.observeFloors(venueId).first()
         val building = entities.map { CBlockFloor(it.id, it.name, it.levelNumber, CBlockLinks.mapperVenueId(it.mapperSourceJson)) }
         val cBlock = CBlockLinks.cBlockFloors(building, table)
@@ -112,9 +123,37 @@ class ConnectorRepository(private val database: TurnDatabase, private val projec
                 d.from.x, d.from.y, d.to.x, d.to.y, d.activationRadiusMetres, true, true, d.label, d.travelTimeSeconds, p.accessible, p.verifiedOnSite))
             created++; if (p.estimated) estimated++
         }
-        val heightsSet = entities.size >= 2 && cBlock.size == entities.size && entities.all { it.elevationMetres == null }
-        if (heightsSet) projects.setFloorElevations(venueId, CBlockLinks.elevations(building, table), now, CBlockLinks.elevationSigmas(building, table))
-        CBlockLinkResult(cBlock.size, created, estimated, problems, heightsSet, table.storeyMetres, table.storeySigmaMetres)
+        val current = entities.associate { it.id to it.elevationMetres }
+        val filled = CBlockLinks.missingHeights(building, table, current)
+        val names = entities.associate { it.id to it.name }
+        val heightsProblem = filled?.let { FloorElevations.validationError(levels, it, names) }
+        val heightsSet = filled != null && heightsProblem == null
+        if (heightsSet) {
+            val sigmas = entities.associate { it.id to it.elevationSigmaMetres } +
+                CBlockLinks.elevationSigmas(building, table).filterKeys { current[it] == null }
+            projects.setFloorElevations(venueId, filled!!, now, sigmas)
+        }
+        CBlockLinkResult(cBlock.size, created, estimated, problems, heightsSet, table.storeyMetres, table.storeySigmaMetres,
+            upgraded = upgraded, heightsProblem = heightsProblem)
+    }
+
+    /**
+     * Marks the C block links an earlier version saved as unchecked as checked (they were from the bundled table all
+     * along), and widens estimated ones to [CBlockLinks.ESTIMATED_RADIUS_METRES]. Only links with the linker's own names
+     * between two C block floors are touched. Returns how many changed.
+     */
+    suspend fun upgradeCBlockLinks(venueId: String, table: CBlockLinkTable): Int = database.withTransaction {
+        val entities = floors.observeFloors(venueId).first()
+        val building = entities.map { CBlockFloor(it.id, it.name, it.levelNumber, CBlockLinks.mapperVenueId(it.mapperSourceJson)) }
+        val cIds = CBlockLinks.cBlockFloors(building, table).values.map { it.floorId }.toSet()
+        var changed = 0
+        connectors(venueId).filter { it.entity.fromFloorId in cIds && it.entity.toFloorId in cIds }.forEach { c ->
+            val (verified, radius) = CBlockLinks.upgrade(c.entity.label, c.kind, c.entity.verifiedOnSite, c.entity.activationRadiusMetres)
+                ?: return@forEach
+            floors.upsertTransition(c.entity.copy(verifiedOnSite = verified, activationRadiusMetres = radius))
+            changed++
+        }
+        changed
     }
 
     private fun levelName(floors: List<com.turn.fieldtest.data.local.FloorEntity>, id: String) = floors.firstOrNull { it.id == id }?.name ?: id

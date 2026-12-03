@@ -76,6 +76,11 @@ import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
+/** "I'm here": re-seed the live position where you tap (also offered when the dot is off the map). */
+internal const val IM_HERE = "I'm here"
+internal const val IM_HERE_PROMPT = "Tap where you are standing"
+internal const val OFF_MAP_NOTICE = "Your steps leave the map here, so the dot is held. Tap I'm here, or walk back to a mapped area."
+
 /** Room categories offered as search shortcuts; a category only appears when a place matches it. */
 private val placeCategories = listOf(
     "Classrooms" to listOf("class"), "Labs" to listOf("lab"), "Washrooms" to listOf("wash", "toilet", "wr"),
@@ -225,7 +230,7 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
             state.realHeadingStatus = "Starting direction chosen · check the arrow before walking"
         }
     }
-    BackHandler(state.pickingStart || state.pickingHeading) { state.pickingStart = false; state.pickingHeading = false }
+    BackHandler(state.pickingStart || state.pickingHeading || state.pickingHere) { state.pickingStart = false; state.pickingHeading = false; state.pickingHere = false }
     if (details) {
         Dialog(onDismissRequest = { details = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             Surface(Modifier.fillMaxSize()) {
@@ -273,7 +278,8 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
             haptics.tick()
             scope.launch { animate(sheetDrag, if (collapse) maxSheetDrag else 0f, animationSpec = spring(dampingRatio = 0.85f, stiffness = 500f)) { v, _ -> sheetDrag = v } }
         }
-        val topInset = if (live) (if (floorBanner || connectorBanner != null) 168.dp else 104.dp) else if (state.pickingStart || state.pickingHeading) 76.dp else 124.dp
+        val noticeShown = state.liveRunning && (state.pickingHere || state.liveOffMap || state.floorLinkNotice != null)
+        val topInset = if (live) (if (floorBanner || connectorBanner != null || noticeShown) 168.dp else 104.dp) else if (state.pickingStart || state.pickingHeading) 76.dp else 124.dp
         val mapInsets = if (landscape) PaddingValues(start = cardWidth + 16.dp, top = topInset, end = 8.dp, bottom = 8.dp)
             else PaddingValues(top = topInset, bottom = cardHeight + 8.dp, start = 8.dp, end = 8.dp)
         NavigationMap(state, Modifier.fillMaxSize().backdropSource(backdrop), showPosition = true, showGraph = state.debugOverlays,
@@ -283,9 +289,10 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
             focusDestination = !state.pickingStart && !state.pickingHeading,
             controlsPadding = if (landscape) PaddingValues(12.dp) else PaddingValues(end = 12.dp, bottom = visibleCardHeight + 16.dp),
             rotateToFit = true, roomLabels = true,
-            onDestinationTapped = if (state.pickingStart || state.pickingHeading) null else actions.onDestinationSelected,
+            onDestinationTapped = if (state.pickingStart || state.pickingHeading || state.pickingHere) null else actions.onDestinationSelected,
             onTap = { point, _ ->
                 when {
+                    state.pickingHere && state.liveRunning -> { haptics.tick(); actions.onLiveHereTapped(point) }
                     state.pickingStart && !state.sessionLocked -> selectStart(point, "Point on map")
                     state.pickingHeading -> {
                         val origin = if (state.liveRunning) state.realLivePosition else state.manualStartPoint
@@ -325,8 +332,12 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
                 }
                 val tracking = state.liveFloorTracking
                 val presence = state.presenceBanner
-                if (presence != null) PresenceBanner(presence, state.outOfBuilding, actions.onPresenceConfirmed, actions.onRealLiveRelocalizationRequested)
+                val linkNotice = state.floorLinkNotice
+                if (state.pickingHere && state.liveRunning) LiveNoticeBanner(IM_HERE_PROMPT, "Cancel") { state.pickingHere = false }
+                else if (presence != null) PresenceBanner(presence, state.outOfBuilding, actions.onPresenceConfirmed, actions.onRealLiveRelocalizationRequested)
+                else if (state.liveOffMap && state.liveRunning) LiveNoticeBanner(OFF_MAP_NOTICE, IM_HERE) { state.pickingHere = true }
                 else if (floorBanner && tracking != null) LiveFloorBanner(tracking, actions.onRealLiveRelocalizationRequested)
+                else if (linkNotice != null && state.liveRunning) LiveNoticeBanner(linkNotice, "Dismiss") { state.floorLinkNotice = null }
                 else connectorBanner?.let { ConnectorBanner(it) }
             } else if (state.pickingStart || state.pickingHeading) {
                 FrostedSurface(shape = CircleShape, backdrop = backdrop, shadow = Elevation.floating) {
@@ -389,7 +400,8 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
                 .heightIn(max = sheetMaxHeight)
                 .verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (live) LiveCard(state, selectedName, confidence, age, busy, onDirection = { sheet = "direction" },
-                    onDestination = { openDestinations() }, onStop = actions.onRealLiveToggled)
+                    onDestination = { openDestinations() }, onStop = actions.onRealLiveToggled,
+                    onImHere = { state.pickingHere = true; sheetCollapsed = true; sheetDrag = maxSheetDrag })
                 else {
                     Text("Plan your route", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     FromToCard(
@@ -611,8 +623,9 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
 }
 
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 private fun LiveCard(state: TurnAppState, destination: String?, confidence: String, age: Long?, busy: Boolean,
-    onDirection: () -> Unit, onDestination: () -> Unit, onStop: () -> Unit) {
+    onDirection: () -> Unit, onDestination: () -> Unit, onStop: () -> Unit, onImHere: () -> Unit) {
     val (pill, pillColor) = when {
         state.liveStarting -> "Starting" to TurnAmber
         !state.realLiveInitialized -> "Locating" to TurnAmber
@@ -643,8 +656,14 @@ private fun LiveCard(state: TurnAppState, destination: String?, confidence: Stri
     }
     // Phase 3: the legs of a route to another floor; the confirmed floor's leg is bold and moves on with it.
     state.liveFloorRoute?.let { FloorLegList(floorLegRows(it, state.activeProject?.floorId)) }
-    TextButton(onClick = onDestination, contentPadding = PaddingValues(0.dp)) {
-        Icon(Icons.Outlined.Place, null); Spacer(Modifier.width(6.dp)); Text(if (destination == null) "Choose destination" else "Change destination")
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        TextButton(onClick = onDestination, contentPadding = PaddingValues(0.dp)) {
+            Icon(Icons.Outlined.Place, null); Spacer(Modifier.width(6.dp)); Text(if (destination == null) "Choose destination" else "Change destination")
+        }
+        // Re-seed the dot where you stand, e.g. after walking somewhere the map does not cover.
+        TextButton(onClick = onImHere, enabled = state.liveRunning && !state.liveStarting, contentPadding = PaddingValues(0.dp)) {
+            Icon(Icons.Outlined.TouchApp, null); Spacer(Modifier.width(6.dp)); Text(IM_HERE)
+        }
     }
     if (state.destinationReached) Text("You have arrived", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary,
         fontWeight = FontWeight.Bold)

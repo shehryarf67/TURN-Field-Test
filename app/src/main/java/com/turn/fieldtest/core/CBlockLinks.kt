@@ -65,6 +65,8 @@ object CBlockLinks {
     const val ASSET = "mapper/C-links.json"
     const val ESTIMATED_SUFFIX = " (estimated position — check on site)"
     const val STAIR_RADIUS_METRES = 2.0
+    /** Area radius at an estimated landing: wide enough to catch someone using the real staircase a few metres off. */
+    const val ESTIMATED_RADIUS_METRES = 4.0
     private val floorName = Regex("""^C-(B1|GF|F[1-5])$""", RegexOption.IGNORE_CASE)
 
     /** True for a floor imported from a bundled C block package (by its package venue id or its floor name). */
@@ -92,8 +94,9 @@ object CBlockLinks {
 
     /**
      * Every C block link for [floors] that [existing] does not already hold (same kind and the same ends within 2 m either
-     * way round, or the same kind, floors and name), so running it twice never duplicates a link, even one moved on site. Links touching an estimated landing are labelled and
-     * left unverified.
+     * way round, or the same kind, floors and name), so running it twice never duplicates a link, even one moved on site. Every
+     * link is saved as checked, so tracking uses it straight away; links touching an estimated landing are labelled
+     * [ESTIMATED_SUFFIX] and get the wider [ESTIMATED_RADIUS_METRES] area until someone confirms them on site.
      */
     fun plan(floors: List<CBlockFloor>, table: CBlockLinkTable, existing: List<ConnectorDraft>): List<CBlockPlannedLink> {
         val byLevel = cBlockFloors(floors, table).entries.sortedBy { it.value.level }
@@ -103,8 +106,10 @@ object CBlockLinks {
             val estimated = from.estimated || to.estimated
             val draft = ConnectorDraft(connector.kind, a.value.floorId, from.point, b.value.floorId, to.point,
                 connector.label + if (estimated) ESTIMATED_SUFFIX else "",
-                ConnectorRules.defaultTravelSeconds(connector.kind, a.value.level, b.value.level), STAIR_RADIUS_METRES)
-            return CBlockPlannedLink(draft, connector.kind.stepFree, !estimated, estimated)
+                ConnectorRules.defaultTravelSeconds(connector.kind, a.value.level, b.value.level),
+                if (estimated) ESTIMATED_RADIUS_METRES else STAIR_RADIUS_METRES)
+            // Saved as checked so tracking uses them at once; an estimated landing keeps its label and a wider area until confirmed.
+            return CBlockPlannedLink(draft, connector.kind.stepFree, verifiedOnSite = true, estimated = estimated)
         }
         val stairs = byLevel.zipWithNext().filter { (a, b) -> b.value.level - a.value.level == 1 }.flatMap { (a, b) ->
             listOfNotNull(link(CBlockConnector.EAST_STAIRS, a, b), link(CBlockConnector.WEST_STAIRS, a, b))
@@ -122,6 +127,34 @@ object CBlockLinks {
         if (e.sameEndsAs(d)) return true
         fun prefix(label: String) = label.substringBefore(" (").trim().lowercase()
         return setOf(e.fromFloorId, e.toFloorId) == setOf(d.fromFloorId, d.toFloorId) && prefix(e.label) == prefix(d.label)
+    }
+
+    /** True for a link the C block linker saved at an estimated landing that nobody has confirmed yet. */
+    fun isEstimated(label: String): Boolean = label.endsWith(ESTIMATED_SUFFIX)
+
+    /** The label once the position is confirmed on site: without [ESTIMATED_SUFFIX]. */
+    fun confirmedLabel(label: String): String = label.removeSuffix(ESTIMATED_SUFFIX)
+
+    /**
+     * For a link the C block linker saved before its links were saved as checked: the checked flag and area radius it
+     * should have now, or null when [label] is not one of the linker's names or nothing needs changing. Matched by the
+     * linker's exact label ("East stairs", "Lift (estimated position — check on site)"), so links people named
+     * themselves are never touched.
+     */
+    fun upgrade(label: String, kind: ConnectorKind, verifiedOnSite: Boolean, radiusMetres: Double): Pair<Boolean, Double>? {
+        CBlockConnector.entries.firstOrNull { it.kind == kind && (label == it.label || label == it.label + ESTIMATED_SUFFIX) } ?: return null
+        val radius = if (isEstimated(label)) maxOf(radiusMetres, ESTIMATED_RADIUS_METRES) else radiusMetres
+        return if (verifiedOnSite && radius == radiusMetres) null else true to radius
+    }
+
+    /**
+     * Heights for the C block floors of [floors] that have none yet ([current] holds every floor's saved height), with
+     * the floors that already have one kept as they are; null when no C block floor is missing a height.
+     */
+    fun missingHeights(floors: List<CBlockFloor>, table: CBlockLinkTable, current: Map<String, Double?>): Map<String, Double?>? {
+        val fill = elevations(floors, table).filterKeys { current[it] == null }
+        if (fill.isEmpty() || cBlockFloors(floors, table).size < 2) return null
+        return current + fill
     }
 
     /** Elevations (level × storey; GF = 0) of the C block floors, keyed by floor id. */

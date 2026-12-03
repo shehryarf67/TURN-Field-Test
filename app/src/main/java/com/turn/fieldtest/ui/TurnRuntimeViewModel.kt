@@ -193,6 +193,8 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
     /** Raw PDR trail of a multi-floor session; shown only while its start floor is displayed. */
     private var multiFloorRawPdrTrail: List<Offset> = emptyList()
     private var userRelocalizePending = false
+    /** Two agreeing Wi-Fi scans before a distant relocalisation of a healthy cloud (item 7). */
+    private val wifiRelocalizationGate = com.turn.fieldtest.core.WifiRelocalizationGate()
     private var lastFloorTickNanos = Long.MIN_VALUE
     /** Latest coordinator event, kept for diagnostics; every event is also persisted (floor_transition_events). */
     private var lastFloorEvent: com.turn.fieldtest.core.FloorTrackingEvent? = null
@@ -291,6 +293,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     init {
+        viewModelScope.launch { upgradeCBlockLinksOnce() }
         viewModelScope.launch {
             projects.observeProjects().catch { error ->
                 appState.projectStatus = "Couldn't read your saved buildings: ${error.message}"
@@ -629,6 +632,23 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
 
     private suspend fun cBlockTable(): com.turn.fieldtest.core.CBlockLinkTable = withContext(Dispatchers.IO) {
         com.turn.fieldtest.core.CBlockLinkTable.parse(app.assets.open(com.turn.fieldtest.core.CBlockLinks.ASSET).bufferedReader().use { it.readText() })
+    }
+
+    /**
+     * Once per install: C block links an earlier version saved as unchecked become checked (estimated ones with the
+     * wider area), so tracking uses them without a trip to Floor links. Later unticks by hand are left alone.
+     */
+    private suspend fun upgradeCBlockLinksOnce() {
+        val prefs = app.getSharedPreferences("turn_one_time", android.content.Context.MODE_PRIVATE)
+        if (prefs.getBoolean(C_LINK_UPGRADE_KEY, false)) return
+        runCatching {
+            val table = cBlockTable()
+            val venues = app.database.venueDao().observeAll().first().map { it.id }
+            venues.sumOf { connectorRepository.upgradeCBlockLinks(it, table) }
+        }.onSuccess { changed ->
+            prefs.edit().putBoolean(C_LINK_UPGRADE_KEY, true).apply()
+            if (changed > 0) android.util.Log.i("TURN", "Upgraded $changed C block links to checked")
+        }.onFailure { android.util.Log.w("TURN", "Could not upgrade C block links", it) }
     }
 
     /** Links the open building's C block floors (both staircases and the lift) from the bundled landing table. */
@@ -1463,6 +1483,39 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    /**
+     * "I'm here" during a live session: re-seeds the cloud where the user tapped on the displayed (confirmed) floor, for
+     * when the dot is off the map or clearly wrong. Floor changes keep working; the trail continues.
+     */
+    fun placeLiveHere(point: Offset) {
+        appState.pickingHere = false
+        viewModelScope.launch {
+            eventMutex.withLock {
+                val session = activePositioningSession ?: return@withLock
+                if (appState.mode != DataMode.REAL_DEVICE || !appState.liveRunning) return@withLock
+                val floorId = appState.activeProject?.floorId ?: return@withLock
+                val metric = MetricPoint(point.x.toDouble(), point.y.toDouble())
+                if (currentPilotMap().floors[floorId]?.isWalkable(metric) != true) {
+                    appState.realLiveStatus = "That spot is outside the walkable map · tap where you are standing"; return@withLock
+                }
+                val filter = ParticleFilter(currentPilotMap(), ParticleFilterConfig(particleCount = appState.particleCount, holdOnTotalRejection = true),
+                    session.startedAtEpochMillis + liveEstimateSequence, sessionTopology())
+                withContext(Dispatchers.Default) { filter.initialize(AbsoluteFix(metric, floorId, AbsoluteFixSource.MANUAL), positionStdMetres = 1.0) }
+                particleFilter = filter; lastLiveMagneticObservation = null; userRelocalizePending = false
+                wifiRelocalizationGate.reset()
+                floorCoordinator?.takeIf { floorId in it.topology.levels }?.let {
+                    it.onAbsoluteFix(floorId, com.turn.fieldtest.core.FloorFixSource.MANUAL, android.os.SystemClock.elapsedRealtimeNanos())
+                    drainFloorEvents()
+                }
+                appState.liveOffMap = false
+                appState.relocalizationCount += 1
+                appState.lastCorrectionType = "I'm here"
+                updateRealParticleUi()
+                appState.realLiveStatus = "Position set where you tapped · keep walking"
+            }
+        }
+    }
+
     fun relocalizeWithNextWifi() {
         viewModelScope.launch {
             eventMutex.withLock {
@@ -1573,6 +1626,9 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                 lastFloorEvent = null
                 floorEventLog.reset()
                 coordinator?.let { drainFloorEvents() }
+                appState.floorLinkNotice = if (coordinator != null) com.turn.fieldtest.core.linksOffSummary(building.excluded, building.links,
+                    building.names)?.let { "$it · fix them in Floor links" } else null
+                appState.liveOffMap = false; appState.pickingHere = false; wifiRelocalizationGate.reset()
                 appState.floorTrackingStatus = floorTrackingStartStatus(building, appState.floorTrackingEnabled, barometerPresent)
                     ?.let { if (coordinator != null && detection.used.isNotEmpty()) "$it · custom thresholds" else it }
                     ?.let { if (coordinator != null && sources != com.turn.fieldtest.core.FloorSources.DEFAULT)
@@ -2296,6 +2352,25 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             "${it.referencePointId}: %.1f dB · %.0f%% weight · ${it.sharedBssidCount} shared APs".format(it.distance, it.weight * 100)
         }
 
+        // An ambiguous match, or one whose average falls off the walkable map, cannot place a lost filter, but its
+        // neighbours still say which of the current particles fit: reweight only. The gates below stay for init and relocalise.
+        val tracking = particleFilter?.takeIf { !it.isLost && !userRelocalizePending }
+        val meanOffMap = match.estimatedPosition != null && match.estimatedFloorId != null &&
+            currentPilotMap().floors[match.estimatedFloorId]?.isWalkable(match.estimatedPosition) != true
+        if (tracking != null && !match.unlikeDatabase && match.neighbours.isNotEmpty() && (match.spatiallyAmbiguous || meanOffMap)) {
+            val result = withContext(Dispatchers.Default) {
+                tracking.correctWithWifi(match, preserveFloorWeights = floorCoordinator != null, reweightOnly = true)
+            }
+            appState.realWifiPosition = null
+            appState.realWifiFixEpochMillis = null
+            appState.lastCorrectionType = if (result.kind == WifiCorrectionKind.APPLIED) "Wi-Fi reweight only" else "confidence degraded"
+            appState.realWifiEvidenceStatus = (if (match.spatiallyAmbiguous) "Ambiguous Wi-Fi: similar matches at distant reference points"
+                else "Wi-Fi average falls outside walkable space") + " · used to reweight the current position only"
+            appState.realLiveStatus = appState.realWifiEvidenceStatus
+            updateRealParticleUi()
+            return
+        }
+
         if (match.estimatedPosition == null || match.estimatedFloorId == null || match.unlikeDatabase || match.spatiallyAmbiguous) {
             appState.lastCorrectionType = "confidence degraded"
             appState.realWifiPosition = null
@@ -2339,7 +2414,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             }
             val filter = ParticleFilter(
                 metricMap = currentPilotMap(),
-                config = ParticleFilterConfig(particleCount = appState.particleCount),
+                config = ParticleFilterConfig(particleCount = appState.particleCount, holdOnTotalRejection = true),
                 seed = positioningSession.startedAtEpochMillis,
                 floorTopology = sessionTopology(),
             )
@@ -2394,11 +2469,17 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                 ).also { repositories.positioning.saveSession(it) }
             }
         } else {
+            // A healthy cloud jumps to a distant match only once a second scan agrees; until then the scan only reweights.
+            // A jump to another floor is already gated by the floor coordinator's own count of agreeing scans.
+            val jumpAllowed = (coordinator != null && prior != null && match.estimatedFloorId != prior.floorId) ||
+                wifiRelocalizationGate.allow(match, prior, userRequested = userRelocalizePending)
             val correction = withContext(Dispatchers.Default) {
                 val filter = requireNotNull(particleFilter)
+                if (!jumpAllowed) filter.correctWithWifi(match, preserveFloorWeights = coordinator != null, reweightOnly = true)
                 // Multi-floor: the coordinator gates cross-floor relocalisation and records it as an absolute fix.
-                coordinator?.correctWithWifi(filter, match, wifiNowNanos) ?: filter.correctWithWifi(match)
+                else coordinator?.correctWithWifi(filter, match, wifiNowNanos) ?: filter.correctWithWifi(match)
             }
+            if (!jumpAllowed) appState.realWifiEvidenceStatus += " · far from your position, waiting for a second scan to agree"
             drainFloorEvents()
             if (correction.kind == WifiCorrectionKind.GLOBAL_RELOCALIZATION) {
                 appState.relocalizationCount += 1
@@ -2612,6 +2693,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         presence = null
         sensorSource.setLiftMotionSampling(false)
         appState.outOfBuilding = false; appState.presenceBanner = null; appState.presenceHint = null
+        appState.floorLinkNotice = null; appState.liveOffMap = false; appState.pickingHere = false
     }
 
     /**
@@ -2623,6 +2705,12 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         val events = floorCoordinator?.drainEvents().orEmpty()
         events.lastOrNull()?.let { lastFloorEvent = it }
         if (floorCoordinator == null) return
+        // A floor change that was not followed: name the link to look at (off, or too far from where you were).
+        if (events.any { it.type == com.turn.fieldtest.core.FloorTrackingEventType.REJECTED }) sessionBuilding?.let { b ->
+            val floorId = floorCoordinator?.confirmedFloorId ?: return@let
+            appState.floorLinkNotice = com.turn.fieldtest.core.rejectedLinkHint(floorId, particleFilter?.summary(floorId)?.position,
+                b.links, b.excluded, b.names)
+        }
         val rows = floorEventLog.add(events, activePositioningSession?.id, System.currentTimeMillis(),
             android.os.SystemClock.elapsedRealtimeNanos())
         if (rows.isEmpty()) return
@@ -2890,7 +2978,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
 
     private suspend fun initializeManual(point: MetricPoint, floorId: String) {
         val session = requireNotNull(activePositioningSession)
-        val filter = ParticleFilter(currentPilotMap(), ParticleFilterConfig(particleCount = appState.particleCount), session.startedAtEpochMillis,
+        val filter = ParticleFilter(currentPilotMap(), ParticleFilterConfig(particleCount = appState.particleCount, holdOnTotalRejection = true), session.startedAtEpochMillis,
             sessionTopology())
         withContext(Dispatchers.Default) { filter.initialize(AbsoluteFix(point, floorId, AbsoluteFixSource.MANUAL), positionStdMetres = 0.5) }
         particleFilter = filter; lastLiveMagneticObservation = null
@@ -3209,7 +3297,8 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
 
         val coordinator = floorCoordinator
         val prediction = withContext(Dispatchers.Default) {
-            if (coordinator != null) filter?.predictStep(event.strideMetres, heading, stairsActive = coordinator.stairsActive)
+            if (coordinator != null) filter?.predictStep(event.strideMetres, heading,
+                stairsActive = coordinator.stairsActive(filter, sample.sensorTimestampNanos))
             else filter?.predictStep(event.strideMetres, heading)
         }
         // Magnetic evidence after the motion update: it judges where each particle has just moved to.
@@ -3238,8 +3327,13 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                 else -> "Magnetic evidence not applied"
             }
         }
-        appState.realLiveStepStatus = if (prediction?.accepted == true) "Step accepted · position updated"
-            else "Step recorded · fused position lost; request a fresh Wi-Fi fix"
+        val offMap = prediction?.offMap == true
+        if (prediction != null) appState.liveOffMap = offMap
+        appState.realLiveStepStatus = when {
+            prediction?.accepted == true -> "Step accepted · position updated"
+            offMap -> "Step leaves the map · position held"
+            else -> "Step recorded · fused position lost; request a fresh Wi-Fi fix"
+        }
         appState.realLiveStepCount = event.stateAfter.acceptedStepCount.toLong()
         appState.realLiveDistanceMetres = event.stateAfter.estimatedDistanceMetres
         appState.realRawPdrPosition = event.stateAfter.position.toUiOffset()
@@ -3255,10 +3349,11 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         } else {
             "PDR prediction"
         }) + if (magneticCorrection?.kind == com.turn.fieldtest.core.MagneticCorrectionKind.APPLIED) " + magnetic" else ""
-        appState.realLiveStatus = if (prediction?.accepted == true) {
-            "Step ${event.stateAfter.acceptedStepCount}: ${appState.lastCorrectionType}"
-        } else {
-            "Raw PDR continues; fused filter needs a fresh Wi-Fi fix"
+        if (offMap) appState.lastCorrectionType = "off map · position held"
+        appState.realLiveStatus = when {
+            prediction?.accepted == true -> "Step ${event.stateAfter.acceptedStepCount}: ${appState.lastCorrectionType}"
+            offMap -> OFF_MAP_TEXT
+            else -> "Raw PDR continues; fused filter needs a fresh Wi-Fi fix"
         }
         updateRealParticleUi()
 
@@ -3360,6 +3455,8 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
     companion object {
 
         const val MAX_TRAIL_POINTS = 500
+        private const val C_LINK_UPGRADE_KEY = "c_block_links_checked_v1"
+        const val OFF_MAP_TEXT = "Off the map here · tap I'm here, or keep walking to a mapped area"
     }
 }
 

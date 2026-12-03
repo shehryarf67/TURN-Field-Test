@@ -78,6 +78,13 @@ data class ParticleFilterConfig(
     val minParticlesPerFloor: Int = 10,
     /** Floor-stratified resampling drops floors below this weight, except the strongest. */
     val floorPruneWeight: Double = 1e-3,
+    /** Multi-floor: a start whose chain of links cannot cover any candidate floor count moves nobody. */
+    val requireCompleteChains: Boolean = true,
+    /**
+     * When every particle's step would leave the walkable map, keep the cloud where it was and report
+     * [PredictionResult.offMap] instead of losing the filter (live sessions; false keeps the old FILTER_LOST).
+     */
+    val holdOnTotalRejection: Boolean = false,
 ) {
     init {
         require(particleCount > 0)
@@ -161,6 +168,8 @@ data class PredictionResult(
     val survivingParticleCountBeforeReplenishment: Int,
     val constraints: Map<MovementConstraint, Int>,
     val summary: ParticleSummary?,
+    /** Every proposed step left the map and the cloud was held where it was ([ParticleFilterConfig.holdOnTotalRejection]). */
+    val offMap: Boolean = false,
 )
 
 enum class WifiCorrectionKind {
@@ -319,6 +328,16 @@ class ParticleFilter(
             }
         }
         val rejectedCount = mutableParticles.size - survivors.size
+        if (survivors.isEmpty() && config.holdOnTotalRejection) {
+            // Walking where the map has no floor (an unmapped corridor, a door drawn shut): hold the cloud rather than
+            // lose it, so the next good step, Wi-Fi fix or "I'm here" continues from the last place we knew.
+            addEvent(
+                FilterEventType.MAP_CONSTRAINT_APPLIED,
+                rejectedParticleCount = rejectedCount,
+                detail = "Every proposed movement left the map; holding the cloud (off map)",
+            )
+            return PredictionResult(false, rejectedCount, 0, rejectedByConstraint, summary(), offMap = true)
+        }
         if (survivors.isEmpty()) {
             mutableParticles = emptyList()
             addEvent(
@@ -366,7 +385,14 @@ class ParticleFilter(
          * shifts belief between them (the Wi-Fi floor source switched off). False is today's behaviour.
          */
         preserveFloorWeights: Boolean = false,
+        /**
+         * Only reweight the particles the filter already has: no relocalisation, no injection around the match, and the
+         * cloud is kept if the weights would collapse. Used for ambiguous matches, a match whose mean is off the
+         * walkable map, and a distant jump that a second scan has not confirmed yet.
+         */
+        reweightOnly: Boolean = false,
     ): WifiCorrectionResult {
+        if (reweightOnly) return reweightWithWifi(match, preserveFloorWeights)
         if (match.freshness != WifiScanFreshness.FRESH) {
             addEvent(
                 FilterEventType.WIFI_CORRECTION,
@@ -459,6 +485,34 @@ class ParticleFilter(
             effectiveParticleCountBeforeResampling = effectiveCount,
             summary = summary(),
         )
+    }
+
+    /** [correctWithWifi] with reweightOnly: the neighbours' likelihood on the existing cloud, nothing more. */
+    private fun reweightWithWifi(match: WifiMatchResult, preserveFloorWeights: Boolean): WifiCorrectionResult {
+        if (match.freshness != WifiScanFreshness.FRESH || match.unlikeDatabase || match.neighbours.isEmpty() || mutableParticles.isEmpty()) {
+            return WifiCorrectionResult(WifiCorrectionKind.IGNORED_NO_ESTIMATE, false, effectiveParticleCount(), summary())
+        }
+        val evidenceStrength = match.confidence.coerceIn(0.05, 1.0)
+        val before = normalizeWeights(mutableParticles)
+        val corrected = before.map { particle ->
+            val likelihood = multiFloorWifiLikelihood(particle, match)
+            particle.copy(weight = particle.weight * max((1.0 - evidenceStrength) + evidenceStrength * likelihood, 1e-300))
+        }
+        val total = corrected.sumOf { it.weight }
+        if (!total.isFinite() || total <= 1e-300) {
+            return WifiCorrectionResult(WifiCorrectionKind.IGNORED_NO_ESTIMATE, false, effectiveParticleCount(), summary())
+        }
+        mutableParticles = if (multiFloor && preserveFloorWeights) {
+            val b = before.groupBy { it.floorId }.mapValues { (_, ps) -> ps.sumOf { it.weight } }
+            val a = corrected.groupBy { it.floorId }.mapValues { (_, ps) -> ps.sumOf { it.weight } }
+            normalizeWeights(corrected.map { p -> val sa = a.getValue(p.floorId); val sb = b[p.floorId]
+                if (sb == null || sa <= 0.0) p else p.copy(weight = p.weight * sb / sa) })
+        } else normalizeWeights(corrected)
+        val effectiveCount = effectiveParticleCount()
+        val shouldResample = effectiveCount < config.resampleEffectiveSizeRatio * config.particleCount
+        if (shouldResample) mutableParticles = resample(mutableParticles, config.particleCount)
+        addEvent(FilterEventType.WIFI_CORRECTION, detail = "Reweighted by ${match.freshness} Wi-Fi only (no relocalization)")
+        return WifiCorrectionResult(WifiCorrectionKind.APPLIED, shouldResample, effectiveCount, summary())
     }
 
     /**
@@ -616,6 +670,18 @@ class ParticleFilter(
             eligiblePortals(particle).forEach { weights[it.index] = (weights[it.index] ?: 0.0) + particle.weight / total }
         }
         return weights
+    }
+
+    /**
+     * Multi-floor only: the share of the weight in (or recently in) a staircase, escalator or ramp link, each particle
+     * counted once. 0 without a topology or particles.
+     */
+    fun stairsWeight(): Double {
+        if (!multiFloor || mutableParticles.isEmpty()) return 0.0
+        val total = mutableParticles.sumOf { it.weight }
+        if (!total.isFinite() || total <= 0.0) return 0.0
+        return mutableParticles.filter { p -> eligiblePortals(p).any { kindMatches(VerticalKindHint.STAIRS, it.kind) } }
+            .sumOf { it.weight } / total
     }
 
     /**
@@ -784,7 +850,31 @@ class ParticleFilter(
         fun compatible(portal: FloorPortal) = kindMatches(kind, portal.kind) && directionMatches(direction, portal.levelDelta) &&
             (onlyPortals == null || portal.index in onlyPortals)
 
-        data class Plan(val particle: Particle, val starts: List<FloorPortal>)
+        /** Where a start portal leads: the last link of its chain, the floors it covers and every link it uses. */
+        data class Chain(val start: FloorPortal, val last: FloorPortal, val floorsMoved: Int, val links: List<String>)
+        val chains = mutableMapOf<Int, Chain>()
+        // Chain one-hop links in the same direction until the floor count is reached or no link continues.
+        // Each further hop must be reachable from the previous link's landing; only the final exit is sampled.
+        fun chainFrom(start: FloorPortal): Chain = chains.getOrPut(start.index) {
+            var last = start
+            var floorsMoved = abs(start.levelDelta)
+            var hops = 1
+            val links = mutableListOf(start.linkId)
+            while (floorsMoved !in candidates && hops < min(mostFloors, config.maxHops)) {
+                val floor = metricMap.floors.getValue(last.toFloorId)
+                val hop = floorTopology.capture(floor, last.toCentre, config.portalSlackMetres).firstOrNull {
+                    compatible(it) && (it.levelDelta > 0) == (start.levelDelta > 0) &&
+                        floorsMoved + abs(it.levelDelta) <= mostFloors
+                } ?: break
+                last = hop
+                floorsMoved += abs(hop.levelDelta)
+                hops++
+                links += hop.linkId
+            }
+            Chain(start, last, floorsMoved, links)
+        }
+
+        data class Plan(val particle: Particle, val starts: List<Chain>)
         val plans = mutableParticles.map { particle ->
             val eligible = eligiblePortals(particle).filter(::compatible)
             val direct = eligible.filter { abs(it.levelDelta) in candidates }
@@ -792,7 +882,9 @@ class ParticleFilter(
                 direct.isNotEmpty() -> direct
                 allowChains -> eligible.filter { abs(it.levelDelta) < mostFloors }
                 else -> emptyList()
-            }
+            }.map(::chainFrom)
+                // A chain that stops short of every candidate floor count would land people on a floor the evidence rules out.
+                .filter { !config.requireCompleteChains || it.floorsMoved in candidates }
             Plan(particle, starts)
         }
         val rejected = plans.count { it.starts.isEmpty() }
@@ -814,26 +906,12 @@ class ParticleFilter(
                 return@forEach
             }
             var stayerShare = 1.0
-            starts.forEach { start ->
+            starts.forEach { chain ->
+                val start = chain.start
                 val portalShare = share * (if (start.verifiedOnSite) 1.0 else unverifiedFactor) / starts.size
                 stayerShare -= portalShare
-                var last = start
-                var floorsMoved = abs(start.levelDelta)
-                var hops = 1
-                usedLinks += start.linkId
-                // Chain one-hop links in the same direction until the floor count is reached or no link continues.
-                // Each further hop must be reachable from the previous link's landing; only the final exit is sampled.
-                while (floorsMoved !in candidates && hops < min(mostFloors, config.maxHops)) {
-                    val floor = metricMap.floors.getValue(last.toFloorId)
-                    val hop = floorTopology.capture(floor, last.toCentre, config.portalSlackMetres).firstOrNull {
-                        compatible(it) && (it.levelDelta > 0) == (start.levelDelta > 0) &&
-                            floorsMoved + abs(it.levelDelta) <= mostFloors
-                    } ?: break
-                    last = hop
-                    floorsMoved += abs(hop.levelDelta)
-                    hops++
-                    usedLinks += hop.linkId
-                }
+                val last = chain.last
+                usedLinks += chain.links
                 val exit = sampleExit(last)
                 val weight = particle.weight * portalShare
                 movedWeight += weight

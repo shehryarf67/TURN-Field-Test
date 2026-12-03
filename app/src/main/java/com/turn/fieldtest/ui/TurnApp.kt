@@ -63,6 +63,8 @@ data class TurnAppActions(
     val onRealLiveToggled: () -> Unit = {},
     val onRealLiveScanRequested: () -> Unit = {},
     val onRealLiveRelocalizationRequested: () -> Unit = {},
+    /** "I'm here" during navigation: the map point where the user says they are standing. */
+    val onLiveHereTapped: (androidx.compose.ui.geometry.Offset) -> Unit = {},
 )
 
 /** A floor link as edited on screen: [replacingId] is set when editing an existing link. */

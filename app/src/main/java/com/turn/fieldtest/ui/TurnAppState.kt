@@ -630,6 +630,12 @@ class TurnAppState {
     var presenceBanner by mutableStateOf<String?>(null)
     /** One-line hint when the check cannot run, e.g. no Wi-Fi recorded yet; null otherwise. */
     var presenceHint by mutableStateOf<String?>(null)
+    /** Live notice naming a floor link that is off: at session start, or after a floor change was not followed. */
+    var floorLinkNotice by mutableStateOf<String?>(null)
+    /** True while every step since the last good one would leave the walkable map: the dot is held where it was. */
+    var liveOffMap by mutableStateOf(false)
+    /** True while the next map tap on Explore says where you are standing during a live session ("I'm here"). */
+    var pickingHere by mutableStateOf(false)
     /** The sources the running multi-floor session snapshotted at start; null when none runs. */
     var sessionFloorSources by mutableStateOf<com.turn.fieldtest.core.FloorSources?>(null)
     // Directions between floors (phase 3). Null or empty unless a destination lies on another floor.

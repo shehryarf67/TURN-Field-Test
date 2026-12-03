@@ -156,6 +156,18 @@ class FloorTrackingCoordinator(
      */
     val stairsActive: Boolean get() = detector.moving
 
+    /**
+     * [stairsActive] for a phone without a healthy barometer, where the detector never opens a vertical segment: stairs
+     * also count as active while most of [filter]'s weight is in (or just left) a staircase link and steps continue
+     * (at least [STAIRS_MIN_STEPS] in the rate window before [nowNanos]). Short stair strides then keep the cloud near
+     * the link until a dwell cue seeds the other floor.
+     */
+    fun stairsActive(filter: ParticleFilter?, nowNanos: Long): Boolean {
+        if (detector.moving) return true
+        if (filter == null || filter.isLost || barometer.health(nowNanos) == BarometerHealth.OK) return false
+        return stepsInWindow(nowNanos) >= STAIRS_MIN_STEPS && filter.stairsWeight() > STAIRS_WEIGHT
+    }
+
     /** Logs a building-presence change (the floor itself is untouched; a return re-fixes by Wi-Fi or Relocalise). */
     fun onPresence(change: PresenceChange, nowNanos: Long) {
         see(nowNanos)
@@ -553,6 +565,9 @@ class FloorTrackingCoordinator(
     companion object {
         /** A floor with at least this share of the weight may be where an elevation-judged event started. */
         const val JUDGE_MIN_VOTE = 0.1
+        /** Without a barometer: steps in the rate window, and staircase weight, that make stairs count as active. */
+        const val STAIRS_MIN_STEPS = 2
+        const val STAIRS_WEIGHT = 0.5
 
         /** Null for [FloorTopology.NONE]: the session is single-floor and runs today's code (invariant I1). */
         fun createOrNull(

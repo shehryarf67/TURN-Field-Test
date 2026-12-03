@@ -75,6 +75,13 @@ class SessionBuildingAssemblyTest {
             floorTrackingStartStatus(building, true, false))
     }
 
+    @Test fun theStartStatusNamesTheLinksThatAreOff() {
+        val building = assembleSessionBuilding(f3, listOf(f4), listOf(link(), link("LINK-2", enabled = false)), true, false)
+        assertTrue(building.multiFloor)
+        assertEquals("Multi-floor tracking · 2 floors · 1 link · barometer ready · 1 link off: Stairs A F3–F4 (switched off)",
+            floorTrackingStartStatus(building, true, true))
+    }
+
     @Test fun singleFloorReductionMatchesTheLegacyBuilding() {
         val building = assembleSessionBuilding(f3, listOf(f4), listOf(link()), true, false).singleFloor()
         assertLegacy(building)
@@ -122,6 +129,8 @@ class SessionBuildingElevationsTest {
         val partial = assembleSessionBuilding(saved("G", 0, 0.0), listOf(saved("F1", 1, null)), listOf(link), true, false)
         assertNull(partial.elevations)
         assertNull(partial.singleFloor().elevations)
+        assertEquals("Multi-floor tracking · 2 floors · 1 link · barometer ready · floor heights incomplete (no height for F1): using standard storeys",
+            floorTrackingStartStatus(partial, true, true))
     }
 
     @Test fun completeElevationsReachTheSession() {
