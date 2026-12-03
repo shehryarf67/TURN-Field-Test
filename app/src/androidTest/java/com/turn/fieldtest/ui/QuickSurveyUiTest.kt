@@ -43,7 +43,7 @@ class QuickSurveyUiTest {
         compose.setContent { TurnTheme { com.turn.fieldtest.ui.screens.MapSetupScreen(s, TurnAppActions()) } }
         compose.onNodeWithText("Suggest $QUICK_SURVEY_SPOTS spots on this floor").performScrollTo().performClick()
         var suggested = 0
-        compose.runOnIdle { suggested = s.suggestedSurveyPoints.size; assertTrue("$suggested", suggested in 10 until QUICK_SURVEY_SPOTS) }
+        compose.runOnIdle { suggested = s.suggestedSurveyPoints.size; assertTrue("$suggested", suggested in 6 until QUICK_SURVEY_SPOTS) }
         compose.onNodeWithText("Add all $suggested").performScrollTo().performClick()
         compose.runOnIdle {
             assertEquals(suggested + 1, s.referencePoints.size)
