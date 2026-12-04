@@ -14,6 +14,7 @@ import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateOffsetAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -58,10 +59,13 @@ internal fun NavigationMap(
     roomLabels: Boolean = false,
     showMagneticCoverage: Boolean = false,
     surveyView: Boolean = false,
+    liveFollowView: Boolean = false,
+    holdCameraBearing: Boolean = false,
 ) {
-    var zoom by remember(state.activeProject) { mutableFloatStateOf(1f) }
+    var manualZoom by remember(state.activeProject) { mutableFloatStateOf(1f) }
     var pan by remember(state.activeProject) { mutableStateOf(Offset.Zero) }
     var following by remember(state.activeProject) { mutableStateOf(false) }
+    var manualRotation by remember(state.activeProject) { mutableFloatStateOf(0f) }
     val tapHandler by rememberUpdatedState(onTap)
     val destinationHandler by rememberUpdatedState(onDestinationTapped)
     val palette = MaterialTheme.colorScheme
@@ -83,8 +87,8 @@ internal fun NavigationMap(
     val pinPath = remember { Path() }
     val pinColor = if (tokens.dark) Color(0xFFFF453A) else Color(0xFFFF3B30)
     // The position dot glides between estimates; large jumps (a relocalisation) snap instead of sliding across walls.
-    val dotGlide = remember { Animatable(Offset.Zero, Offset.VectorConverter) }
-    var dotGlideReady by remember { mutableStateOf(false) }
+    val dotGlide = remember(state.activeProject?.floorId) { Animatable(Offset.Zero, Offset.VectorConverter) }
+    var dotGlideReady by remember(state.activeProject?.floorId) { mutableStateOf(false) }
     LaunchedEffect(state.realLivePosition, state.activeProject?.floorId) {
         val target = state.realLivePosition
         if (target == null) { dotGlideReady = false; return@LaunchedEffect }
@@ -118,21 +122,62 @@ internal fun NavigationMap(
         val centre = Offset(width / 2, height / 2)
         val viewportCentre = Offset(left + availableWidth / 2, top + availableHeight / 2)
         // Unturned: +x right, +y up. One turn clockwise: +x down, +y right.
-        fun project(p: Offset) = if (turns == 1) Offset(topLeft.x + p.y * scale, topLeft.y + p.x * scale)
+        fun projectBase(p: Offset) = if (turns == 1) Offset(topLeft.x + p.y * scale, topLeft.y + p.x * scale)
             else Offset(topLeft.x + p.x * scale, topLeft.y + drawnHeightMetres * scale - p.y * scale)
-        fun unproject(s: Offset) = if (turns == 1) Offset((s.y - topLeft.y) / scale, (s.x - topLeft.x) / scale)
-            else Offset((s.x - topLeft.x) / scale, (topLeft.y + drawnHeightMetres * scale - s.y) / scale)
-        /** Map-frame degrees (0 = +x, counter-clockwise) to the angle as drawn on screen. */
-        fun screenDegrees(mapDegrees: Double) = mapDegrees - 90.0 * turns
         val vectorRooms = roomLabels && state.destinationAreas.isNotEmpty()
         // Multi-floor sessions: the dot belongs to the tracked floor; hidden while another floor is shown.
         val positionHere = com.turn.fieldtest.ui.positionOnDisplayedFloor(state.liveFloorTracking, state.realLiveFloorId, state.activeProject?.floorId)
         val liveFocus = state.realLivePosition?.takeIf { state.liveRunning && state.realLiveInitialized && positionHere }
+        val liveCamera = liveFollowView && state.liveRunning
+        val maxZoom = if (liveCamera) 32f else 12f
+        val followZoom = if (liveCamera) {
+            (min(availableWidth / 15f, availableHeight / 9f) / scale).coerceIn(1.2f, maxZoom)
+        } else (min(availableWidth, availableHeight) / 18f / scale).coerceIn(1f, maxZoom)
+        val animatedZoom by animateFloatAsState(
+            if (liveCamera && following) followZoom else manualZoom,
+            tween(if (reducedMotion || !liveCamera) 0 else 320, easing = LinearOutSlowInEasing), label = "Follow zoom",
+        )
+        val zoom = if (liveCamera && following) animatedZoom else manualZoom
+
+        val bearing = remember(state.activeProject) { Animatable(0f) }
+        val heading = state.realLiveHeadingDegrees.takeIf { liveCamera && following && !holdCameraBearing &&
+            state.realHeadingAligned && it.isFinite() }
+        LaunchedEffect(liveCamera, following, heading, turns, reducedMotion, manualRotation) {
+            if (!liveCamera) bearing.snapTo(0f)
+            else if (!following) bearing.snapTo(manualRotation)
+            else if (heading != null) {
+                val target = shortestRotationTarget(bearing.value, (heading - 90.0 * (turns + 1)).toFloat())
+                if (reducedMotion) bearing.snapTo(target)
+                else bearing.animateTo(target, spring(dampingRatio = 1f, stiffness = 180f))
+            }
+        }
+        val rotation = if (!liveCamera) 0f else if (following) bearing.value else manualRotation
+        if (liveFollowView) SideEffect { state.navigationCameraRotation = rotation }
+        val depthScale = if (liveCamera && state.navigationTiltEnabled) 0.68f else 1f
+        val projection = remember(centre, rotation, depthScale) { NavigationCameraProjection(centre, rotation, depthScale) }
+        fun project(p: Offset) = projection.project(projectBase(p))
+        fun screenDegrees(mapDegrees: Double): Double {
+            val angle = Math.toRadians(mapDegrees - 90.0 * turns - rotation)
+            return Math.toDegrees(atan2(sin(angle) * depthScale, cos(angle)))
+        }
+        // Plain values, not a function reference: a remembered reference kept the old size after the map was resized.
+        val latestTapFrame by rememberUpdatedState(MapTapFrame(projection, turns, topLeft, scale, drawnHeightMetres))
+        val latestZoom by rememberUpdatedState(zoom)
+        val latestRotation by rememberUpdatedState(rotation)
+        fun displayedPosition(position: Offset) = if (dotGlideReady) dotGlide.value else position
+
         LaunchedEffect(followRequested, state.liveRunning, liveFocus != null, width, height, state.activeProject) {
-            if (followRequested && state.liveRunning && liveFocus != null) {
+            if (followRequested && liveFocus != null) {
                 following = true
-                zoom = (min(availableWidth, availableHeight) / 18f / scale).coerceIn(1f, 12f)
+                if (!liveCamera) manualZoom = followZoom
             } else following = false
+        }
+        LaunchedEffect(liveCamera) {
+            if (!liveCamera && liveFollowView) {
+                manualRotation = 0f
+                manualZoom = 1f
+                pan = Offset.Zero
+            }
         }
         LaunchedEffect(state.selectedDestinationId, focusDestination, previewRoute, width, height, top, bottom, turns) {
             if (focusDestination && !state.liveRunning) state.destinations.firstOrNull { it.id == state.selectedDestinationId }?.let {
@@ -140,31 +185,49 @@ internal fun NavigationMap(
                 val points = previewRoute.orEmpty().ifEmpty { listOf(destination) }
                 val lowX = points.minOf { p -> p.x }; val highX = points.maxOf { p -> p.x }
                 val lowY = points.minOf { p -> p.y }; val highY = points.maxOf { p -> p.y }
-                zoom = min(availableWidth / ((highX-lowX+10f)*scale), availableHeight / ((highY-lowY+10f)*scale)).coerceIn(1f, 8f)
-                pan = viewportCentre-centre-(project(Offset((lowX+highX)/2,(lowY+highY)/2))-centre)*zoom
+                manualZoom = min(availableWidth / ((highX-lowX+10f)*scale), availableHeight / ((highY-lowY+10f)*scale)).coerceIn(1f, 8f)
+                pan = viewportCentre-centre-(project(Offset((lowX+highX)/2,(lowY+highY)/2))-centre)*manualZoom
             }
         }
-        val targetPan = if (following && liveFocus != null) viewportCentre-centre-(project(liveFocus)-centre)*zoom else pan
+        val targetPan = if (!liveCamera && following && liveFocus != null)
+            viewportCentre - centre - (project(liveFocus) - centre) * zoom else pan
         val animatedFollowPan by animateOffsetAsState(targetPan, tween(220), label="Navigation camera")
         // Finger movement must never feed back through an animation's previous frame.
-        val cameraPan = if (following) animatedFollowPan else pan
-        val latestCameraPan by rememberUpdatedState(cameraPan)
+        val followAnchor = Offset(viewportCentre.x, top + availableHeight * 0.69f)
+        fun cameraPan(): Offset = when {
+            !following -> pan
+            liveCamera && liveFocus != null -> followAnchor - centre - (project(displayedPosition(liveFocus)) - centre) * zoom
+            else -> animatedFollowPan
+        }
+        // Gestures read the camera from plain values updated every composition (a remembered function reference went stale).
+        val latestFollowFrame by rememberUpdatedState(FollowCameraFrame(liveCamera && liveFocus != null, liveFocus,
+            followAnchor, centre, zoom, animatedFollowPan, latestTapFrame))
+        fun latestCameraPan(): Offset {
+            val f = latestFollowFrame
+            return when {
+                !following -> pan
+                f.liveFollow && f.focus != null -> f.anchor - f.centre - (f.tapFrame.project(displayedPosition(f.focus)) - f.centre) * f.zoom
+                else -> f.animatedPan
+            }
+        }
         Box(Modifier.fillMaxSize()
-            .pointerInput(state.activeProject, width, height) {
+            .pointerInput(state.activeProject, width, height, maxZoom) {
                 detectTransformGestures { centroid, delta, factor, _ ->
-                    val currentPan = if (following) latestCameraPan else pan
-                    val next = (zoom * factor).coerceIn(1f, 12f)
-                    pan = centroid - centre - (centroid - centre - currentPan) * (next / zoom) + delta
+                    val currentPan = if (following) latestCameraPan() else pan
+                    val currentZoom = if (following) latestZoom else manualZoom
+                    val next = (currentZoom * factor).coerceIn(1f, maxZoom)
+                    pan = centroid - centre - (centroid - centre - currentPan) * (next / currentZoom) + delta
+                    if (following) manualRotation = latestRotation
+                    manualZoom = next
                     following = false
-                    zoom = next
                 }
             }
             .pointerInput(state.activeProject, scale, topLeft, turns, width, height) {
                 detectTapGestures { screen ->
-                    val base = (screen - centre - latestCameraPan) / zoom + centre
-                    val point = unproject(base)
+                    val base = (screen - centre - latestCameraPan()) / latestZoom + centre
+                    val point = latestTapFrame.unproject(base)
                     if (point.x in 0f..state.floorWidthMetres && point.y in 0f..state.floorHeightMetres) {
-                        val tolerance = 22f / (scale * zoom)
+                        val tolerance = 22f / (scale * latestZoom)
                         val area = if (destinationHandler == null) null else state.destinationAreas.firstOrNull {
                             it.polygon.contains(com.turn.fieldtest.core.MetricPoint(point.x.toDouble(), point.y.toDouble())) &&
                                 state.destinations.any { poi -> poi.id == it.destinationId }
@@ -178,7 +241,8 @@ internal fun NavigationMap(
                 }
             }) {
             Box(Modifier.fillMaxSize().graphicsLayer {
-                scaleX = zoom; scaleY = zoom; translationX = cameraPan.x; translationY = cameraPan.y
+                val translation = cameraPan()
+                scaleX = zoom; scaleY = zoom; translationX = translation.x; translationY = translation.y
                 alpha = floorFade.value
             }) {
                 val planImage = state.floorPlanContentUri?.takeIf { state.mapLayerVisible && (!vectorRooms || surveyView) }
@@ -189,19 +253,43 @@ internal fun NavigationMap(
                     drawPath(path, tokens.mapFloor)
                 }
                 planImage?.let { uri ->
-                    val middle = project(Offset(state.floorWidthMetres / 2, state.floorHeightMetres / 2))
-                    FloorPlanImage(uri, Modifier.offset(x = with(density) { (middle.x - imageWidth / 2).toDp() },
-                        y = with(density) { (middle.y - imageHeight / 2).toDp() })
-                        .size(with(density) { imageWidth.toDp() }, with(density) { imageHeight.toDp() })
-                        .graphicsLayer { rotationZ = 90f * turns }, alpha = 1f)
+                    val mapMiddle = Offset(state.floorWidthMetres / 2, state.floorHeightMetres / 2)
+                    if (liveCamera) {
+                        val middle = project(mapMiddle)
+                        Box(Modifier.fillMaxSize().graphicsLayer { scaleY = depthScale }) {
+                            FloorPlanImage(uri, Modifier.align(Alignment.Center)
+                                .absoluteOffset(x = with(density) { (middle.x - centre.x).toDp() },
+                                    y = with(density) { ((middle.y - centre.y) / depthScale).toDp() })
+                                .requiredSize(with(density) { imageWidth.toDp() }, with(density) { imageHeight.toDp() })
+                                .graphicsLayer { rotationZ = 90f * turns + rotation }, alpha = 1f)
+                        }
+                    } else {
+                        val middle = projectBase(mapMiddle)
+                        FloorPlanImage(uri, Modifier.offset(x = with(density) { (middle.x - imageWidth / 2).toDp() },
+                            y = with(density) { (middle.y - imageHeight / 2).toDp() })
+                            .size(with(density) { imageWidth.toDp() }, with(density) { imageHeight.toDp() })
+                            .graphicsLayer { rotationZ = 90f * turns }, alpha = 1f)
+                    }
                 }
                 Canvas(Modifier.fillMaxSize()) {
+                    val roomLift = if (depthScale < 1f) Offset(0f, -8.dp.toPx() / zoom) else Offset.Zero
                     if (vectorRooms && planImage == null) state.destinationAreas.forEach { area ->
-                        val path = Path().apply { area.polygon.vertices.forEachIndexed { i, v ->
-                            val p = project(Offset(v.x.toFloat(), v.y.toFloat()))
-                            if (i == 0) moveTo(p.x, p.y) else lineTo(p.x, p.y)
-                        }; close() }
-                        drawPath(path, palette.surfaceContainerLow.copy(alpha = 0.7f))
+                        val floor = area.polygon.vertices.map { project(Offset(it.x.toFloat(), it.y.toFloat())) }
+                        if (roomLift != Offset.Zero) floor.forEachIndexed { index, a ->
+                            val b = floor[(index + 1) % floor.size]
+                            drawPath(Path().apply {
+                                moveTo(a.x, a.y); lineTo(b.x, b.y)
+                                lineTo(b.x, b.y + roomLift.y); lineTo(a.x, a.y + roomLift.y); close()
+                            }, palette.outlineVariant)
+                        }
+                        val path = Path().apply {
+                            floor.forEachIndexed { i, point ->
+                                val p = point + roomLift
+                                if (i == 0) moveTo(p.x, p.y) else lineTo(p.x, p.y)
+                            }
+                            close()
+                        }
+                        drawPath(path, palette.surfaceContainerLow.copy(alpha = if (roomLift == Offset.Zero) 0.7f else 1f))
                         drawPath(path, tokens.mapWall.copy(alpha = 0.45f), style = Stroke(1.2f / zoom, join = StrokeJoin.Round))
                     }
                     if (!surveyView) state.destinationAreas.filter { it.destinationId == state.selectedDestinationId }.forEach { area ->
@@ -250,10 +338,14 @@ internal fun NavigationMap(
                         }
                     }
                     val displayedRoute = if (surveyView) emptyList() else previewRoute ?: state.routePoints
-                    val routeWidth = with(density) { (if (state.liveRunning) 8.dp else 5.dp).toPx() }
+                    val routeWidth = when {
+                        liveCamera -> 14.dp
+                        state.liveRunning -> 8.dp
+                        else -> 5.dp
+                    }.toPx()
                     // Route: a soft glow, a white casing, the accent line with rounded caps, then direction chevrons.
                     line(displayedRoute, accent.copy(alpha = 0.18f), routeWidth + with(density) { 10.dp.toPx() })
-                    line(displayedRoute, Color.White.copy(alpha = 0.95f), routeWidth + with(density) { 3.dp.toPx() })
+                    line(displayedRoute, Color.White.copy(alpha = 0.95f), routeWidth + (if (liveCamera) 5.dp else 3.dp).toPx())
                     line(displayedRoute, accent, routeWidth)
                     if (displayedRoute.size >= 2) {
                         val spacing = with(density) { 34.dp.toPx() } / zoom
@@ -278,6 +370,7 @@ internal fun NavigationMap(
                         }
                     }
                     val labelBounds = mutableListOf<android.graphics.RectF>()
+                    val labelPan = cameraPan()
                     fun label(text: String, p: Offset, color: Color, priority: Boolean = false) {
                         if (!state.labelsLayerVisible) return
                         val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
@@ -297,10 +390,10 @@ internal fun NavigationMap(
                         val candidate = candidates.firstOrNull { (x, y) ->
                             val rect = android.graphics.RectF(x - pad, y + paint.fontMetrics.ascent - pad,
                                 x + textWidth + pad, y + paint.fontMetrics.descent + pad)
-                            val screenLeft = centre.x + (rect.left - centre.x) * zoom + cameraPan.x
-                            val screenRight = centre.x + (rect.right - centre.x) * zoom + cameraPan.x
-                            val screenTop = centre.y + (rect.top - centre.y) * zoom + cameraPan.y
-                            val screenBottom = centre.y + (rect.bottom - centre.y) * zoom + cameraPan.y
+                            val screenLeft = centre.x + (rect.left - centre.x) * zoom + labelPan.x
+                            val screenRight = centre.x + (rect.right - centre.x) * zoom + labelPan.x
+                            val screenTop = centre.y + (rect.top - centre.y) * zoom + labelPan.y
+                            val screenBottom = centre.y + (rect.bottom - centre.y) * zoom + labelPan.y
                             screenLeft >= left && screenRight <= width - right && screenTop >= top &&
                                 screenBottom <= height - bottom && (priority || labelBounds.none {
                                     android.graphics.RectF.intersects(it, rect)
@@ -317,7 +410,7 @@ internal fun NavigationMap(
                     val labelledRooms = if (vectorRooms && planImage == null && state.labelsLayerVisible) state.destinationAreas.mapNotNull { area ->
                         val name = state.destinations.firstOrNull { it.id == area.destinationId }?.name ?: return@mapNotNull null
                         val corners = area.polygon.vertices.map { project(Offset(it.x.toFloat(), it.y.toFloat())) }
-                        val c = area.polygon.centroid().let { project(Offset(it.x.toFloat(), it.y.toFloat())) }
+                        val c = area.polygon.centroid().let { project(Offset(it.x.toFloat(), it.y.toFloat())) } + roomLift
                         val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
                             color = (if (area.destinationId == state.selectedDestinationId) TurnBlue else palette.onSurfaceVariant).toArgb()
                             textSize = 10f * density.density / zoom
@@ -434,7 +527,7 @@ internal fun NavigationMap(
                             label("Wi-Fi", p, ghostColor)
                         }
                     }
-                    // The position dot itself is drawn by the overlay canvas below (its own layer), so its animation never redraws this canvas.
+                    // The separate overlay animates the dot and destination pin over the floor.
                     if (showPosition && positionHere && !state.liveRunning) {
                       state.realLivePosition?.let { position ->
                         label("Last position", project(position), palette.onSurfaceVariant, priority = true)
@@ -453,8 +546,7 @@ internal fun NavigationMap(
                       }
                     }
                 }
-                // Overlay: destination pin and position dot, in its own graphics layer. The pulse and glide are read only in
-                // this draw phase, so each frame re-records just this small layer, never the floor canvas (no recomposition or relayout).
+                // Draw the pin and dot above the floor, keeping the pulse in its own layer.
                 val selectedPoi = if (surveyView) null else state.destinations.firstOrNull { it.id == state.selectedDestinationId }
                 val dotPosition = state.realLivePosition?.takeIf { showPosition && positionHere }
                 Canvas(Modifier.fillMaxSize().graphicsLayer()) {
@@ -480,10 +572,12 @@ internal fun NavigationMap(
                     // A last-known position (the estimate is on another floor) is grey too, so it is never read as live.
                     val dotColor = if (state.outOfBuilding || state.liveLastKnown) palette.outline else accent
                     dotPosition?.let {
-                        val p = project(if (dotGlide.isRunning || dotGlideReady) dotGlide.value else it)
+                        val p = project(displayedPosition(it))
                         state.realLiveUncertaintyMetres?.takeIf { state.liveRunning && it.isFinite() }?.let { u ->
-                            drawCircle(dotColor.copy(alpha = 0.12f), u.toFloat() * scale, p)
-                            drawCircle(dotColor.copy(alpha = 0.35f), u.toFloat() * scale, p, style = Stroke(1.2f / zoom))
+                            val radii = Offset(u.toFloat() * scale, u.toFloat() * scale * depthScale)
+                            val bounds = Size(radii.x * 2, radii.y * 2)
+                            drawOval(dotColor.copy(alpha = 0.12f), p - radii, bounds)
+                            drawOval(dotColor.copy(alpha = 0.35f), p - radii, bounds, style = Stroke(1.2f / zoom))
                         }
                         if (state.liveRunning) {
                             // Heading cone: a wide faint arc and a tighter brighter one, plus a short pointer.
@@ -527,15 +621,30 @@ internal fun NavigationMap(
               Surface(shape = controlShape, color = controlColor, contentColor = palette.primary,
                   modifier = Modifier.softShadow(controlShape, Elevation.floating)) {
                 Column {
-                    IconButton(onClick = { zoom = (zoom * 1.5f).coerceAtMost(8f) }) { Icon(Icons.Outlined.Add, "Zoom in") }
+                    IconButton(onClick = {
+                        if (liveCamera && following) {
+                            pan = cameraPan(); manualRotation = rotation; following = false
+                        }
+                        manualZoom = (zoom * 1.5f).coerceAtMost(if (liveCamera) maxZoom else 8f)
+                    }) { Icon(Icons.Outlined.Add, "Zoom in") }
                     HorizontalDivider(Modifier.width(28.dp).align(Alignment.CenterHorizontally), thickness = 0.5.dp, color = tokens.separator)
-                    IconButton(onClick = { zoom = (zoom / 1.5f).coerceAtLeast(1f) }) { Icon(Icons.Outlined.Remove, "Zoom out") }
+                    IconButton(onClick = {
+                        if (liveCamera && following) {
+                            pan = cameraPan(); manualRotation = rotation; following = false
+                        }
+                        manualZoom = (zoom / 1.5f).coerceAtLeast(1f)
+                    }) { Icon(Icons.Outlined.Remove, "Zoom out") }
                 }
               }
             }
             Surface(shape = controlShape, color = controlColor, contentColor = palette.primary,
                 modifier = Modifier.softShadow(controlShape, Elevation.floating)) {
-                IconButton(onClick = { following=false; zoom = 1f; pan = Offset.Zero }) { Icon(Icons.Outlined.FitScreen, "Fit floor map") }
+                IconButton(onClick = {
+                    following = false
+                    manualZoom = 1f
+                    manualRotation = 0f
+                    pan = Offset.Zero
+                }) { Icon(Icons.Outlined.FitScreen, "Fit floor map") }
             }
             if (showPosition) {
               Surface(shape = controlShape, color = if (following) palette.primary else controlColor,
@@ -543,13 +652,59 @@ internal fun NavigationMap(
                   modifier = Modifier.softShadow(controlShape, Elevation.floating)) {
                 IconButton(onClick = { state.realLivePosition?.let {
                     following=state.liveRunning && state.realLiveInitialized
-                    if(following) zoom=(min(availableWidth,availableHeight)/18f/scale).coerceIn(1f,12f)
-                    pan = viewportCentre - centre - (project(it) - centre) * zoom
+                    if (following && !liveCamera) manualZoom = followZoom
+                    pan = viewportCentre - centre - (project(it) - centre) * manualZoom
                 } }, enabled = state.realLivePosition != null && positionHere) {
                     Icon(Icons.Outlined.MyLocation, if (following) "Following my position" else if (state.liveRunning) "Center on my position" else "Center on last position")
                 }
               }
             }
         }
+    }
+}
+
+internal fun shortestRotationTarget(current: Float, target: Float): Float =
+    current + ((target - current + 180f) % 360f + 360f) % 360f - 180f
+
+/** Rotates and foreshortens the floor about the viewport centre before uniform zoom and pan. */
+/** The camera's follow state as plain values, so gesture handlers never use a stale camera. */
+internal data class FollowCameraFrame(
+    val liveFollow: Boolean, val focus: Offset?, val anchor: Offset, val centre: Offset, val zoom: Float,
+    val animatedPan: Offset, val tapFrame: MapTapFrame,
+)
+
+/** Everything a tap needs to turn a camera-space point back into map metres. */
+internal data class MapTapFrame(
+    val projection: NavigationCameraProjection, val turns: Int, val topLeft: Offset, val scale: Float, val drawnHeightMetres: Float,
+) {
+    fun project(p: Offset): Offset = projection.project(
+        if (turns == 1) Offset(topLeft.x + p.y * scale, topLeft.y + p.x * scale)
+        else Offset(topLeft.x + p.x * scale, topLeft.y + drawnHeightMetres * scale - p.y * scale))
+
+    fun unproject(screen: Offset): Offset {
+        val s = projection.unproject(screen)
+        return if (turns == 1) Offset((s.y - topLeft.y) / scale, (s.x - topLeft.x) / scale)
+            else Offset((s.x - topLeft.x) / scale, (topLeft.y + drawnHeightMetres * scale - s.y) / scale)
+    }
+}
+
+internal class NavigationCameraProjection(
+    private val centre: Offset,
+    rotationDegrees: Float,
+    private val depthScale: Float,
+) {
+    private val radians = Math.toRadians(rotationDegrees.toDouble())
+    private val cosine = cos(radians).toFloat()
+    private val sine = sin(radians).toFloat()
+
+    fun project(point: Offset): Offset {
+        val delta = point - centre
+        return centre + Offset(delta.x * cosine - delta.y * sine, (delta.x * sine + delta.y * cosine) * depthScale)
+    }
+
+    fun unproject(point: Offset): Offset {
+        val delta = point - centre
+        val y = delta.y / depthScale
+        return centre + Offset(delta.x * cosine + y * sine, y * cosine - delta.x * sine)
     }
 }

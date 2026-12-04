@@ -2,6 +2,7 @@ package com.turn.fieldtest.ui
 
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -69,6 +70,7 @@ class TurnAppState {
     var realHeadingAlignmentBusy by mutableStateOf(false)
     var realHeadingStatus by mutableStateOf("Choose your walking direction on the map before starting")
     var navigationFullscreen by mutableStateOf(false)
+    var navigationTiltEnabled by mutableStateOf(false)
     var navigationViewOrientation by mutableStateOf(NavigationViewOrientation.AUTO)
     val isNavigationFullscreen get() = navigationFullscreen && mode == DataMode.REAL_DEVICE &&
         destination == TurnDestination.LIVE_LOCATE && realMapReady && !startupLoading
@@ -104,6 +106,7 @@ class TurnAppState {
     var pickingStart by mutableStateOf(false)
     /** Quarter turns clockwise the Explore map is drawn with; screen directions must be converted to map headings. */
     var mapQuarterTurns by mutableIntStateOf(0)
+    var navigationCameraRotation by mutableFloatStateOf(0f)
     var initialHeadingDegrees by mutableStateOf(0.0)
     var liveEstimateEpochMillis by mutableStateOf<Long?>(null)
     var surveyPointProgress by mutableStateOf<Map<String, SurveyPointProgress>>(emptyMap())

@@ -48,7 +48,7 @@ fun FullscreenNavigationScreen(state: TurnAppState, actions: com.turn.fieldtest.
             end=safe.calculateRightPadding(direction)+12.dp,bottom=safe.calculateBottomPadding()+12.dp)
             else PaddingValues(top=topInset,bottom=124.dp+safe.calculateBottomPadding())
         NavigationMap(state, Modifier.fillMaxSize(), showPosition = true, showGraph = state.debugOverlays,
-            rotateToFit=true,roomLabels=true,viewportPadding=mapPadding,
+            rotateToFit=true,roomLabels=true,viewportPadding=mapPadding,liveFollowView=true,
             controlsPadding=PaddingValues(end=12.dp+safe.calculateRightPadding(direction),bottom=12.dp+safe.calculateBottomPadding()))
         Row(Modifier.align(if(landscape) Alignment.TopStart else Alignment.TopCenter)
             .then(if(landscape) Modifier.width(340.dp) else Modifier.fillMaxWidth())
@@ -101,6 +101,13 @@ fun FullscreenNavigationScreen(state: TurnAppState, actions: com.turn.fieldtest.
                         NavigationViewOrientation.LANDSCAPE -> "Landscape"
                     }) })
             }
+            if (state.liveRunning) FilterChip(
+                selected = state.navigationTiltEnabled,
+                onClick = { state.navigationTiltEnabled = !state.navigationTiltEnabled },
+                colors = FilterChipDefaults.filterChipColors(containerColor = TurnColors.current.raised.copy(alpha = 0.96f)),
+                shape = CircleShape,
+                label = { Text("3D map") },
+            )
         }
         state.arrival?.let { arrival ->
             com.turn.fieldtest.ui.components.PremiumCard(Modifier.align(if (landscape) Alignment.BottomStart else Alignment.BottomCenter)

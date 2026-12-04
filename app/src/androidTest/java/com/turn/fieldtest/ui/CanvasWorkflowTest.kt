@@ -1,6 +1,8 @@
 package com.turn.fieldtest.ui
 
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -19,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.turn.fieldtest.ui.screens.NavigationMap
+import com.turn.fieldtest.ui.theme.TurnBlue
 import com.turn.fieldtest.ui.theme.TurnTheme
 
 /** UI-only fixtures. No synthetic radio, movement or AR evidence is passed to the real runtime. */
@@ -361,6 +364,43 @@ class CanvasWorkflowTest {
             assertNotNull(tapped);assertEquals(6f,tapped!!.x,.05f);assertEquals(3f,tapped!!.y,.05f)
             assertEquals(Offset(6f,3f),state.realLivePosition)
         }
+    }
+
+    @Test fun liveFollowKeepsPositionAtItsAnchorWhenTiltedAndAfterRecenter() {
+        val state = fixture().apply {
+            liveRunning = true
+            realLiveInitialized = true
+            realHeadingAligned = true
+            realLiveHeadingDegrees = 0.0
+            realLivePosition = Offset(10f, 10f)
+        }
+        compose.setContent {
+            TurnTheme {
+                NavigationMap(state, Modifier.fillMaxSize(), showPosition = true, liveFollowView = true)
+            }
+        }
+        val map = compose.onNodeWithContentDescription("Floor map")
+        compose.onNodeWithContentDescription("Following my position").assertExists()
+        compose.runOnIdle {
+            assertEquals(-90f, state.navigationCameraRotation, 0.1f)
+            state.navigationTiltEnabled = true
+            state.realLivePosition = Offset(13f, 10f)
+        }
+        // The camera anchors the rendered dot while it glides to the new fused fix.
+        compose.mainClock.advanceTimeBy(600)
+        map.performTouchInput { swipe(center, center + Offset(100f, 0f)) }
+        compose.onNodeWithContentDescription("Center on my position").performClick()
+        compose.onNodeWithContentDescription("Following my position").assertExists()
+        // Find the solid dot in the rendered map so system bars do not affect the tap.
+        val pixels = map.captureToImage().toPixelMap()
+        val centreX = pixels.width / 2
+        val halfDot = with(compose.density) { 4.dp.roundToPx() }
+        val blue = TurnBlue.toArgb()
+        val dotRows = ((pixels.height * 0.64f).toInt()..(pixels.height * 0.75f).toInt()).filter { y ->
+            pixels[centreX - halfDot, y].toArgb() == blue && pixels[centreX + halfDot, y].toArgb() == blue
+        }
+        assertTrue("The blue dot should be below the map centre", dotRows.isNotEmpty())
+        compose.runOnIdle { assertEquals(Offset(13f, 10f), state.realLivePosition) }
     }
 
     @Test fun draggingLiveMapAccumulatesMovementAndPausesFollowUntilRecentered() {

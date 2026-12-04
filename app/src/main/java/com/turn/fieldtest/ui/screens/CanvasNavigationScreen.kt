@@ -205,8 +205,10 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
     val canStart = !busy && !state.sessionLocked && !state.hasUnsavedMapChanges &&
         (if (selected == null && otherFloorPlace == null) positionOnly else destinationReady)
     // Screen directions as drawn on this map, converted to and from the map frame used for headings.
-    fun screenToMap(screenDegrees: Double) = (screenDegrees + 90.0 * state.mapQuarterTurns + 360.0) % 360.0
-    fun mapToScreen(mapDegrees: Double) = (mapDegrees - 90.0 * state.mapQuarterTurns + 360.0) % 360.0
+    fun cameraBearing() = 90.0 * state.mapQuarterTurns +
+        (if (state.liveRunning) state.navigationCameraRotation else 0f)
+    fun screenToMap(screenDegrees: Double) = ((screenDegrees + cameraBearing()) % 360.0 + 360.0) % 360.0
+    fun mapToScreen(mapDegrees: Double) = ((mapDegrees - cameraBearing()) % 360.0 + 360.0) % 360.0
     fun openStart() { startQuery = ""; sheet = "start" }
     fun openDestinations(withCategory: String? = null) { query = ""; category = withCategory; sheet = "destinations" }
     fun openDirection() {
@@ -310,7 +312,8 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
         val noticeShown = state.liveRunning && (state.pickingHere || state.liveOffMap || state.floorLinkNotice != null || state.viewingFloorId != null)
         val topInset = if (live) (if (floorBanner || connectorBanner != null || noticeShown) 168.dp else 104.dp) else if (state.pickingStart || state.pickingHeading) 76.dp else 124.dp
         val mapInsets = if (landscape) PaddingValues(start = cardWidth + 16.dp, top = topInset, end = 8.dp, bottom = 8.dp)
-            else PaddingValues(top = topInset, bottom = cardHeight + 8.dp, start = 8.dp, end = 8.dp)
+            else PaddingValues(top = topInset, bottom = (if (state.liveRunning) visibleCardHeight else cardHeight) + 8.dp,
+                start = 8.dp, end = 8.dp)
         NavigationMap(state, Modifier.fillMaxSize().backdropSource(backdrop), showPosition = true, showGraph = state.debugOverlays,
             showReferences = state.pickingStart, viewportPadding = mapInsets, compactControls = true,
             previewRoute = if(!state.liveRunning) (routePreview?.points ?: crossRoute?.let { floorLeg(it, state.activeProject?.floorId) }?.points)
@@ -318,6 +321,7 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
             focusDestination = !state.pickingStart && !state.pickingHeading,
             controlsPadding = if (landscape) PaddingValues(12.dp) else PaddingValues(end = 12.dp, bottom = visibleCardHeight + 16.dp),
             rotateToFit = true, roomLabels = true,
+            liveFollowView = true, holdCameraBearing = state.pickingHeading || state.pickingHere || sheet == "direction",
             onDestinationTapped = if (state.pickingStart || state.pickingHeading || state.pickingHere) null else actions.onDestinationSelected,
             onTap = { point, _ ->
                 when {
@@ -625,6 +629,11 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
                     }
                     TextButton(onClick = { sheet = null; state.navigationFullscreen = true }) { Icon(Icons.Outlined.Fullscreen, null); Text("Full screen map") }
                     if (state.liveRunning) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("3D map view", Modifier.weight(1f))
+                            Switch(state.navigationTiltEnabled, { state.navigationTiltEnabled = it },
+                                modifier = Modifier.semantics { contentDescription = "3D map view" })
+                        }
                         val wait = (((state.realWifiNextPermittedRequestEpochMillis ?: 0L) - now + 999) / 1000).coerceAtLeast(0)
                         OutlinedButton(onClick = actions.onRealLiveScanRequested, enabled = wait == 0L && !busy, modifier = Modifier.fillMaxWidth()) {
                             Text(if (wait > 0) "Fresh Wi-Fi available in ${wait}s" else "Request fresh Wi-Fi fix")
