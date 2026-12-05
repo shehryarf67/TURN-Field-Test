@@ -19,6 +19,16 @@ internal enum class HitSource(val savedName: String, val approximate: Boolean = 
 internal object SurfaceHits {
     private val distanceRange = 0.2..8.0
     const val PLANE_MARGIN = 0.3
+    /** A floor hit this close to floor height may stand in for a wall point at the wall's foot. */
+    const val FLOOR_SEAM_METRES = 0.15
+
+    /** Surface type from the Y component of a hit's normal: near 0 is a wall, near ±1 a floor or ceiling. */
+    fun surfaceFromNormalY(normalY: Double): Surface = when {
+        !normalY.isFinite() -> Surface.UNKNOWN
+        abs(normalY) <= 0.35 -> Surface.VERTICAL
+        abs(normalY) >= 0.85 -> Surface.HORIZONTAL
+        else -> Surface.UNKNOWN
+    }
 
     enum class Surface { VERTICAL, HORIZONTAL, UNKNOWN }
     data class Candidate<out T>(
@@ -36,7 +46,9 @@ internal object SurfaceHits {
             HiddenCorners.acceptsHitHeight(hit.point.y - floorY, tool)
 
         fun matchesTool(hit: Candidate<T>) = when (tool) {
-            "WALL_CORNER" -> hit.surface == Surface.VERTICAL
+            // A wall face, or the floor right at the wall's foot (the skirting line): in plan both lie on the wall line.
+            "WALL_CORNER" -> hit.surface == Surface.VERTICAL ||
+                (hit.surface == Surface.HORIZONTAL && abs(hit.point.y - floorY) <= FLOOR_SEAM_METRES)
             "ABOVE_CORNER" -> hit.point.y - floorY > HiddenCorners.ELEVATED_HIT_METRES
             else -> true
         }

@@ -411,7 +411,8 @@ private fun CornersStep(vm: WalkMapperViewModel, doc: ScanDocument, camera: ArSc
         else "Tap the corners in order from wherever you have a clear view. Use Above corner or Corner behind furniture when the floor corner is hidden.",
         "The corners make the room's outline on the map.",
         "Go round the room in one direction. If furniture covers the bottom of a corner, aim at the wall or ceiling straight above it — TURN drops the point down to the floor. " +
-            "If a wardrobe or sofa hides the whole corner, choose 'Corner behind furniture' and tap along the two walls instead. " +
+            "If a wardrobe or sofa hides the whole corner, choose 'Corner behind furniture' and tap 2 or more points along each of the two walls — " +
+                "on the wall, or on the floor right where it meets the wall (the skirting line), on either side of the furniture. " +
             "Walking into another room? Mark the doorway with 'Doorway', then tap 'Next room'. When every room on this floor is done, tap 'Finish floor'.")
     Row(verticalAlignment = UiAlignment.CenterVertically) {
         Column(Modifier.weight(1f)) {

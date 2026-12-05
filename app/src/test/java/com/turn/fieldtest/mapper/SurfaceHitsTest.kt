@@ -31,10 +31,30 @@ class SurfaceHitsTest {
         val floor = hit(HitSource.PLANE, 2.0, 0.0, SurfaceHits.Surface.HORIZONTAL)
         val wall = hit(HitSource.FEATURE, 1.7, 1.4, SurfaceHits.Surface.VERTICAL)
         assertEquals(wall, SurfaceHits.select(listOf(floor, wall), 0.0, "WALL_CORNER").hit)
-        assertEquals(SurfaceHits.Failure.NO_WALL_FACE, SurfaceHits.select(listOf(floor), 0.0, "WALL_CORNER") {
+        // A raised horizontal surface (a table or bed top) is not a wall point, and the wall behind it is not used either.
+        val tableTop = hit(HitSource.PLANE, 2.0, 0.6, SurfaceHits.Surface.HORIZONTAL)
+        assertEquals(SurfaceHits.Failure.NO_WALL_FACE, SurfaceHits.select(listOf(tableTop), 0.0, "WALL_CORNER") {
             listOf(wall.copy(distance = 2.8, source = HitSource.EXTENDED_PLANE))
         }.failure)
         assertEquals(wall, SurfaceHits.select(listOf(hit(HitSource.DEPTH, 1.65), wall), 0.0, "WALL_CORNER").hit)
+    }
+
+    @Test fun twoWallToolAcceptsTheFloorAtTheWallsFoot() {
+        val seam = hit(HitSource.DEPTH, 2.0, 0.05, SurfaceHits.Surface.HORIZONTAL)
+        assertEquals(seam, SurfaceHits.select(listOf(seam), 0.0, "WALL_CORNER").hit)
+        val raised = hit(HitSource.DEPTH, 2.0, 0.25, SurfaceHits.Surface.HORIZONTAL)
+        assertEquals(SurfaceHits.Failure.NO_WALL_FACE, SurfaceHits.select(listOf(raised), 0.0, "WALL_CORNER").failure)
+    }
+
+    @Test fun depthAndFeatureNormalsClassifyWallsAndFloors() {
+        assertEquals(SurfaceHits.Surface.VERTICAL, SurfaceHits.surfaceFromNormalY(0.1))
+        assertEquals(SurfaceHits.Surface.HORIZONTAL, SurfaceHits.surfaceFromNormalY(0.97))
+        assertEquals(SurfaceHits.Surface.HORIZONTAL, SurfaceHits.surfaceFromNormalY(-0.95))
+        assertEquals(SurfaceHits.Surface.UNKNOWN, SurfaceHits.surfaceFromNormalY(0.6))
+        assertEquals(SurfaceHits.Surface.UNKNOWN, SurfaceHits.surfaceFromNormalY(Double.NaN))
+        // A depth hit on a plain wall now counts as a wall point for the two-wall tool.
+        val depthWall = hit(HitSource.DEPTH, 1.8, 1.2, SurfaceHits.surfaceFromNormalY(0.05))
+        assertEquals(depthWall, SurfaceHits.select(listOf(depthWall), 0.0, "WALL_CORNER").hit)
     }
 
     @Test fun limitsApplyToDirectAndFallbackHits() {

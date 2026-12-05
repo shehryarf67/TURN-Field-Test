@@ -33,8 +33,9 @@ internal fun Frame.surfaceHit(
         } ?: return@mapNotNull null
         val surface = when (trackable) {
             is Plane -> if (trackable.type == Plane.Type.VERTICAL) SurfaceHits.Surface.VERTICAL else SurfaceHits.Surface.HORIZONTAL
-            is Point -> if (abs(hit.hitPose.getTransformedAxis(1, 1f)[1]) <= 0.35f) SurfaceHits.Surface.VERTICAL
-                else SurfaceHits.Surface.UNKNOWN
+            // Depth hits carry a surface normal too: without this, every depth hit on a plain wall (where ARCore rarely
+            // finds a wall plane) was "unknown" and the two-wall tool rejected it.
+            is Point, is DepthPoint -> SurfaceHits.surfaceFromNormalY(hit.hitPose.getTransformedAxis(1, 1f)[1].toDouble())
             else -> SurfaceHits.Surface.UNKNOWN
         }
         SurfaceHits.Candidate(hit.hitPose.v(), hit.distance.toDouble(), source, hit, surface)
