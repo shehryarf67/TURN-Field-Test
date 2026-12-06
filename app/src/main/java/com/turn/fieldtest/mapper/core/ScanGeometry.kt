@@ -165,7 +165,7 @@ object ScanGeometry {
             while(changed) { changed=false; doc.doors.filter { it.walkable && it.roomIds.any(reached::contains) }.forEach {
                 if(reached.addAll(it.roomIds)) changed=true
             } }
-            if(reached.size<doc.rooms.size) add(ScanIssue("Some rooms are disconnected — mark the doorway between them and tick both rooms"))
+            if(reached.size<doc.rooms.size) add(ScanIssue("Some rooms are disconnected — mark the doorway between them, then tap 'Square up and join rooms' (or tick both rooms under Advanced)"))
         }
     }
 

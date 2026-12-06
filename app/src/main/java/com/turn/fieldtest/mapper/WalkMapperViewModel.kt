@@ -58,7 +58,7 @@ class WalkMapperViewModel @JvmOverloads constructor(app: Application,state: Save
         if(busy) return
         val before=doc ?: return
         runCatching {
-            val after=change(before).copy(updatedAt=System.currentTimeMillis(),status="DRAFT")
+            val after=PlanTidy.reattachDoors(change(before)).copy(updatedAt=System.currentTimeMillis(),status="DRAFT")
             val positions=after.points().map {it.p}+after.walls.flatMap {listOf(it.a,it.b)}+after.doors.flatMap {listOf(it.a,it.b)}
             require(positions.all {it.finite && abs(it.x)<=1000 && abs(it.y)<=1000}) {"That would put points more than 1 km away — check the numbers you entered"}
             if(undo) { history.addLast(before.copy(poses=emptyList())); while(history.size>32) history.removeFirst() }
@@ -255,11 +255,13 @@ class WalkMapperViewModel @JvmOverloads constructor(app: Application,state: Save
                     val wall=ScanWall(a=a,b=point,source="GUIDED_$source",segmentId=segment,status="CONFIRMED",endpointSources=sources)
                     update { it.copy(walls=it.walls+wall) }; selectedWallId=wall.id
                 } else {
-                    val w=doc!!.allWalls().firstOrNull { it.id==selectedWallId }
-                    if(w==null) { status="First tap the wall with the doorway on the map, then mark both sides of the opening"; return }
-                    if(a.distance(ScanGeometry.projection(a,w.a,w.b))>doc!!.thresholds.doorToleranceMetres || point.distance(ScanGeometry.projection(point,w.a,w.b))>doc!!.thresholds.doorToleranceMetres) { status="Those points are too far from the chosen wall — tap both sides of the opening on that wall"; return }
-                    val door=ScanDoor(wallId=w.id,a=ScanGeometry.projection(a,w.a,w.b),b=ScanGeometry.projection(point,w.a,w.b),roomIds=listOf(r.id),endpointSources=sources)
-                    update { it.copy(doors=it.doors+door) }
+                    // The doorway finds its own wall: the nearest room outline edge (finished or not) or added wall under both taps.
+                    val found=PlanTidy.attachDoor(doc!!,a,point,r.id,selectedWallId)
+                    if(found==null) { status="No room outline near those two taps. Mark the room's corners first, then tap the floor at each side of the opening, right on the line between the corners."; return }
+                    val width=found.a.distance(found.b)
+                    if(width !in 0.45..3.0) { status="That opening is %.2f m wide — a doorway must be 0.45–3 m. Tap the two sides of the opening again.".format(width); return }
+                    update { it.copy(doors=it.doors+found.copy(endpointSources=sources)) }
+                    if(found.roomIds.size<2 && doc!!.rooms.size>1) { status="Doorway added. To connect it to the room on the other side, tap 'Square up and join rooms' when you check the outline."; return }
                 }
                 status=if(tool=="WALL") "Wall added" else "Doorway added"
             }
@@ -296,6 +298,29 @@ class WalkMapperViewModel @JvmOverloads constructor(app: Application,state: Save
         val points=d.points().associateBy { it.id }; val current=points.getValue(m.pointA).p.distance(points.getValue(m.pointB).p)
         val scale=m.measured/current; require(scale in 0.5..2.0) { "That would change the map size by more than 2× — check you typed metres, or map the room again" }
         d.transformed(Alignment(scale=scale)).copy(measurements=d.measurements.map { if(it.id==id) it.copy(scaleApplied=scale) else it })
+    }
+    /** Straightens and squares the rooms and joins neighbouring rooms' walls (see [PlanTidy.tidy]). Undo restores the old shape. */
+    fun tidyPlan() {
+        var summary: String?=null
+        update { d -> PlanTidy.tidy(d).also { r ->
+            summary=if(r.squaredRooms==0 && r.joinedWalls==0 && abs(r.turnedDegrees)<0.5) "The plan is already square"
+                else "Squared ${r.squaredRooms} ${if(r.squaredRooms==1) "room" else "rooms"}"+
+                    (if(r.joinedWalls>0) ", joined ${r.joinedWalls} shared ${if(r.joinedWalls==1) "wall" else "walls"}" else "")+
+                    ". Check the shape — Undo puts it back."
+        }.doc }
+        summary?.let { status=it }
+    }
+    /** Sets squared walls to the lengths measured with a tape (see [PlanTidy.applyTapeLengths]). */
+    fun applyTapeLengths() {
+        var summary: String?=null
+        update { d -> PlanTidy.applyTapeLengths(d).also { r ->
+            summary=when {
+                r.applied==0 -> "No wall could be set. Tap 'Square up and join rooms' first, and measure walls between two neighbouring corners."
+                r.skipped==0 -> "Set ${r.applied} ${if(r.applied==1) "wall" else "walls"} to your tape lengths"
+                else -> "Set ${r.applied} ${if(r.applied==1) "wall" else "walls"} to your tape lengths; ${r.skipped} skipped (not two neighbouring corners of a squared wall)"
+            }
+        }.doc }
+        summary?.let { status=it }
     }
     fun rotate(degrees: Double)=update { require(degrees.isFinite()); it.transformed(Alignment(radians=Math.toRadians(degrees))) }
     fun transformSection(segment: String,t: Alignment)=update { d ->

@@ -493,8 +493,7 @@ private fun ToolPicker(vm: WalkMapperViewModel) {
     val hint = when (vm.tool) {
         "ABOVE_CORNER" -> "Aim directly above the floor corner at the vertical seam or the ceiling corner."
         "WALL_CORNER" -> null
-        "DOOR" -> "Doorway: first tap Show map and tap the wall that has the doorway. Then go back to the camera and mark each side of the opening. " +
-            if (vm.selectedWallId == null) "No wall chosen yet." else "Wall chosen."
+        "DOOR" -> "Doorway: mark this room's corners first. Then tap the floor at each side of the opening, on the line of the wall. TURN finds the wall itself."
         "WALL" -> "Wall: mark both ends of an inside wall that isn't part of a room outline."
         "ENTRANCE" -> "Entrance corner: a corner of the outline at the edge of an entrance. It's part of the room outline; doorways are still marked with Doorway."
         "BOUNDARY" -> "Open-side corner: a corner where the room has no wall (for example where it opens into another space). It's part of the room outline."
@@ -543,6 +542,12 @@ private fun ReviewStep(vm: WalkMapperViewModel, doc: ScanDocument, onBack: () ->
             }
         }
     }
+    if (doc.rooms.any { it.corners.size >= 3 }) {
+        Text("Walls look slanted, or rooms don't line up? Square up turns the plan straight, makes nearly-square corners exactly 90°, and joins walls that neighbouring rooms share, so doorways connect them.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        OutlinedButton(onClick = vm::tidyPlan, enabled = !vm.busy, modifier = Modifier.fillMaxWidth()) { Text("Square up and join rooms") }
+        TextButton(onClick = vm::undo, enabled = !vm.busy) { Text("Undo") }
+    }
     val bigButton = Modifier.fillMaxWidth().heightIn(min = 52.dp)
     val unfinished = doc.rooms.firstOrNull { !it.confirmed }
     when {
@@ -589,6 +594,11 @@ private fun MeasureStep(vm: WalkMapperViewModel, doc: ScanDocument, onBack: () -
             Text("$pair: you measured %.2f m, the map says %.2f m (%.0f %% off) %s".format(m.measured, now, 100 * error / m.measured, if (ok) "✓ good" else "✗ too far off"),
                 style = MaterialTheme.typography.bodyMedium, color = if (ok) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error)
         }
+    }
+    if (doc.measurements.any { it.purpose == "VALIDATION" }) {
+        Text("Trust your tape more than the camera? Set each measured wall to its tape length. Works on squared rooms, for walls between two neighbouring corners.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        OutlinedButton(onClick = vm::applyTapeLengths, enabled = !vm.busy, modifier = Modifier.fillMaxWidth()) { Text("Set walls to my tape lengths") }
     }
     AdvancedSection(title = "Fix the map size", subtitle = "Only if the whole map is consistently too big or too small") {
         Row(verticalAlignment = UiAlignment.CenterVertically) {
