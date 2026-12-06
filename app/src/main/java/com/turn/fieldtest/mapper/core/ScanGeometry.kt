@@ -187,12 +187,18 @@ object ScanGeometry {
             ?: throw IllegalArgumentException("Room too narrow: choose a manual safe navigation node")
     }
 
-    fun generate(original: ScanDocument, floorId: String): GeneratedScan {
+    /** The shift used by [generate]: [keep] when everything still fits inside it (so saved coordinates stay put), else a fresh one. */
+    fun chooseTransform(points: List<P2>, keep: Alignment?): Alignment {
+        if(keep != null) { val moved=points.map { keep.apply(it) }; if(moved.all { it.x>=0.05 && it.y>=0.05 }) return keep }
+        return Alignment(tx=0.25-points.minOf { it.x },ty=0.25-points.minOf { it.y })
+    }
+
+    fun generate(original: ScanDocument, floorId: String, keep: Alignment? = null): GeneratedScan {
         val errors=issues(original).filter { it.blocking }; require(errors.isEmpty()) { errors.joinToString("; ") { it.message } }
         val points=original.points().map { it.p }+original.allWalls().flatMap { listOf(it.a,it.b) }
-        val minX=points.minOf { it.x }; val minY=points.minOf { it.y }
-        val t=Alignment(tx=0.25-minX,ty=0.25-minY)
-        val doc=original.transformed(t); val width=points.maxOf { it.x }-minX+0.5; val height=points.maxOf { it.y }-minY+0.5
+        val t=chooseTransform(points,keep)
+        val moved=points.map { t.apply(it) }
+        val doc=original.transformed(t); val width=moved.maxOf { it.x }+0.25; val height=moved.maxOf { it.y }+0.25
         require(width in 0.5..1000.0 && height in 0.5..1000.0) { "Map dimensions must be below 1000 m" }
         val polygons=doc.rooms.map { MetricPolygon(it.corners.map { p->p.p.metric() }) }
         val floor=MapFloor(floorId,polygons,collisionWalls(doc).map { WallSegment(it.id,it.a.metric(),it.b.metric()) })

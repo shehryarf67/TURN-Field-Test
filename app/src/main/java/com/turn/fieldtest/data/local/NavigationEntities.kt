@@ -36,6 +36,8 @@ interface NavigationDao {
     @Upsert suspend fun saveEdges(edges: List<NavigationEdgeEntity>)
     @Upsert suspend fun saveDestinations(points: List<PointOfInterestEntity>)
     @Query("DELETE FROM navigation_edges WHERE floorId = :floorId") suspend fun clearEdges(floorId: String)
+    @Query("DELETE FROM navigation_nodes WHERE floorId = :floorId") suspend fun clearNodes(floorId: String)
+    @Query("DELETE FROM points_of_interest WHERE floorId = :floorId AND id LIKE :prefix || '%'") suspend fun clearDestinationsWithPrefix(floorId: String, prefix: String)
     @Query("DELETE FROM navigation_nodes WHERE floorId = :floorId AND id NOT IN (:keepIds)") suspend fun removeNodes(floorId: String, keepIds: List<String>)
     @Query("DELETE FROM points_of_interest WHERE floorId = :floorId AND id NOT IN (:keepIds)") suspend fun removeDestinations(floorId: String, keepIds: List<String>)
 }

@@ -587,6 +587,7 @@ internal fun FloorPickMap(saved: SavedFloorMap, marker: MetricPoint?, connectors
     val regions = remember(saved) { saved.regions.filter { it.enabled }.mapNotNull { runCatching { decodePolygon(it.polygonJson) }.getOrNull() } }
     val rooms = remember(saved) { runCatching { saved.destinationAreas() }.getOrDefault(emptyList()) }
     val landings = remember(saved) { saved.points.mapNotNull { p -> StairLandingMatcher.landingNumber(p.name)?.let { it to MetricPoint(p.xMetres, p.yMetres) } } }
+    val stairwells = remember(saved) { saved.destinations.filter { it.kind.equals("STAIRS", ignoreCase = true) }.map { MetricPoint(it.xMetres, it.yMetres) } }
     val links = connectors.mapNotNull { c -> when (saved.floor.id) {
         c.entity.fromFloorId -> c.kind.badge to MetricPoint(c.entity.fromXMetres, c.entity.fromYMetres)
         c.entity.toFloorId -> c.kind.badge to MetricPoint(c.entity.toXMetres, c.entity.toYMetres)
@@ -605,7 +606,9 @@ internal fun FloorPickMap(saved: SavedFloorMap, marker: MetricPoint?, connectors
             val s = scale(); if (s <= 0f) return@detectTapGestures
             val o = origin()
             val p = MetricPoint(((tap.x - o.x) / s).toDouble(), h - ((tap.y - o.y) / s).toDouble())
-            if (p.x in 0.0..w && p.y in 0.0..h) pick(p)
+            // A tap near a mapped stairwell lands exactly on it, so both floors line up on the same spot.
+            val snapped = stairwells.filter { it.distanceTo(p) <= 1.5 }.minByOrNull { it.distanceTo(p) } ?: p
+            if (p.x in 0.0..w && p.y in 0.0..h) pick(snapped)
         }
     }) {
         size = this.size
@@ -625,6 +628,7 @@ internal fun FloorPickMap(saved: SavedFloorMap, marker: MetricPoint?, connectors
             drawContext.canvas.nativeCanvas.drawText(label, q.x, q.y + 3.5f * density, text)
         }
         landings.forEach { (n, p) -> badge(p, n.toString(), TurnAmber) }
+        stairwells.forEach { badge(it, "S", TurnAmber) }
         links.forEach { (b, p) -> badge(p, b, TurnMint) }
         numbered.forEachIndexed { i, p -> badge(p, (i + 1).toString(), palette.primary) }
         marker?.let { val q = project(it); drawCircle(Color.White, 11f * density, q); drawCircle(palette.primary, 8f * density, q)

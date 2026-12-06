@@ -50,6 +50,9 @@ interface FloorPlanDao {
     @Query("SELECT * FROM floors WHERE venueId = :venueId ORDER BY levelNumber")
     fun observeFloors(venueId: String): Flow<List<FloorEntity>>
 
+    @Query("SELECT (SELECT COUNT(*) FROM wall_segments WHERE floorId = :floorId) + (SELECT COUNT(*) FROM walkable_regions WHERE floorId = :floorId) + (SELECT COUNT(*) FROM points_of_interest WHERE floorId = :floorId) + (SELECT COUNT(*) FROM navigation_nodes WHERE floorId = :floorId) + (SELECT COUNT(*) FROM floor_plan_assets WHERE floorId = :floorId) + (SELECT COUNT(*) FROM reference_points WHERE floorId = :floorId) + (SELECT COUNT(*) FROM qr_anchors WHERE floorId = :floorId) + (SELECT COUNT(*) FROM survey_sessions WHERE floorId = :floorId)")
+    suspend fun contentCount(floorId: String): Int
+
     @Query("SELECT * FROM floors WHERE id = :floorId")
     suspend fun getFloor(floorId: String): FloorEntity?
 
@@ -70,6 +73,34 @@ interface FloorPlanDao {
 
     @Query("DELETE FROM floor_plan_assets WHERE floorId = :floorId")
     suspend fun deleteAssetForFloor(floorId: String)
+
+    @Query("DELETE FROM wall_segments WHERE floorId = :floorId")
+    suspend fun deleteWallsForFloor(floorId: String)
+
+    @Query("DELETE FROM walkable_regions WHERE floorId = :floorId")
+    suspend fun deleteRegionsForFloor(floorId: String)
+
+    /** Used when a republished floor's map moved: keeps saved points over the same spots on the walls. */
+    @Query("UPDATE reference_points SET xMetres = xMetres + :dx, yMetres = yMetres + :dy WHERE floorId = :floorId")
+    suspend fun shiftReferencePoints(floorId: String, dx: Double, dy: Double)
+
+    @Query("UPDATE qr_anchors SET xMetres = xMetres + :dx, yMetres = yMetres + :dy WHERE floorId = :floorId")
+    suspend fun shiftQrAnchors(floorId: String, dx: Double, dy: Double)
+
+    @Query("UPDATE test_checkpoints SET xMetres = xMetres + :dx, yMetres = yMetres + :dy WHERE floorId = :floorId")
+    suspend fun shiftCheckpoints(floorId: String, dx: Double, dy: Double)
+
+    @Query("UPDATE vertical_transitions SET fromXMetres = fromXMetres + :dx, fromYMetres = fromYMetres + :dy WHERE fromFloorId = :floorId")
+    suspend fun shiftTransitionStarts(floorId: String, dx: Double, dy: Double)
+
+    @Query("UPDATE vertical_transitions SET toXMetres = toXMetres + :dx, toYMetres = toYMetres + :dy WHERE toFloorId = :floorId")
+    suspend fun shiftTransitionEnds(floorId: String, dx: Double, dy: Double)
+
+    @Query("UPDATE floors SET frameAlignmentJson = NULL WHERE id = :floorId")
+    suspend fun clearFrameAlignment(floorId: String)
+
+    @Query("SELECT * FROM floors WHERE frameAlignmentJson IS NOT NULL")
+    suspend fun floorsWithAlignment(): List<FloorEntity>
 
     @Query("SELECT * FROM walkable_regions WHERE floorId = :floorId ORDER BY name COLLATE NOCASE")
     fun observeWalkableRegions(floorId: String): Flow<List<WalkableRegionEntity>>

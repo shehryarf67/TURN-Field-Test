@@ -49,7 +49,9 @@ fun scanId() = UUID.randomUUID().toString()
     /** This point (and the wall points it was inferred from) moved by [t]. */
     fun moved(t: Alignment) = copy(p=t.apply(p), inference=inference?.let { i -> i.copy(wallA=i.wallA.map(t::apply), wallB=i.wallB.map(t::apply)) })
 }
-@Serializable data class ScanRoom(val id: String = scanId(), val name: String, val corners: List<ScanPoint> = emptyList(), val confirmed: Boolean = false)
+@Serializable data class ScanRoom(val id: String = scanId(), val name: String, val corners: List<ScanPoint> = emptyList(), val confirmed: Boolean = false,
+    /** A [com.turn.fieldtest.core.RoomType] name; "ROOM" for rooms mapped before types existed. */
+    val type: String = "ROOM")
 @Serializable data class ScanWall(val id: String = scanId(), val a: P2, val b: P2, val source: String,
     val segmentId: String, val observations: Int = 1, val confidence: Double = 0.5, val height: Double = 0.0,
     val lastTimestamp: Long = 0, val status: String = "CANDIDATE", val endpointSources: List<String> = emptyList())
@@ -75,7 +77,9 @@ fun scanId() = UUID.randomUUID().toString()
     val publishedFloorId: String? = null, val publicationTransform: Alignment? = null,
     val status: String = "DRAFT", val updatedAt: Long = 0,
     val coordinateSystem: String = "METRES_X_RIGHT_Y_UP_OPERATOR_FORWARD",
-    val publicationIssues: List<String> = emptyList(), val publishedVenueId: String? = null) {
+    val publicationIssues: List<String> = emptyList(), val publishedVenueId: String? = null,
+    /** Building name to publish under; null keeps the current one (or a default for a new building). */
+    val buildingName: String? = null) {
     fun points() = rooms.flatMap { it.corners }
     /** Removes a tape measurement. A size fix it already applied stays applied; only the record goes. */
     fun withoutMeasurement(id: String): ScanDocument = copy(measurements=measurements.filterNot {it.id==id})

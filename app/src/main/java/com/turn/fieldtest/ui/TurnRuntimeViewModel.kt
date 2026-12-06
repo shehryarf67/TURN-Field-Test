@@ -584,6 +584,16 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    fun renameBuilding(venueId: String, name: String) {
+        if (appState.mode != DataMode.REAL_DEVICE || appState.projectBusy) return
+        viewModelScope.launch {
+            try {
+                projects.renameBuilding(venueId, name, System.currentTimeMillis())
+                appState.projectStatus = "Building renamed to ${name.trim()}"
+            } catch (error: Exception) { appState.projectStatus = "Could not rename the building: ${error.message}" }
+        }
+    }
+
     fun moveArFloor(source: ProjectContext, targetVenue: String, floorName: String, level: Int) {
         if (appState.mode != DataMode.REAL_DEVICE || !projectChangeAllowed() || appState.floorLinksBusy) return
         appState.projectBusy = true
@@ -3554,7 +3564,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         val dao = app.database.navigationDao()
         return appState.projects.filter { it.venueId == venueId }.flatMap { floor ->
             val connected = dao.nodes(floor.floorId).mapNotNull { it.poiId }.toSet()
-            dao.destinations(floor.floorId).map { BuildingPlace(it.id, it.name, floor.floorId, floor.floorName, floor.floorLevel, it.id in connected) }
+            dao.destinations(floor.floorId).map { BuildingPlace(it.id, it.name, floor.floorId, floor.floorName, floor.floorLevel, it.id in connected, it.kind) }
         }
     }
 

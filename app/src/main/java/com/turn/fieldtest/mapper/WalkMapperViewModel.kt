@@ -34,6 +34,8 @@ class WalkMapperViewModel @JvmOverloads constructor(app: Application,state: Save
     var pendingEndpoint by mutableStateOf<ScanPoint?>(null); private set
     var availableDrafts by mutableStateOf<List<ScanDraftEntity>>(emptyList()); private set
     var draftRevision by mutableIntStateOf(0); private set
+    /** Current name of the building this map was already saved to (shown as a hint on the Save step). */
+    var savedBuildingName by mutableStateOf<String?>(null); private set
     val room get()=doc?.rooms?.firstOrNull { it.id==currentRoomId }
     val cameraMayStart get(): Boolean {
         val d=doc ?: return false; if(busy) return false; if(d.points().isEmpty()) return true
@@ -45,10 +47,12 @@ class WalkMapperViewModel @JvmOverloads constructor(app: Application,state: Save
             try {
                 val venue=requireNotNull(state.get<String>("venueId")); val floor=requireNotNull(state.get<String>("floorId"))
                 availableDrafts=repository.drafts(floor)
-                val saved=availableDrafts.firstOrNull()?.let { repository.load(it.id) }
+                var saved=availableDrafts.firstOrNull()?.let { repository.load(it.id) }
+                val continued=saved==null && repository.draftPublishedTo(floor)?.also { saved=it } != null
                 doc=saved?.afterReopen() ?: ScanDocument(venueId=venue,floorId=floor)
+                savedBuildingName=doc!!.publishedVenueId?.let { repository.venueName(it) }
                 currentRoomId=doc!!.rooms.lastOrNull()?.id.orEmpty()
-                status=if(saved==null) "Ready to start" else "Welcome back — your saved map is loaded"
+                status=if(continued) "Your saved map is open — add or fix rooms, doorways or stairs, then save again" else if(saved==null) "Ready to start" else "Welcome back — your saved map is loaded"
                 if(saved!=null) scheduleSave()
             } catch(e: Exception) { status="Couldn't open your saved map: ${e.message}" }
         }
@@ -202,8 +206,11 @@ class WalkMapperViewModel @JvmOverloads constructor(app: Application,state: Save
         saveStatus=if(saved) "Saved on this phone" else "Not saved yet"
         status=message
     }
-    fun addRoom(name: String) { require(name.isNotBlank()); val r=ScanRoom(name=name.trim().take(80)); update { it.copy(rooms=it.rooms+r) }; chooseRoom(r.id) }
+    fun addRoom(name: String, type: com.turn.fieldtest.core.RoomType = com.turn.fieldtest.core.RoomType.OTHER) { require(name.isNotBlank()); val r=ScanRoom(name=name.trim().take(80),type=type.name); update { it.copy(rooms=it.rooms+r) }; chooseRoom(r.id) }
     fun renameRoom(name: String) = update { it.copy(rooms=it.rooms.map { r->if(r.id==currentRoomId) r.copy(name=name.trim().take(80)) else r }) }
+    /** Sets what kind of room this is. The name only changes when it was left blank. */
+    fun setRoomType(type: com.turn.fieldtest.core.RoomType, id: String = currentRoomId) = update { it.copy(rooms=it.rooms.map { r->if(r.id==id) r.copy(type=type.name,name=r.name.ifBlank { type.label }) else r }) }
+    fun buildingName(value: String) = update(false) { it.copy(buildingName=value.take(120)) }
     fun finishRoom(id: String = currentRoomId) = update { d -> val r=d.rooms.firstOrNull { it.id==id } ?: error("Start a room first"); require(ScanGeometry.outlineError(r.corners.map { it.p })==null) { ScanGeometry.outlineError(r.corners.map { it.p }).orEmpty() }; d.copy(rooms=d.rooms.map { if(it.id==r.id) it.copy(confirmed=true) else it }) }
     fun measuredPoint(x: Double,y: Double) {
         require(x.isFinite() && y.isFinite() && abs(x)<1000 && abs(y)<1000) { "Enter distances in metres (less than 1000)" }
@@ -347,7 +354,7 @@ class WalkMapperViewModel @JvmOverloads constructor(app: Application,state: Save
     fun publish(done: (String)->Unit) {
         val value=doc ?: return; if(busy) return
         busy=true
-        viewModelScope.launch { try { writeMutex.withLock { saveJob?.cancel(); repository.save(value); val floor=repository.publish(value); doc=repository.load(value.id); status="Floor plan saved"; done(floor) } }
+        viewModelScope.launch { try { writeMutex.withLock { saveJob?.cancel(); repository.save(value); val floor=repository.publish(value); doc=repository.load(value.id); savedBuildingName=doc?.publishedVenueId?.let { repository.venueName(it) }; status="Floor plan saved"; done(floor) } }
             catch(e: Exception) { status="Couldn't save the floor plan: ${e.message}" } finally { busy=false } }
     }
     fun cameraStarted(id: String) { clearHiddenCorner(); activeSegment=id; pendingEndpoint=null; floorDescription=""; arNotice=null; arStatus=ArStatus("Starting the camera…") }

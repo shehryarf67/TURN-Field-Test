@@ -17,6 +17,7 @@ import com.turn.fieldtest.core.WalkLeg
 /** One saved place of the building, as the destination search lists it. */
 data class BuildingPlace(
     val id: String, val name: String, val floorId: String, val floorName: String, val level: Int, val connected: Boolean,
+    val kind: String = "",
 )
 
 /** The places of one other floor in the destination search. */

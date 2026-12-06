@@ -96,7 +96,12 @@ class ConnectorRepository(private val database: TurnDatabase, private val projec
                 StairLandingMatcher.landingNumber(p.name)?.let { it to MetricPoint(p.xMetres, p.yMetres) }
             }.toMap())
         }
-        return StairLandingMatcher.suggest(landings, connectors(venueId).map { it.draft() })
+        val landingProposals = StairLandingMatcher.suggest(landings, connectors(venueId).map { it.draft() })
+        val stairwells = venueFloors.map { f ->
+            FloorStairs(f.id, f.levelNumber, database.navigationDao().destinations(f.id)
+                .filter { it.kind.equals(RoomType.STAIRS.name, ignoreCase = true) }.map { it.name to MetricPoint(it.xMetres, it.yMetres) })
+        }
+        return landingProposals + StairwellMatcher.suggest(stairwells, connectors(venueId).map { it.draft() } + landingProposals)
     }
 
     /**

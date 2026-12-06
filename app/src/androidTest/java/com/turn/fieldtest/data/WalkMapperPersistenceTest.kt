@@ -104,6 +104,22 @@ class WalkMapperPersistenceTest {
         assertEquals(files,dir.listFiles()?.map {it.name}?.toSet().orEmpty())
         assertEquals("DRAFT",repository.load("scan")!!.status)
     }
+    @Test fun savingAgainUpdatesTheSameFloorInPlaceWithoutDuplicatingTheBuilding()=runBlocking {
+        val database=open(); seed(database); val repository=ScanRepository(database,context)
+        val first=repository.publish(document()); val saved=repository.load("scan")!!
+        assertEquals(2,database.navigationDao().destinations(first).size)
+        val bigger=saved.copy(rooms=saved.rooms+ScanRoom("kitchen","Kitchen",listOf(P2(8.0,0.0),P2(12.0,0.0),P2(12.0,4.0),P2(8.0,4.0)).mapIndexed {i,p->ScanPoint("kitchen:$i",p,"MEASURED","s")},true,type="KITCHEN"),
+            doors=saved.doors+ScanDoor("door2","corridor:1",P2(8.0,1.5),P2(8.0,2.5),listOf("corridor","kitchen")),buildingName="Our flat")
+        val second=repository.publish(bigger); val after=repository.load("scan")!!
+        assertEquals(first,second); assertEquals(saved.publishedVenueId,after.publishedVenueId)
+        val built=ProjectRepository(database).load(ProjectContext(after.publishedVenueId!!,second)); images.add(File(Uri.parse(built.asset!!.contentUri).path!!))
+        assertEquals(3,built.destinations.size); assertEquals("KITCHEN",built.destinations.first { it.name=="Kitchen" }.kind)
+        assertEquals("Our flat",built.venue.name)
+        assertEquals(1,database.floorPlanDao().observeFloors(after.publishedVenueId!!).first().size)
+        assertEquals(saved.publicationTransform,after.publicationTransform)
+        assertEquals(1,File(context.filesDir,"walk-mapper").listFiles { f->f.name.startsWith(first) }.orEmpty().size)
+        assertTrue(database.backupDao().createExport(10).validationErrors().isEmpty())
+    }
     @Test fun repeatedPublicationCreatesIndependentFloorAndGraphIdentities()=runBlocking {
         val database=open(); seed(database); val repository=ScanRepository(database,context)
         val a=repository.publish(document()); val va=repository.load("scan")!!.publishedVenueId!!
@@ -122,8 +138,7 @@ class WalkMapperPersistenceTest {
         val projects=ProjectRepository(database)
         val ground=scans.publish(document().copy(id="ground-draft",name="Ground floor"))
         val groundVenue=scans.load("ground-draft")!!.publishedVenueId!!
-        val slot=projects.addFloor(groundVenue,"Upstairs",1,8)
-        val upstairs=scans.publish(document().copy(id="upstairs-draft",name="Upper floor",floorId=slot.floorId,venueId=slot.venueId))
+        val upstairs=scans.publish(document().copy(id="upstairs-draft",name="Upper floor"))
         val upperVenue=scans.load("upstairs-draft")!!.publishedVenueId!!
         val upperContext=ProjectContext(upperVenue,upstairs)
         val upper=projects.load(upperContext)
@@ -160,7 +175,7 @@ class WalkMapperPersistenceTest {
         assertEquals(groundVenue,after.surveySessions.single { it.id=="survey-upper" }.venueId)
         val restoredDraft=ScanRepository(reopened,context).load("upstairs-draft")!!
         assertEquals(groundVenue,restoredDraft.publishedVenueId)
-        assertEquals(upstairs,restoredDraft.floorId)
+        assertEquals("f",restoredDraft.floorId)
         assertEquals(document().rooms,restoredDraft.rooms)
         assertEquals(setOf(ground,upstairs),reopened.floorPlanDao().observeFloors(groundVenue).first().map { it.id }.toSet())
         val connector=ConnectorRepository(reopened).connectors(groundVenue).single()

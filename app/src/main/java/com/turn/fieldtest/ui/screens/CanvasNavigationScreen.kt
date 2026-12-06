@@ -66,6 +66,9 @@ import com.turn.fieldtest.ui.viewingFloorBannerText
 import com.turn.fieldtest.ui.floorTrackingOffRouteText
 import com.turn.fieldtest.ui.otherFloorPlaceGroups
 import com.turn.fieldtest.ui.model.TurnDestination
+import androidx.compose.ui.graphics.vector.ImageVector
+import com.turn.fieldtest.core.RoomType
+import com.turn.fieldtest.ui.components.icon
 import com.turn.fieldtest.ui.components.FrostedSurface
 import com.turn.fieldtest.ui.components.IconChip
 import com.turn.fieldtest.ui.components.PrimaryButton
@@ -91,14 +94,12 @@ internal const val IM_HERE = "I'm here"
 internal const val IM_HERE_PROMPT = "Tap where you are standing"
 internal const val OFF_MAP_NOTICE = "Off the map · dot held. Tap I'm here to set your position."
 
-/** Room categories offered as search shortcuts; a category only appears when a place matches it. */
-private val placeCategories = listOf(
-    "Classrooms" to listOf("class"), "Labs" to listOf("lab"), "Washrooms" to listOf("wash", "toilet", "wr"),
-    "Stairs" to listOf("stair"), "Offices" to listOf("office"),
-)
+/** Room types offered as search shortcuts (never "Other"); a type only appears when a place has it. */
+private fun shownTypes(places: List<Pair<String, String>>): List<RoomType> =
+    RoomType.choices.filter { t -> t != RoomType.OTHER && places.any { (kind, name) -> RoomType.of(kind, name) == t } }
 
-private fun inCategory(name: String, category: String?): Boolean =
-    category == null || placeCategories.first { it.first == category }.second.any { name.lowercase().contains(it) }
+private fun inCategory(kind: String?, name: String, category: String?): Boolean =
+    category == null || RoomType.of(kind, name).name == category
 
 /** Next guidance line from a metric route (+x right, +y up). Pure, so turn wording never depends on the screen. */
 internal data class RouteInstruction(val mapHeadingDegrees: Double, val distanceMetres: Double, val then: String)
@@ -408,12 +409,15 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
                         }
                     }
                 }
-                val shownCategories = placeCategories.map { it.first }.filter { c -> state.destinations.any { inCategory(it.name, c) } }
+                val shownCategories = shownTypes(state.destinations.map { it.kind to it.name })
                 if (shownCategories.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     shownCategories.forEach { c ->
-                        Surface(onClick = { openDestinations(c) }, shape = CircleShape, color = tokens.frost.copy(alpha = 0.96f),
+                        Surface(onClick = { openDestinations(c.name) }, shape = CircleShape, color = tokens.frost.copy(alpha = 0.96f),
                             modifier = Modifier.padding(vertical = 2.dp).softShadow(CircleShape, 6.dp)) {
-                            Text(c, Modifier.padding(horizontal = 16.dp, vertical = 9.dp), style = MaterialTheme.typography.labelLarge)
+                            Row(Modifier.padding(horizontal = 14.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Icon(c.icon(), null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                                Text(c.plural, style = MaterialTheme.typography.labelLarge)
+                            }
                         }
                     }
                 }
@@ -508,15 +512,15 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
                         modifier = Modifier.fillMaxWidth(), singleLine = true, shape = CircleShape)
                     // Phase 3: places on the building's other floors, grouped by floor below this floor's list.
                     val otherFloorPlaces = state.buildingPlaces.filter { it.floorId != state.activeProject?.floorId }
-                    val shownCategories = placeCategories.map { it.first }.filter { c ->
-                        state.destinations.any { inCategory(it.name, c) } || otherFloorPlaces.any { inCategory(it.name, c) } }
+                    val shownCategories = shownTypes(state.destinations.map { it.kind to it.name } + otherFloorPlaces.map { it.kind to it.name })
                     if (shownCategories.size > 1) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        shownCategories.forEach { c -> FilterChip(category == c, { category = if (category == c) null else c }, { Text(c) }) }
+                        shownCategories.forEach { c -> FilterChip(category == c.name, { category = if (category == c.name) null else c.name }, { Text(c.plural) },
+                            leadingIcon = { Icon(c.icon(), null, Modifier.size(18.dp)) }) }
                     }
-                    val filtered = state.destinations.filter { it.id != startPlaceId && it.name.contains(query.trim(), ignoreCase = true) && inCategory(it.name, category) }
+                    val filtered = state.destinations.filter { it.id != startPlaceId && it.name.contains(query.trim(), ignoreCase = true) && inCategory(it.kind, it.name, category) }
                         .sortedWith(compareBy({ placeDistances[it.id] ?: Double.MAX_VALUE }, { it.name }))
                     val otherGroups = otherFloorPlaceGroups(state.activeProject?.floorId, otherFloorPlaces) {
-                        it.name.contains(query.trim(), ignoreCase = true) && inCategory(it.name, category) }
+                        it.name.contains(query.trim(), ignoreCase = true) && inCategory(it.kind, it.name, category) }
                     if (filtered.isEmpty() && otherGroups.isEmpty()) {
                         Text(if (state.destinations.isEmpty() && otherFloorPlaces.isEmpty()) "There are no places on this floor yet." else "No places match your search.")
                         TextButton(onClick = { sheet = null; state.selectDestination(TurnDestination.FLOOR_EDITOR) }) { Text("Add places in Map setup") }
@@ -526,7 +530,7 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
                         val connected = state.navigationNodes.any { it.poiId == poi.id }
                         PlaceRow(poi.name, if (!connected) "Entrance not connected" else state.floorName,
                             trailing = placeDistances[poi.id]?.let { "%.0f m".format(it) }, selected = poi.id == state.selectedDestinationId,
-                            badge = poi.name.filter { it.isDigit() }.takeLast(3).ifEmpty { null }) { chooseDestination(poi.id) }
+                            badge = poi.name.filter { it.isDigit() }.takeLast(3).ifEmpty { null }, icon = RoomType.of(poi.kind, poi.name).icon()) { chooseDestination(poi.id) }
                     }
                     otherGroups.forEach { group ->
                         FloorGroupHeader("${levelBadge(group.level)} · ${group.floorName}")
@@ -534,7 +538,7 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
                             PlaceRow(place.name, if (place.connected) "On ${place.floorName} · directions between floors"
                                 else "On ${place.floorName} · entrance not connected", trailing = null,
                                 selected = place.id == state.selectedDestinationId,
-                                badge = place.name.filter { it.isDigit() }.takeLast(3).ifEmpty { null }) { chooseDestination(place.id) }
+                                badge = place.name.filter { it.isDigit() }.takeLast(3).ifEmpty { null }, icon = RoomType.of(place.kind, place.name).icon()) { chooseDestination(place.id) }
                         }
                     }
                     TextButton(onClick = {
@@ -919,7 +923,7 @@ private fun OverlayChoice(name: String, selected: Boolean, change: (Boolean) -> 
 
 @Composable
 private fun PlaceRow(name: String, subtitle: String, trailing: String?, selected: Boolean, badge: String?,
-    enabled: Boolean = true, onClick: () -> Unit) {
+    enabled: Boolean = true, icon: ImageVector = Icons.Outlined.Place, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable(enabled = enabled, onClick = onClick).heightIn(min = 56.dp).padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
         Surface(Modifier.size(40.dp), shape = RoundedCornerShape(11.dp),
@@ -927,7 +931,7 @@ private fun PlaceRow(name: String, subtitle: String, trailing: String?, selected
             Box(contentAlignment = Alignment.Center) {
                 if (badge != null) Text(badge, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Black,
                     color = MaterialTheme.colorScheme.primary)
-                else Icon(Icons.Outlined.Place, null, tint = MaterialTheme.colorScheme.primary)
+                else Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
             }
         }
         Column(Modifier.weight(1f)) {

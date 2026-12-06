@@ -57,6 +57,14 @@ fun ProjectsScreen(state: TurnAppState, actions: TurnAppActions) {
     var importInto by remember { mutableStateOf<String?>(null) }
     var addFloorTo by remember { mutableStateOf<String?>(null) }
     var movingScan by remember { mutableStateOf<ProjectSummary?>(null) }
+    var renaming by remember { mutableStateOf<ProjectSummary?>(null) }
+    renaming?.let { b ->
+        var newName by remember(b.venueId) { mutableStateOf(b.venueName) }
+        AlertDialog(onDismissRequest = { renaming = null }, title = { Text("Rename building") },
+            text = { OutlinedTextField(newName, { newName = it.take(120) }, label = { Text("Building name") }, singleLine = true) },
+            confirmButton = { TextButton(enabled = newName.isNotBlank(), onClick = { actions.onBuildingRenamed(b.venueId, newName); renaming = null }) { Text("Save") } },
+            dismissButton = { TextButton(onClick = { renaming = null }) { Text("Cancel") } })
+    }
     val available = !state.projectBusy && !state.startupLoading && !state.sessionLocked && !state.realEvaluationBusy
     val buildings = state.projects.groupBy { it.venueId }.values.toList()
     val canMoveScan = available && !state.hasUnsavedMapChanges && !state.floorLinksBusy &&
@@ -222,6 +230,7 @@ fun ProjectsScreen(state: TurnAppState, actions: TurnAppActions) {
                             Text(if (floors.size == 1) "1 floor" else "${floors.size} floors", style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
+                        IconButton(onClick = { renaming = first }, enabled = available) { Icon(Icons.Outlined.Edit, "Rename ${first.venueName}") }
                         if (current != null) Icon(Icons.Outlined.CheckCircle, "Current building", tint = MaterialTheme.colorScheme.primary)
                     }
                     // Highest floor first, as in a lift panel.

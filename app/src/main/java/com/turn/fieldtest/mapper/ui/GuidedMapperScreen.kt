@@ -47,6 +47,9 @@ import com.turn.fieldtest.mapper.WalkMapperViewModel
 import com.turn.fieldtest.mapper.ar.ArScanView
 import com.turn.fieldtest.mapper.ar.Reticle
 import com.turn.fieldtest.mapper.core.*
+import com.turn.fieldtest.core.RoomType
+import com.turn.fieldtest.ui.components.RoomTypeChips
+import com.turn.fieldtest.ui.components.icon
 import com.turn.fieldtest.ui.components.AdvancedSection
 import com.turn.fieldtest.ui.components.HelpTip
 import com.turn.fieldtest.ui.components.StepHeader
@@ -293,19 +296,46 @@ private fun ArOverlaySampler(dark: Boolean) {
 private fun RoomNameDialog(vm: WalkMapperViewModel, mode: String, onDone: () -> Unit) {
     var name by remember { mutableStateOf(if (mode == "rename") vm.room?.name.orEmpty() else "") }
     val newRoom = mode != "rename"
+    var type by remember { mutableStateOf(if (newRoom) null else RoomType.fromKind(vm.room?.type)) }
+    var suggested by remember { mutableStateOf<String?>(null) }
+    val others = vm.doc?.rooms?.filter { newRoom || it.id != vm.currentRoomId }?.map { it.name }.orEmpty()
     AlertDialog(onDismissRequest = onDone,
         title = { Text(if (!newRoom) "Rename this room" else if (vm.room == null) "Name this room" else "Next room") },
         text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (newRoom && vm.room != null) Text("Walk into the next room and mark its corners. Mark the doorway between the rooms with the Doorway tool so they're connected.",
                 style = MaterialTheme.typography.bodyMedium)
+            Text("What kind of room is it?", style = MaterialTheme.typography.labelLarge)
+            RoomTypeChips(type, { picked ->
+                // A name you typed yourself is never replaced; an empty or suggested one follows the type.
+                if (name.isBlank() || name == suggested) { suggested = RoomType.suggestName(picked, others); name = suggested.orEmpty() }
+                type = picked
+            })
             OutlinedTextField(name, { name = it }, label = { Text("Room name") }, placeholder = { Text("e.g. Kitchen") }, singleLine = true)
         } },
         confirmButton = { TextButton(onClick = {
-            runCatching { if (newRoom) vm.addRoom(name) else vm.renameRoom(name) }.onFailure { vm.message(it.message ?: "Type a room name") }; onDone()
+            runCatching {
+                if (newRoom) vm.addRoom(name, type ?: RoomType.guess(name)) else { vm.renameRoom(name); type?.let { vm.setRoomType(it) } }
+            }.onFailure { vm.message(it.message ?: "Type a room name") }; onDone()
         }, enabled = name.isNotBlank() && !vm.busy) { Text(if (newRoom) "Start room" else "Save") } },
         dismissButton = { TextButton(onClick = onDone) { Text("Cancel") } })
 }
 
+/** Shows the current room's type and lets it be changed at any time. */
+@Composable
+private fun RoomTypeMenu(vm: WalkMapperViewModel, room: ScanRoom) {
+    var open by remember { mutableStateOf(false) }
+    val current = RoomType.fromKind(room.type)
+    Box {
+        AssistChip(onClick = { open = true }, enabled = !vm.busy, label = { Text("Type: ${current?.label ?: "not set"} ▾") },
+            leadingIcon = { Icon((current ?: RoomType.OTHER).icon(), contentDescription = null, modifier = Modifier.size(18.dp)) })
+        DropdownMenu(open, { open = false }) {
+            RoomType.choices.forEach { t ->
+                DropdownMenuItem(text = { Text(t.label) }, leadingIcon = { Icon(t.icon(), contentDescription = null) },
+                    onClick = { open = false; vm.setRoomType(t, room.id) })
+            }
+        }
+    }
+}
 /**
  * Which wizard step to show. Capture is steps 1–3: with the camera on, a session that has been lined up with the map
  * (its segment exists) is step 3 even after tracking is lost; before that, step 2 once the starting point is confirmed.
@@ -450,6 +480,7 @@ private fun NowCard(vm: WalkMapperViewModel, doc: ScanDocument, onRoomDialog: (S
                     Text("Walk into the next room and map it, or finish if every room on this floor is mapped.", style = MaterialTheme.typography.bodyMedium)
                     Button(onClick = { vm.chooseTool("CORNER"); onRoomDialog("new") }, enabled = !vm.busy, modifier = Modifier.fillMaxWidth()) { Text("Map the next room") }
                     OutlinedButton(onClick = onFinishFloor, enabled = !vm.busy, modifier = Modifier.fillMaxWidth()) { Text("All rooms are mapped") }
+                    OutlinedButton(onClick = { vm.unconfirmRoom(); vm.chooseTool("DOOR") }, enabled = !vm.busy, modifier = Modifier.fillMaxWidth()) { Text("Add a doorway to ${room.name}") }
                     TextButton(onClick = vm::unconfirmRoom) { Text("Reopen ${room.name} to change it") }
                 }
             }
@@ -480,7 +511,7 @@ private fun CornersStep(vm: WalkMapperViewModel, doc: ScanDocument, camera: ArSc
             "Doorways: tap the floor at each side of the opening, on the line of the wall. TURN finds the wall itself.")
     NowCard(vm, doc, onRoomDialog, onFinishFloor)
     if (doc.rooms.size > 1) Choice("Room", vm.currentRoomId, doc.rooms.map { it.id to "${it.name}${if (it.confirmed) " ✓" else ""}" }, vm::chooseRoom)
-    if (room != null) TextButton(onClick = { onRoomDialog("rename") }) { Text("Rename ${room.name}") }
+    if (room != null) { RoomTypeMenu(vm, room); TextButton(onClick = { onRoomDialog("rename") }) { Text("Rename ${room.name}") } }
     if (phase == RoomPhase.CORNERS || (phase == RoomPhase.DOORWAYS && vm.tool != "DOOR")) ToolPicker(vm)
     if (camera != null) {
         val label = when (vm.tool) {
@@ -677,9 +708,9 @@ internal fun fixLabel(fix: IssueFix): String = when (fix) {
 private fun SaveStep(vm: WalkMapperViewModel, doc: ScanDocument, onPublish: () -> Unit, onExit: () -> Unit, onJson: () -> Unit, onPng: () -> Unit, onBack: () -> Unit, onAnotherRoom: () -> Unit) {
     StepHeader(6, MAPPER_STEPS, "Name and save the floor plan",
         "Give this floor a name (for example 'Ground floor') and tap Save floor plan.",
-        "TURN saves it as a new map you can navigate on. Your existing maps are not changed.",
-        "Saving creates a new project containing this floor: an image of the plan, the rooms, walls, doorways and suggested walking paths. " +
-            "Some paths may need finishing by hand afterwards (Map Setup → Paths). You can come back to the mapper later to edit and save again; that makes another copy.")
+        "TURN saves it as a map you can navigate on. Saving again updates the same floor, so nothing is duplicated.",
+        "Saving creates a building containing this floor (or updates the one you already saved): an image of the plan, the rooms, walls, doorways and suggested walking paths. " +
+            "Some paths may need finishing by hand afterwards (Map Setup → Paths). You can come back to the mapper later to add or fix rooms, doorways or stairs and save again; it updates the same floor.")
     val issues = remember(doc) { ScanGeometry.issues(doc) }
     val blocking = issues.filter { it.blocking }
     if (blocking.isNotEmpty()) {
@@ -698,8 +729,11 @@ private fun SaveStep(vm: WalkMapperViewModel, doc: ScanDocument, onPublish: () -
     }
     issues.filterNot { it.blocking }.forEach { Text("Note: ${it.message}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
     OutlinedTextField(doc.name, vm::name, label = { Text("Floor name") }, placeholder = { Text("e.g. Ground floor") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+    OutlinedTextField(doc.buildingName.orEmpty(), vm::buildingName, label = { Text("Building name") },
+        placeholder = { Text(vm.savedBuildingName ?: "e.g. My home") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+        supportingText = { Text(if (vm.savedBuildingName != null) "Now called ${vm.savedBuildingName}. Leave empty to keep it." else "Leave empty to call it My building. You can rename it later.") })
     Button(onClick = onPublish, enabled = !vm.busy && doc.name.isNotBlank() && blocking.isEmpty(), shape = CircleShape,
-        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text(if (vm.busy) "Saving…" else "Save floor plan") }
+        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text(if (vm.busy) "Saving…" else if (doc.publishedFloorId != null) "Save changes to the floor plan" else "Save floor plan") }
     doc.publicationIssues.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
     if (doc.publishedFloorId != null) Button(onClick = onExit, modifier = Modifier.fillMaxWidth()) { Text("Open saved floor") }
     AdvancedSection(title = "Export", subtitle = "Save a copy of the map data or image to your files") {

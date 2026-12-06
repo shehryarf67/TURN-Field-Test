@@ -106,6 +106,14 @@ class ProjectRepository(private val database: TurnDatabase) {
         context
     }
 
+    /** Renames a building only; its floors, maps and measurements are untouched. */
+    suspend fun renameBuilding(venueId: String, name: String, now: Long) {
+        val clean = name.trim()
+        require(clean.isNotEmpty() && clean.length <= 120) { "Enter a building name of at most 120 characters" }
+        val venue = requireNotNull(repositories.venues.venue(venueId)) { "Saved building is unavailable" }
+        repositories.venues.save(venue.copy(name = clean, updatedAtEpochMillis = now))
+    }
+
     /** Adds an empty floor to an existing building; floor identity stays independent of its name. */
     suspend fun addFloor(venueId: String, floorName: String, levelNumber: Int, now: Long): ProjectContext = database.withTransaction {
         val name = floorName.trim()

@@ -78,3 +78,24 @@ object StairLandingMatcher {
         }
     }
 }
+
+/** A floor's mapped stairwells (places of kind STAIRS): name and position. */
+data class FloorStairs(val floorId: String, val level: Int, val stairs: List<Pair<String, MetricPoint>>)
+
+/** Proposes stair links from stairwells mapped as rooms of type Stairs. */
+object StairwellMatcher {
+    /**
+     * For floors at adjacent levels that both have stairwells: pairs them in name order, or just the first of each when
+     * the counts differ. Pairs already linked near those spots are left out. Every proposal still needs confirming on site.
+     */
+    fun suggest(floors: List<FloorStairs>, existing: List<ConnectorDraft>, nearMetres: Double = 2.0): List<ConnectorDraft> =
+        floors.filter { it.stairs.isNotEmpty() }.sortedBy { it.level }.zipWithNext().filter { (a, b) -> b.level - a.level == 1 }.flatMap { (lower, upper) ->
+            val a = lower.stairs.sortedBy { it.first }; val b = upper.stairs.sortedBy { it.first }
+            val pairs = if (a.size == b.size) a.zip(b) else listOf(a.first() to b.first())
+            pairs.mapNotNull { (from, to) ->
+                val draft = ConnectorDraft(ConnectorKind.STAIRS, lower.floorId, from.second, upper.floorId, to.second, "Stairs",
+                    ConnectorRules.defaultTravelSeconds(ConnectorKind.STAIRS, lower.level, upper.level))
+                draft.takeIf { existing.none { e -> e.sameEndsAs(draft, nearMetres) } }
+            }
+        }
+}

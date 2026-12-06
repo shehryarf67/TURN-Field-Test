@@ -250,7 +250,8 @@ class WalkMapperWorkflowTest {
         compose.onNodeWithText("Measure & save",useUnmergedTree=true).performScrollTo().performClick()
         compose.onNodeWithText("Save floor plan").performScrollTo().assertIsEnabled().performClick()
         compose.waitUntil(15_000) {published!=null}
-        assertNotEquals("f",published)
+        // An empty floor (e.g. one just added with Add floor) is saved into in place, not copied to a new building.
+        assertEquals("f",published)
         val map=com.turn.fieldtest.data.repository.ProjectRepository(database).load(com.turn.fieldtest.data.repository.ProjectContext(vm.doc!!.publishedVenueId!!,published!!))
         assertEquals("Bedroom",map.regions.single().name); assertTrue(map.nodes.isNotEmpty())
         image=File(android.net.Uri.parse(map.asset!!.contentUri).path!!)

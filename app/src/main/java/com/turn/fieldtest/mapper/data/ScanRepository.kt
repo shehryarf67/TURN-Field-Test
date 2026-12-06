@@ -7,6 +7,7 @@ import com.turn.fieldtest.data.local.*
 import com.turn.fieldtest.mapper.core.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.encodeToString
 import java.io.File
@@ -24,54 +25,106 @@ class ScanRepository(private val db: TurnDatabase,private val context: Context) 
         json.decodeFromString<ScanDocument>(row.documentJson).also {doc->require(doc.id==row.id && doc.floorId==row.floorId && doc.version==1 && db.floorPlanDao().getFloor(row.floorId)?.venueId==doc.venueId) {"Scan ownership/version is invalid"}}
     }
     suspend fun drafts(floor: String) = db.scanDraftDao().forFloor(floor)
+    /** The newest map that was saved as [floor] (its draft lives on the floor it was started from), moved onto [floor] so editing continues there. */
+    suspend fun draftPublishedTo(floor: String): ScanDocument? {
+        val row=db.floorPlanDao().getFloor(floor) ?: return null
+        return db.scanDraftDao().referencingFloor(floor).mapNotNull { runCatching { json.decodeFromString<ScanDocument>(it.documentJson) }.getOrNull() }
+            .filter { it.publishedFloorId==floor && it.version==1 }.maxByOrNull { it.updatedAt }?.copy(floorId=floor,venueId=row.venueId)
+    }
+    /** Current name of the building a saved map was published to. */
+    suspend fun venueName(venueId: String): String? = db.venueDao().get(venueId)?.name
     suspend fun deleteDraft(id: String, floor: String) { db.scanDraftDao().deleteForFloor(id,floor) }
 
-    /** Fork the project: venue+level is unique, so a revision must not masquerade as another storey. */
+    /**
+     * Where a save goes. The floor this map was saved to before, if it still exists (it may have moved building);
+     * else the floor being mapped, when it is a mapper floor or still empty; else null, meaning a new building.
+     */
+    private suspend fun targetFloor(doc: ScanDocument): FloorEntity? {
+        val plans=db.floorPlanDao()
+        doc.publishedFloorId?.let { id -> plans.getFloor(id)?.let { return it } }
+        val source=plans.getFloor(doc.floorId) ?: return null
+        val mapperOwned=db.venueDao().get(source.venueId)?.notes?.startsWith("Walk Mapper revision of")==true
+        return source.takeIf { mapperOwned || plans.contentCount(it.id)==0 }
+    }
+
+    /**
+     * Saves the map as a floor plan. Saving again updates the same floor in place (same floor, same building, same
+     * place ids), so nothing is duplicated; only an imported floor is copied into a new building the first time.
+     */
     suspend fun publish(doc: ScanDocument): String {
-        val floorId="FL-${scanId()}"
-        val mappedVenueId="VEN-${scanId()}"
-        val generated=withContext(Dispatchers.Default) { ScanGeometry.generate(doc,floorId) }
-        val image=withContext(Dispatchers.IO) { render(generated,floorId) }
+        val target=targetFloor(doc)
+        val floorId=target?.id ?: "FL-${scanId()}"
+        val keep=if(target!=null && target.id==doc.publishedFloorId) doc.publicationTransform else null
+        val generated=withContext(Dispatchers.Default) { ScanGeometry.generate(doc,floorId,keep) }
         val now=System.currentTimeMillis()
-        val floorName=doc.name.trim().ifBlank { "Mapped floor" }
-        val newFloor=FloorEntity(id=floorId,venueId=mappedVenueId,name=floorName,levelNumber=0,
-            widthMetres=generated.width,heightMetres=generated.height,createdAtEpochMillis=now,updatedAtEpochMillis=now)
+        val image=withContext(Dispatchers.IO) { render(generated,"$floorId-$now") }
+        val newVenueId=if(target==null) "VEN-${scanId()}" else null
         val newAsset=FloorPlanAssetEntity(id="ASSET-$floorId",floorId=floorId,contentUri=android.net.Uri.fromFile(image.first).toString(),
             mimeType="image/png",pixelWidth=image.second.first,pixelHeight=image.second.second,metresPerPixel=generated.width/image.second.first,importedAtEpochMillis=now)
+        var oldImage: String?=null
         try {
             db.withTransaction {
-                val sourceFloor=requireNotNull(db.floorPlanDao().getFloor(doc.floorId)) {"Source floor unavailable"}
+                val plans=db.floorPlanDao(); val nav=db.navigationDao()
+                val sourceFloor=requireNotNull(plans.getFloor(doc.floorId)) {"Source floor unavailable"}
                 require(sourceFloor.venueId==doc.venueId) {"Source project unavailable"}
-                val sourceVenue=requireNotNull(db.venueDao().get(doc.venueId)) {"Source venue unavailable"}
-                val mappedName=(sourceVenue.name+" · mapped layout").take(120)
-                db.venueDao().upsert(VenueEntity(mappedVenueId,mappedName,notes="Walk Mapper revision of ${doc.venueId}/${doc.floorId}; draft ${doc.id}",createdAtEpochMillis=now,updatedAtEpochMillis=now))
-                val mappedFloor=newFloor.copy(levelNumber=sourceFloor.levelNumber)
-                db.floorPlanDao().upsertFloor(mappedFloor)
-                check(db.floorPlanDao().getFloor(floorId)==mappedFloor) {"New floor insertion was not retained"}
-                db.floorPlanDao().upsertAsset(newAsset)
-                generated.document.rooms.forEach { r -> db.floorPlanDao().upsertWalkableRegion(WalkableRegionEntity(
+                val typedName=doc.buildingName?.trim()?.ifBlank { null }?.take(120)
+                val warnings=ScanGeometry.issues(doc).filterNot {it.blocking}.map {it.message}.toMutableList()
+                val venueId: String
+                if(target==null) {
+                    venueId=newVenueId!!
+                    db.venueDao().upsert(VenueEntity(venueId,typedName ?: "My building",notes="Walk Mapper revision of ${doc.venueId}/${doc.floorId}; draft ${doc.id}",createdAtEpochMillis=now,updatedAtEpochMillis=now))
+                    val mappedFloor=FloorEntity(id=floorId,venueId=venueId,name=doc.name.trim().ifBlank { "Mapped floor" },levelNumber=sourceFloor.levelNumber,
+                        widthMetres=generated.width,heightMetres=generated.height,createdAtEpochMillis=now,updatedAtEpochMillis=now)
+                    plans.upsertFloor(mappedFloor)
+                    check(plans.getFloor(floorId)==mappedFloor) {"New floor insertion was not retained"}
+                } else {
+                    val current=requireNotNull(plans.getFloor(floorId)) {"The saved floor is no longer available"}
+                    venueId=current.venueId
+                    val venue=requireNotNull(db.venueDao().get(venueId)) {"The building is no longer available"}
+                    if(typedName!=null && typedName!=venue.name) db.venueDao().upsert(venue.copy(name=typedName,updatedAtEpochMillis=now))
+                    plans.upsertFloor(current.copy(widthMetres=generated.width,heightMetres=generated.height,updatedAtEpochMillis=now))
+                    oldImage=plans.observeAsset(floorId).first()?.contentUri
+                    plans.deleteWallsForFloor(floorId); plans.deleteRegionsForFloor(floorId)
+                    nav.clearEdges(floorId); nav.clearNodes(floorId); nav.clearDestinationsWithPrefix(floorId,"POI-$floorId-")
+                    if(keep!=null && generated.transform!=keep) {
+                        val dx=generated.transform.tx-keep.tx; val dy=generated.transform.ty-keep.ty
+                        plans.shiftReferencePoints(floorId,dx,dy); plans.shiftQrAnchors(floorId,dx,dy); plans.shiftCheckpoints(floorId,dx,dy)
+                        plans.shiftTransitionStarts(floorId,dx,dy); plans.shiftTransitionEnds(floorId,dx,dy)
+                        db.magneticDao().clearCells(floorId)
+                        plans.clearFrameAlignment(floorId)
+                        plans.floorsWithAlignment().filter { com.turn.fieldtest.core.FloorAlignment.fromJsonOrNull(it.frameAlignmentJson)?.toFloorId==floorId }.forEach { plans.clearFrameAlignment(it.id) }
+                        warnings.add("The map grew past its old edge, so everything on this floor shifted a little. Saved test points, QR codes and floor links were moved with it, but the magnetic map and any floor alignment were cleared — check them again.")
+                    }
+                }
+                plans.upsertAsset(newAsset)
+                generated.document.rooms.forEach { r -> plans.upsertWalkableRegion(WalkableRegionEntity(
                     "REGION-$floorId-${r.id}",floorId,r.name,json.encodeToString(r.corners.map { it.p }),updatedAtEpochMillis=now)) }
-                generated.floor.walls.forEachIndexed { i,w -> db.floorPlanDao().upsertWall(WallSegmentEntity(
+                generated.floor.walls.forEachIndexed { i,w -> plans.upsertWall(WallSegmentEntity(
                     "WALL-$floorId-$i",floorId,w.start.x,w.start.y,w.end.x,w.end.y)) }
                 val idMap=generated.nodes.associate { it.id to "$floorId:${it.id}" }
                 val pois=generated.document.rooms.map { r -> val n=generated.nodes.first { it.poiId==r.id }
-                    PointOfInterestEntity("POI-$floorId-${r.id}",floorId,r.name,"ROOM",n.point.x,n.point.y,
+                    PointOfInterestEntity("POI-$floorId-${r.id}",floorId,r.name,placeKind(r),n.point.x,n.point.y,
                         "TURN WALK MAPPER; operator-confirmed geometry; draft ${doc.id}") }
-                db.navigationDao().saveDestinations(pois)
-                db.navigationDao().saveNodes(generated.nodes.map { NavigationNodeEntity(idMap.getValue(it.id),floorId,it.point.x,it.point.y,it.poiId?.let { p->"POI-$floorId-$p" }) })
-                db.navigationDao().saveEdges(generated.edges.map { NavigationEdgeEntity("$floorId:${it.id}",floorId,idMap.getValue(it.from),idMap.getValue(it.to),it.distanceMetres) })
+                nav.saveDestinations(pois)
+                nav.saveNodes(generated.nodes.map { NavigationNodeEntity(idMap.getValue(it.id),floorId,it.point.x,it.point.y,it.poiId?.let { p->"POI-$floorId-$p" }) })
+                nav.saveEdges(generated.edges.map { NavigationEdgeEntity("$floorId:${it.id}",floorId,idMap.getValue(it.from),idMap.getValue(it.to),it.distanceMetres) })
                 val linked=generated.nodes.firstOrNull()?.let {first->
                     val reached=mutableSetOf(first.id); var changed=true
                     while(changed) {changed=false; generated.edges.forEach {e->if(e.from in reached || e.to in reached) {if(reached.add(e.from)) changed=true; if(reached.add(e.to)) changed=true}}}
                     reached.size==generated.nodes.size
                 } ?: false
-                val warnings=ScanGeometry.issues(doc).filterNot {it.blocking}.map {it.message}+
-                    if(linked) emptyList() else listOf("Path proposals are disconnected. Complete safe paths in Map Setup before navigating.")
-                save(doc.copy(publishedVenueId=mappedVenueId,publishedFloorId=floorId,publicationTransform=generated.transform,status=if(linked) "PUBLISHED" else "PUBLISHED_REVIEW_PATHS",publicationIssues=warnings,updatedAt=now))
+                if(!linked) warnings.add("Path proposals are disconnected. Complete safe paths in Map Setup before navigating.")
+                save(doc.copy(publishedVenueId=venueId,publishedFloorId=floorId,publicationTransform=generated.transform,status=if(linked) "PUBLISHED" else "PUBLISHED_REVIEW_PATHS",publicationIssues=warnings,updatedAt=now))
             }
+            oldImage?.let { uri -> withContext(Dispatchers.IO) {
+                runCatching { android.net.Uri.parse(uri).path?.let(::File)?.takeIf { it.parentFile==image.first.parentFile && it!=image.first }?.delete() }
+            } }
             return floorId
         } catch (e: Exception) { withContext(Dispatchers.IO) { image.first.delete() }; throw e }
     }
+
+    /** The kind a room is published under: its chosen type, or a guess from its name for rooms mapped before types. */
+    private fun placeKind(r: ScanRoom) = (com.turn.fieldtest.core.RoomType.fromKind(r.type) ?: com.turn.fieldtest.core.RoomType.guess(r.name)).name
 
     private fun render(g: GeneratedScan,id: String): Pair<File,Pair<Int,Int>> {
         val ppm=minOf(100.0,4096/g.width,4096/g.height,sqrt(6_000_000.0/(g.width*g.height)))
