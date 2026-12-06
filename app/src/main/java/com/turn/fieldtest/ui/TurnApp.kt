@@ -16,6 +16,11 @@ data class TurnAppActions(
     val onFloorAdded: (String, String, Int) -> Unit = { _, _, _ -> },
     /** Renames a building (venue id, new name). */
     val onBuildingRenamed: (String, String) -> Unit = { _, _ -> },
+    val onFloorDeleted: (com.turn.fieldtest.data.repository.ProjectContext) -> Unit = {},
+    val onBuildingDeleted: (String) -> Unit = {},
+    val onFloorEdited: (com.turn.fieldtest.data.repository.ProjectContext, String, Int) -> Unit = { _, _, _ -> },
+    val onArDraftsOpened: (com.turn.fieldtest.data.repository.ProjectContext) -> Unit = {},
+    val onSavedArFloorEdit: (com.turn.fieldtest.data.repository.ProjectContext) -> Unit = {},
     val onArFloorMoved: (com.turn.fieldtest.data.repository.ProjectContext, String, String, Int) -> Unit = { _, _, _, _ -> },
     val onDestinationSelected: (String?) -> Unit = {},
     val onProjectCreated: (com.turn.fieldtest.data.repository.ProjectInput) -> Unit = {},

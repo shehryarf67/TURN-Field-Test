@@ -59,7 +59,7 @@ internal fun FloorPlanDrafts(vm: WalkMapperViewModel, onPauseCamera: () -> Unit,
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
             title = { Text("Delete ${deletion.second}?") },
-            text = { Text("This permanently deletes the editable draft and its measurements. Any floor already saved for navigation stays in Buildings.") },
+            text = { Text("This permanently deletes the editable draft and its measurements. A floor already saved for navigation stays in Buildings, but it can no longer be edited using this draft.") },
             confirmButton = {
                 TextButton(enabled = !vm.busy, onClick = {
                     onPauseCamera()

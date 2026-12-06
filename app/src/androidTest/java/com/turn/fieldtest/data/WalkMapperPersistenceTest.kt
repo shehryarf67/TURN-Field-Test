@@ -162,6 +162,11 @@ class WalkMapperPersistenceTest {
         val landing=MetricPoint(2.0,2.0)
         ConnectorRepository(database).save(ConnectorDraft(ConnectorKind.STAIRS,ground,landing,upstairs,landing,"Home stairs",15.0),
             bidirectional=true,accessible=false,verifiedOnSite=true)
+        val groundContext=ProjectContext(groundVenue,ground)
+        projects.editFloor(groundContext,"Ground floor",-1,16)
+        projects.editFloor(groundContext,"Ground floor",0,17)
+        val duplicateLevel=runCatching { projects.editFloor(moved,"Upstairs",0,18) }
+        assertTrue(duplicateLevel.exceptionOrNull() is IllegalArgumentException)
         database.close()
         val reopened=open()
         val movedMap=ProjectRepository(reopened).load(moved)
@@ -183,5 +188,17 @@ class WalkMapperPersistenceTest {
         assertEquals(upstairs,connector.entity.toFloorId)
         assertTrue(connector.entity.verifiedOnSite && connector.entity.bidirectional)
         assertTrue(after.validationErrors().isEmpty())
+        assertEquals(0,reopened.floorPlanDao().getFloor(ground)!!.levelNumber)
+        assertEquals(1,movedMap.floor.levelNumber)
+        val reopenedProjects=ProjectRepository(reopened)
+        assertTrue(reopenedProjects.observeProjects().first().single { it.floorId==ground }.hasPublishedArDraft)
+        reopenedProjects.deleteBuilding("v")
+        assertEquals(ground,ScanRepository(reopened,context).draftPublishedTo(ground)!!.floorId)
+        val groundBeforeDelete=reopenedProjects.load(groundContext)
+        reopenedProjects.deleteFloor(moved)
+        assertEquals(groundBeforeDelete,reopenedProjects.load(groundContext))
+        assertNull(reopened.floorPlanDao().getFloor(upstairs))
+        assertTrue(ConnectorRepository(reopened).connectors(groundVenue).isEmpty())
+        assertTrue(reopened.backupDao().createExport(19).validationErrors().isEmpty())
     }
 }

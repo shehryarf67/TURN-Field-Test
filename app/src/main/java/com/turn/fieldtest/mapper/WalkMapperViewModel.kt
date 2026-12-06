@@ -21,6 +21,7 @@ class WalkMapperViewModel @JvmOverloads constructor(app: Application,state: Save
     var selectedWallId by mutableStateOf<String?>(null)
     var selectedPointId by mutableStateOf<String?>(null)
     var status by mutableStateOf("Opening your saved map…"); private set
+    var openFailed by mutableStateOf(false); private set
     var arStatus by mutableStateOf(ArStatus("Camera paused")); private set
     /** Short-lived feedback about the last camera tap (for example why it was refused); cleared after a few seconds. */
     var arNotice by mutableStateOf<String?>(null); private set
@@ -47,14 +48,26 @@ class WalkMapperViewModel @JvmOverloads constructor(app: Application,state: Save
             try {
                 val venue=requireNotNull(state.get<String>("venueId")); val floor=requireNotNull(state.get<String>("floorId"))
                 availableDrafts=repository.drafts(floor)
-                var saved=availableDrafts.firstOrNull()?.let { repository.load(it.id) }
-                val continued=saved==null && repository.draftPublishedTo(floor)?.also { saved=it } != null
+                val editSavedFloor = state.get<Boolean>(EDIT_SAVED_AR_FLOOR) == true
+                val latestDraft = if (editSavedFloor) null else availableDrafts.firstOrNull()?.let { repository.load(it.id) }
+                val published = if (latestDraft == null) repository.draftPublishedTo(floor) else null
+                val saved = latestDraft ?: published
+                if (editSavedFloor && saved == null) {
+                    status = "TURN has no editable AR draft for this floor. The saved floor is still available in Buildings."
+                    openFailed = true
+                    return@launch
+                }
                 doc=saved?.afterReopen() ?: ScanDocument(venueId=venue,floorId=floor)
                 savedBuildingName=doc!!.publishedVenueId?.let { repository.venueName(it) }
                 currentRoomId=doc!!.rooms.lastOrNull()?.id.orEmpty()
-                status=if(continued) "Your saved map is open — add or fix rooms, doorways or stairs, then save again" else if(saved==null) "Ready to start" else "Welcome back — your saved map is loaded"
+                status=if(published!=null) "Your saved map is open — add or fix rooms, doorways or stairs, then save again" else if(saved==null) "Ready to start" else "Welcome back — your saved map is loaded"
                 if(saved!=null) scheduleSave()
-            } catch(e: Exception) { status="Couldn't open your saved map: ${e.message}" }
+            } catch(e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch(e: Exception) {
+                status="Couldn't open your saved map: ${e.message}"
+                openFailed = true
+            }
         }
     }
     fun message(text: String) { status=text }

@@ -145,6 +145,11 @@ class MainActivity : ComponentActivity() {
                     onBundledFloorAddedToBuilding = { floor, venue -> runtimeViewModel.importMapperPackage(asset = "mapper/$floor.json", intoVenueId = venue) },
                     onFloorAdded = runtimeViewModel::addFloor,
                     onBuildingRenamed = runtimeViewModel::renameBuilding,
+                    onFloorDeleted = runtimeViewModel::deleteFloor,
+                    onBuildingDeleted = runtimeViewModel::deleteBuilding,
+                    onFloorEdited = runtimeViewModel::editFloor,
+                    onArDraftsOpened = { openWalkMapper(it, openDrafts = true) },
+                    onSavedArFloorEdit = { openWalkMapper(it, editSavedFloor = true) },
                     onArFloorMoved = runtimeViewModel::moveArFloor,
                     onFloorLinksRefresh = runtimeViewModel::refreshFloorLinks,
                     onConnectorSaved = runtimeViewModel::saveConnector,
@@ -230,17 +235,28 @@ class MainActivity : ComponentActivity() {
                         floorPlanLauncher.launch(arrayOf("image/png", "image/jpeg"))
                     },
                     onWalkMapperRequested = {
-                        val s=runtimeViewModel.appState
-                        val context=s.activeProject
-                        if(s.mode==DataMode.REAL_DEVICE && s.canEditMap && !s.hasUnsavedMapChanges && context!=null) {
-                            mapperLauncher.launch(Intent(this,com.turn.fieldtest.mapper.WalkMapperActivity::class.java)
-                                .putExtra("venueId",context.venueId).putExtra("floorId",context.floorId))
-                        } else s.editorStatus="Open a Real Device project, save map edits and stop active sessions before scanning"
+                        openWalkMapper(runtimeViewModel.appState.activeProject)
                     },
                     onCheckpointCaptured = runtimeViewModel::captureCheckpoint,
                 ),
             )
         }
+    }
+
+    private fun openWalkMapper(context: com.turn.fieldtest.data.repository.ProjectContext?, editSavedFloor: Boolean = false,
+        openDrafts: Boolean = false) {
+        val state = runtimeViewModel.appState
+        if (context == null || !state.canOpenArMapper) {
+            val message = "Open a saved floor, save map edits and stop active sessions before opening the AR mapper"
+            state.editorStatus = message
+            if (editSavedFloor || openDrafts) state.projectStatus = message
+            return
+        }
+        mapperLauncher.launch(Intent(this, com.turn.fieldtest.mapper.WalkMapperActivity::class.java)
+            .putExtra("venueId", context.venueId)
+            .putExtra("floorId", context.floorId)
+            .putExtra(com.turn.fieldtest.mapper.EDIT_SAVED_AR_FLOOR, editSavedFloor)
+            .putExtra(com.turn.fieldtest.mapper.OPEN_AR_DRAFTS, openDrafts))
     }
 
     override fun onStart() {

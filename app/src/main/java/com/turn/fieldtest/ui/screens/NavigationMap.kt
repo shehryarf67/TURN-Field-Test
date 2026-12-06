@@ -153,7 +153,7 @@ internal fun NavigationMap(
         }
         val rotation = if (!liveCamera) 0f else if (following) bearing.value else manualRotation
         if (liveFollowView) SideEffect { state.navigationCameraRotation = rotation }
-        val depthScale = if (liveCamera && state.navigationTiltEnabled) 0.68f else 1f
+        val depthScale = if (liveFollowView && state.navigationTiltEnabled) 0.68f else 1f
         val projection = remember(centre, rotation, depthScale) { NavigationCameraProjection(centre, rotation, depthScale) }
         fun project(p: Offset) = projection.project(projectBase(p))
         fun screenDegrees(mapDegrees: Double): Double {
@@ -179,7 +179,7 @@ internal fun NavigationMap(
                 pan = Offset.Zero
             }
         }
-        LaunchedEffect(state.selectedDestinationId, focusDestination, previewRoute, width, height, top, bottom, turns) {
+        LaunchedEffect(state.selectedDestinationId, focusDestination, previewRoute, width, height, top, bottom, turns, depthScale) {
             if (focusDestination && !state.liveRunning) state.destinations.firstOrNull { it.id == state.selectedDestinationId }?.let {
                 val destination = Offset(it.xMetres.toFloat(), it.yMetres.toFloat())
                 val points = previewRoute.orEmpty().ifEmpty { listOf(destination) }
@@ -254,7 +254,7 @@ internal fun NavigationMap(
                 }
                 planImage?.let { uri ->
                     val mapMiddle = Offset(state.floorWidthMetres / 2, state.floorHeightMetres / 2)
-                    if (liveCamera) {
+                    if (liveCamera || depthScale < 1f) {
                         val middle = project(mapMiddle)
                         Box(Modifier.fillMaxSize().graphicsLayer { scaleY = depthScale }) {
                             FloorPlanImage(uri, Modifier.align(Alignment.Center)

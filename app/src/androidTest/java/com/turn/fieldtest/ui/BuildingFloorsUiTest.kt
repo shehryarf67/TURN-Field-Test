@@ -119,6 +119,39 @@ class BuildingFloorsUiTest {
         compose.runOnIdle { assertEquals(upper.context to Triple("home-ground", "Upstairs", 1), moved) }
     }
 
+    @Test fun floorEditorRejectsDuplicateLevelsAndConfirmsTargetedDeletion() {
+        val s = state().apply { destination = TurnDestination.VENUES }
+        val floor = ProjectContext("uni", "f-C-F3")
+        var edit: Triple<ProjectContext, String, Int>? = null
+        var deleted: ProjectContext? = null
+        compose.setContent { TurnApp(s, TurnAppActions(onFloorEdited = { context, name, level ->
+            edit = Triple(context, name, level)
+        }, onFloorDeleted = { deleted = it })) }
+        val editor = compose.onNodeWithContentDescription("Edit floor C-F3")
+        editor.performScrollTo().performClick()
+        compose.onNodeWithText("Level").performTextReplacement("4")
+        compose.onNodeWithText("C-F4 already uses this level").assertExists()
+        compose.onNodeWithText("Save floor details").assertIsNotEnabled()
+        compose.onNodeWithText("Level").performTextReplacement("0")
+        compose.onNodeWithText("Save floor details").performClick()
+        compose.runOnIdle { assertEquals(Triple(floor, "C-F3", 0), edit) }
+
+        editor.performScrollTo().performClick()
+        compose.onNodeWithText("Delete floor").performScrollTo().performClick()
+        compose.onNodeWithText("Delete C-F3?").assertExists()
+        compose.runOnIdle { assertNull(deleted) }
+        compose.onNodeWithText("Delete floor").performClick()
+        compose.runOnIdle { assertEquals(floor, deleted) }
+    }
+
+    @Test fun exploreOffersThreeDimensionsBeforeNavigation() {
+        val s = state().apply { destination = TurnDestination.LIVE_LOCATE }
+        compose.setContent { TurnApp(s) }
+        compose.onNodeWithContentDescription("Map options").performClick()
+        compose.onNodeWithContentDescription("3D map view").performScrollTo().assertIsOff().performClick().assertIsOn()
+        compose.runOnIdle { assertTrue(s.navigationTiltEnabled); assertFalse(s.liveRunning) }
+    }
+
     @Test fun floorSwitcherOpensAnotherFloorOfTheSameBuilding() {
         val s = state().apply { destination = TurnDestination.LIVE_LOCATE }
         var opened: ProjectContext? = null

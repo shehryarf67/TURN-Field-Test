@@ -594,6 +594,84 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    fun editFloor(context: ProjectContext, name: String, level: Int) {
+        if (appState.mode != DataMode.REAL_DEVICE || !projectChangeAllowed() || appState.floorLinksBusy) return
+        appState.projectBusy = true
+        viewModelScope.launch {
+            try {
+                projects.editFloor(context, name, level, System.currentTimeMillis())
+                if (appState.activeProject == context) {
+                    appState.floorName = name.trim()
+                    appState.floorLevel = level
+                    appState.markMapSaved()
+                }
+                appState.projects = projects.observeProjects().first()
+                if (appState.activeProject?.venueId == context.venueId) {
+                    appState.connectorSuggestions = emptyList()
+                    appState.buildingPlaces = appState.buildingPlaces.map { place ->
+                        if (place.floorId == context.floorId) place.copy(floorName = name.trim(), level = level) else place
+                    }
+                    appState.buildingFloorMaps = emptyMap()
+                    refreshFloorLinks(withFloorMaps = false)
+                }
+                appState.projectStatus = "Saved ${name.trim()} at level $level"
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                appState.projectStatus = "Could not update floor details: ${error.message}"
+            } finally {
+                appState.projectBusy = false
+            }
+        }
+    }
+
+    fun deleteFloor(context: ProjectContext) = removeProject(context.venueId, context.floorId)
+
+    fun deleteBuilding(venueId: String) = removeProject(venueId, null)
+
+    private fun removeProject(venueId: String, floorId: String?) {
+        if (appState.mode != DataMode.REAL_DEVICE || !projectChangeAllowed() || appState.floorLinksBusy) return
+        appState.projectBusy = true
+        viewModelScope.launch {
+            var deleted = false
+            try {
+                if (floorId == null) projects.deleteBuilding(venueId)
+                else projects.deleteFloor(ProjectContext(venueId, floorId))
+                deleted = true
+                val active = appState.activeProject
+                if (active?.venueId == venueId) appState.buildingFloorMaps = emptyMap()
+                if (active?.venueId == venueId && (floorId == null || active.floorId == floorId)) {
+                    appState.activeProject = null
+                    appState.realMapReady = false
+                    appState.clearMapDraft(force = true)
+                    appState.removeFloorPlanImage(force = true)
+                    appState.markMapSaved()
+                    appState.clearRoute()
+                    appState.buildingPlaces = emptyList()
+                    appState.destinationAreas.clear()
+                    appState.floorConnectors = emptyList()
+                    appState.connectorSuggestions = emptyList()
+                    savedNavigationGraph = null
+                    appState.selectedDestinationId = null
+                    appState.manualStartPoint = null
+                    appState.realLivePosition = null
+                    appState.realLiveInitialized = false
+                    app.settings.update { it.copy(activeVenueId = null, activeFloorId = null) }
+                }
+                appState.projects = projects.observeProjects().first()
+                if (active != null && appState.activeProject == active && active.venueId == venueId) loadProject(active)
+                appState.projectStatus = if (floorId == null) "Building deleted from this phone" else "Floor deleted from this phone"
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                appState.projectStatus = if (deleted) "Deleted. Reopen Buildings to refresh the list."
+                    else "Could not delete: ${error.message}"
+            } finally {
+                appState.projectBusy = false
+            }
+        }
+    }
+
     fun moveArFloor(source: ProjectContext, targetVenue: String, floorName: String, level: Int) {
         if (appState.mode != DataMode.REAL_DEVICE || !projectChangeAllowed() || appState.floorLinksBusy) return
         appState.projectBusy = true

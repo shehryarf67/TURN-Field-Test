@@ -28,6 +28,9 @@ interface FloorPlanDao {
         SELECT v.id AS venueId, f.id AS floorId, v.name AS venueName, f.name AS floorName, f.levelNumber AS floorLevel,
         (COALESCE(v.notes, '') LIKE 'Walk Mapper revision of %' AND
             (SELECT COUNT(*) FROM floors WHERE venueId = v.id) = 1) AS standaloneArFloor,
+        EXISTS(SELECT 1 FROM walk_scan_drafts d WHERE d.floorId = f.id) AS hasArDrafts,
+        EXISTS(SELECT 1 FROM walk_scan_drafts d
+            WHERE instr(d.documentJson, '"publishedFloorId":"' || f.id || '"') > 0) AS hasPublishedArDraft,
         (SELECT COUNT(*) FROM reference_points r WHERE r.floorId = f.id) AS referencePointCount,
         (SELECT COUNT(DISTINCT a.referencePointId) FROM aggregated_wifi_fingerprints a
          JOIN reference_points r ON r.id = a.referencePointId WHERE r.floorId = f.id) AS fingerprintPointCount,
@@ -321,6 +324,12 @@ interface EvaluationDao {
         """,
     )
     suspend fun deleteSamplesForVenue(venueId: String)
+
+    @Query("""
+        DELETE FROM test_samples WHERE trueFloorId = :floorId
+          OR checkpointId IN (SELECT id FROM test_checkpoints WHERE floorId = :floorId)
+    """)
+    suspend fun deleteSamplesForFloor(floorId: String)
 }
 
 @Dao

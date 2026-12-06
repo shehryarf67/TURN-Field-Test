@@ -49,7 +49,7 @@ class FieldWorkflowFixesTest {
         }
         // Only 10 fit in this corridor at 4 m; the optional anchor and landing do not count as required spots.
         assertEquals(10, state.suggestedSurveyPoints.size)
-        assertTrue(state.editorStatus.startsWith("Only 10 fit on this floor"), state.editorStatus)
+        assertTrue(state.editorStatus.contains("at 4 m spacing · 10 of 15"), state.editorStatus)
     }
 
     @Test

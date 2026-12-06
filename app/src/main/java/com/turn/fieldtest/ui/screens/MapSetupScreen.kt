@@ -79,7 +79,7 @@ fun MapSetupScreen(state: TurnAppState, actions: TurnAppActions) {
             .padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             when (section) {
                 "Scale" -> {
-                    if (state.showArMapper) OutlinedButton(onClick=actions.onWalkMapperRequested,enabled=state.canEditMap && state.mode==com.turn.fieldtest.ui.model.DataMode.REAL_DEVICE && state.activeProject!=null && !state.hasUnsavedMapChanges) { Text(MAP_WITH_PHONE) }
+                    if (state.showArMapper) OutlinedButton(onClick=actions.onWalkMapperRequested,enabled=state.canOpenArMapper && state.activeProject!=null) { Text(MAP_WITH_PHONE) }
                     OutlinedButton(onClick = actions.onFloorPlanImportRequested, enabled = state.canEditMap) { Text(if (state.floorPlanContentUri == null) "Import floor plan picture" else "Replace floor plan picture") }
                     Text("Real size of the plan", style = MaterialTheme.typography.labelLarge)
                     HelpTip("Type the real width and height the whole plan covers, or set the scale from one measurement below.",
@@ -222,8 +222,7 @@ fun MapSetupScreen(state: TurnAppState, actions: TurnAppActions) {
 }
 
 /**
- * Quick floor survey: 5 spread-out spots (one near the stairs and the lift) tell which floor you are on; Detailed
- * spacing below is for accurate position within a floor.
+ * Quick survey offers a fixed minimum spacing. Detailed survey lets the operator set that spacing.
  */
 @Composable
 private fun QuickSurveyCard(state: TurnAppState, actions: TurnAppActions) {
@@ -231,16 +230,17 @@ private fun QuickSurveyCard(state: TurnAppState, actions: TurnAppActions) {
         .count { com.turn.fieldtest.core.CBlockLinks.isCBlockFloor(it.floorName, null) } >= 2
     com.turn.fieldtest.ui.components.PremiumCard(Modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Quick floor survey ($QUICK_SURVEY_SPOTS spots)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-            Text("Enough to tell which floor you're on: one spot near each staircase and the lift, the rest spread out, at least 6 m apart. " +
-                "4 scans per spot takes about half a minute. For accurate position within a floor, use Detailed below (about every 5 m).",
+            Text("Quick floor survey", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            Text("Suggests up to $QUICK_SURVEY_SPOTS spots at least ${com.turn.fieldtest.ui.QUICK_SURVEY_SPACING_METRES.toInt()} m apart. " +
+                "Small or narrow areas, walls, landings and existing spots can reduce the count. " +
+                "For closer spacing, choose 2 m below, or add a spot on the map.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             com.turn.fieldtest.ui.components.SecondaryButton(onClick = state::suggestQuickSurvey, enabled = state.canEditMap,
-                modifier = Modifier.fillMaxWidth()) { Text("Suggest $QUICK_SURVEY_SPOTS spots on this floor") }
+                modifier = Modifier.fillMaxWidth()) { Text("Suggest up to $QUICK_SURVEY_SPOTS spots") }
             if (cBlock) {
                 OutlinedButton(onClick = actions.onQuickSurveyAllCBlock, enabled = state.canEditMap && !state.hasUnsavedMapChanges && !state.projectBusy,
                     modifier = Modifier.fillMaxWidth()) { Text("Apply to all C block floors") }
-                Text("Saves $QUICK_SURVEY_SPOTS spots on every C block floor that has fewer. The automatic stair and lift landing spots stay and are not counted.",
+                Text("Adds up to $QUICK_SURVEY_SPOTS spots per C block floor, where spacing allows. The automatic stair and lift landing spots stay and are not counted.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }

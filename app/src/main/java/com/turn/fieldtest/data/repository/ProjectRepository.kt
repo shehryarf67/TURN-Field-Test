@@ -35,6 +35,8 @@ data class ProjectSummary(
     val positioningSessionCount: Int,
     val floorLevel: Int = 0,
     val standaloneArFloor: Boolean = false,
+    val hasArDrafts: Boolean = false,
+    val hasPublishedArDraft: Boolean = false,
 ) {
     val context: ProjectContext get() = ProjectContext(venueId, floorId)
 }
@@ -127,6 +129,62 @@ class ProjectRepository(private val database: TurnDatabase) {
         repositories.floorPlans.save(FloorEntity(context.floorId, venueId, name, levelNumber = levelNumber,
             widthMetres = 42.0, heightMetres = 28.0, createdAtEpochMillis = now, updatedAtEpochMillis = now))
         context
+    }
+
+    /** Edits metadata on the existing floor so every reference to its ID stays valid. */
+    suspend fun editFloor(context: ProjectContext, name: String, level: Int, now: Long) = database.withTransaction {
+        val cleanName = name.trim()
+        require(cleanName.isNotEmpty() && cleanName.length <= 120) { "Enter a floor name of up to 120 characters" }
+        val dao = database.floorPlanDao()
+        val floor = requireNotNull(dao.getFloor(context.floorId)?.takeIf { it.venueId == context.venueId }) {
+            "This floor is no longer in the building"
+        }
+        val siblings = dao.observeFloors(context.venueId).first().filterNot { it.id == floor.id }
+        require(siblings.none { it.levelNumber == level }) { "Another floor already uses level $level" }
+        require(siblings.none { it.name.equals(cleanName, ignoreCase = true) }) { "Another floor already has that name" }
+        if (floor.name != cleanName || floor.levelNumber != level) {
+            dao.upsertFloor(floor.copy(name = cleanName, levelNumber = level, updatedAtEpochMillis = now))
+        }
+    }
+
+    /** Remove the selected building and preserve any drafts backing floors in other buildings. */
+    suspend fun deleteBuilding(venueId: String) = database.withTransaction {
+        val venue = requireNotNull(repositories.venues.venue(venueId)) { "Saved building is unavailable" }
+        val floorIds = database.floorPlanDao().observeFloors(venueId).first().map { it.id }.toSet()
+        keepDraftOwnershipValid(floorIds)
+        database.evaluationDao().deleteSamplesForVenue(venueId)
+        repositories.venues.delete(venue)
+    }
+
+    suspend fun deleteFloor(context: ProjectContext) = database.withTransaction {
+        val plans = database.floorPlanDao()
+        val siblings = plans.observeFloors(context.venueId).first()
+        val floor = requireNotNull(siblings.firstOrNull { it.id == context.floorId }) { "Saved floor is unavailable" }
+        require(siblings.size > 1) { "Delete the building to remove its last floor" }
+        keepDraftOwnershipValid(setOf(floor.id))
+        siblings.filter { FloorAlignment.fromJsonOrNull(it.frameAlignmentJson)?.toFloorId == floor.id }
+            .forEach { plans.clearFrameAlignment(it.id) }
+        database.evaluationDao().deleteSamplesForFloor(floor.id)
+        plans.deleteFloor(floor)
+    }
+
+    private suspend fun keepDraftOwnershipValid(deletedFloors: Set<String>) {
+        val drafts = database.scanDraftDao()
+        val plans = database.floorPlanDao()
+        val affected = deletedFloors.flatMap { drafts.referencingFloor(it) }.distinctBy { it.id }
+        for (row in affected) {
+            val doc = runCatching { ScanRepository.json.decodeFromString<ScanDocument>(row.documentJson) }.getOrNull() ?: continue
+            val updated = if (row.floorId in deletedFloors) {
+                val targetId = doc.publishedFloorId?.takeUnless { it in deletedFloors } ?: continue
+                val target = plans.getFloor(targetId) ?: continue
+                doc.copy(floorId = target.id, venueId = target.venueId)
+            } else if (doc.publishedFloorId?.let(deletedFloors::contains) == true) {
+                doc.copy(publishedFloorId = null, publishedVenueId = null, publicationTransform = null,
+                    publicationIssues = emptyList(), status = "DRAFT")
+            } else continue
+            drafts.save(row.copy(floorId = updated.floorId, status = updated.status,
+                documentJson = ScanRepository.json.encodeToString(ScanDocument.serializer(), updated)))
+        }
     }
 
     /** Moves a published scan into another building without replacing either floor or changing its map frame. */

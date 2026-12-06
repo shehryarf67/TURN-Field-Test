@@ -59,7 +59,7 @@ fun ToolsScreen(state: TurnAppState, actions: TurnAppActions) {
                 if (state.showArMapper) {
                     ListRow(MAP_WITH_PHONE, subtitle = "Create a floor plan from room corners (labs)",
                         icon = Icons.Outlined.ViewInAr, iconColor = Color(0xFF5E5CE6),
-                        enabled = state.canEditMap && !state.hasUnsavedMapChanges && state.mode == DataMode.REAL_DEVICE,
+                        enabled = state.canOpenArMapper && state.activeProject != null,
                         onClick = actions.onWalkMapperRequested)
                     if (state.hasUnsavedMapChanges) Text("Save your changes in Map setup first.", style = MaterialTheme.typography.bodySmall,
                         color = c.warning, modifier = Modifier.padding(start = 58.dp, end = 16.dp, bottom = 8.dp))

@@ -57,6 +57,8 @@ fun ProjectsScreen(state: TurnAppState, actions: TurnAppActions) {
     var importInto by remember { mutableStateOf<String?>(null) }
     var addFloorTo by remember { mutableStateOf<String?>(null) }
     var movingScan by remember { mutableStateOf<ProjectSummary?>(null) }
+    var editingFloor by remember { mutableStateOf<ProjectSummary?>(null) }
+    var deleting by remember { mutableStateOf<Pair<ProjectSummary, Boolean>?>(null) }
     var renaming by remember { mutableStateOf<ProjectSummary?>(null) }
     renaming?.let { b ->
         var newName by remember(b.venueId) { mutableStateOf(b.venueName) }
@@ -69,6 +71,47 @@ fun ProjectsScreen(state: TurnAppState, actions: TurnAppActions) {
     val buildings = state.projects.groupBy { it.venueId }.values.toList()
     val canMoveScan = available && !state.hasUnsavedMapChanges && !state.floorLinksBusy &&
         state.mode == com.turn.fieldtest.ui.model.DataMode.REAL_DEVICE
+    deleting?.let { (target, wholeBuilding) ->
+        val label = if (wholeBuilding) target.venueName else target.floorName
+        com.turn.fieldtest.ui.components.ConfirmDialog(
+            title = "Delete $label?",
+            message = if (wholeBuilding) {
+                "Permanently deletes this building's floors, room maps, drafts, floor links, Wi-Fi recordings and local test data."
+            } else {
+                "Permanently deletes this floor's map, drafts, Wi-Fi recordings and links to other floors."
+            },
+            confirmLabel = if (wholeBuilding) "Delete building" else "Delete floor",
+            onConfirm = {
+                if (wholeBuilding) actions.onBuildingDeleted(target.venueId)
+                else actions.onFloorDeleted(target.context)
+            },
+            onDismiss = { deleting = null },
+        )
+    }
+    editingFloor?.let { floor ->
+        EditFloorDialog(
+            floor = floor,
+            siblings = buildings.firstOrNull { it.first().venueId == floor.venueId }.orEmpty(),
+            enabled = canMoveScan,
+            onDismiss = { editingFloor = null },
+            onSave = { name, level ->
+                actions.onFloorEdited(floor.context, name, level)
+                editingFloor = null
+            },
+            onDelete = {
+                deleting = floor to (buildings.firstOrNull { it.first().venueId == floor.venueId }?.size == 1)
+                editingFloor = null
+            },
+            onManageDrafts = if (floor.hasArDrafts) ({
+                editingFloor = null
+                actions.onArDraftsOpened(floor.context)
+            }) else null,
+            onEditArMap = if (floor.hasPublishedArDraft) ({
+                editingFloor = null
+                actions.onSavedArFloorEdit(floor.context)
+            }) else null,
+        )
+    }
     movingScan?.let { source ->
         MoveScanDialog(source, buildings.filterNot { it.first().venueId == source.venueId },
             canMoveScan, onDismiss = { movingScan = null }) { target, name, level ->
@@ -230,12 +273,27 @@ fun ProjectsScreen(state: TurnAppState, actions: TurnAppActions) {
                             Text(if (floors.size == 1) "1 floor" else "${floors.size} floors", style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        IconButton(onClick = { renaming = first }, enabled = available) { Icon(Icons.Outlined.Edit, "Rename ${first.venueName}") }
+                        var buildingMenu by remember(first.venueId) { mutableStateOf(false) }
+                        Box {
+                            IconButton(onClick = { buildingMenu = true }, enabled = available) {
+                                Icon(Icons.Outlined.MoreVert, "Manage ${first.venueName}")
+                            }
+                            DropdownMenu(buildingMenu, { buildingMenu = false }) {
+                                DropdownMenuItem(text = { Text("Rename building") }, onClick = { buildingMenu = false; renaming = first })
+                                DropdownMenuItem(text = { Text("Delete building") }, enabled = canMoveScan, onClick = {
+                                    buildingMenu = false
+                                    deleting = first to true
+                                })
+                            }
+                        }
                         if (current != null) Icon(Icons.Outlined.CheckCircle, "Current building", tint = MaterialTheme.colorScheme.primary)
                     }
                     // Highest floor first, as in a lift panel.
                     floors.sortedByDescending { it.floorLevel }.forEach { f ->
-                        FloorRow(f, selected = f == current, enabled = available) { open(f.context) }
+                        FloorRow(f, selected = f == current, enabled = available, onOpen = { open(f.context) },
+                            onEdit = if (state.mode == com.turn.fieldtest.ui.model.DataMode.REAL_DEVICE) {
+                                { editingFloor = f }
+                            } else null, editEnabled = canMoveScan)
                         if (f.standaloneArFloor && buildings.size > 1) {
                             TextButton(onClick = { movingScan = f }, enabled = canMoveScan) {
                                 Text("Move to building")
@@ -299,6 +357,60 @@ fun ProjectsScreen(state: TurnAppState, actions: TurnAppActions) {
         }
         }
     }
+}
+
+@Composable
+private fun EditFloorDialog(
+    floor: ProjectSummary,
+    siblings: List<ProjectSummary>,
+    enabled: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (String, Int) -> Unit,
+    onDelete: () -> Unit,
+    onEditArMap: (() -> Unit)?,
+    onManageDrafts: (() -> Unit)?,
+) {
+    var name by remember(floor.floorId) { mutableStateOf(floor.floorName) }
+    var level by remember(floor.floorId) { mutableStateOf(floor.floorLevel.toString()) }
+    val number = level.toIntOrNull()
+    val otherFloors = siblings.filterNot { it.floorId == floor.floorId }
+    val occupied = otherFloors.firstOrNull { it.floorLevel == number }
+    val duplicateName = otherFloors.any { it.floorName.equals(name.trim(), ignoreCase = true) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Edit floor") },
+        text = {
+            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(name, { name = it.take(120) }, label = { Text("Floor name") },
+                    singleLine = true, isError = duplicateName, modifier = Modifier.fillMaxWidth(),
+                    supportingText = { if (duplicateName) Text("Another floor already has that name") })
+                OutlinedTextField(level, { level = it.filterIndexed { i, c -> c.isDigit() || (i == 0 && c == '-') }.take(5) },
+                    label = { Text("Level") }, singleLine = true, isError = number == null || occupied != null,
+                    modifier = Modifier.fillMaxWidth(), supportingText = {
+                        Text(occupied?.let { "${it.floorName} already uses this level" }
+                            ?: "0 is ground, 1 is first floor, −1 is basement")
+                    })
+                Text("Saving floor details keeps rooms, links and Wi-Fi recordings.")
+                if (onEditArMap != null) {
+                    OutlinedButton(onClick = onEditArMap, enabled = enabled) { Text("Edit saved AR map") }
+                }
+                if (onManageDrafts != null) {
+                    OutlinedButton(onClick = onManageDrafts, enabled = enabled) { Text("Manage AR drafts") }
+                }
+                TextButton(onClick = onDelete, enabled = enabled) {
+                    Text(if (otherFloors.isEmpty()) "Delete building" else "Delete floor", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { number?.let { onSave(name.trim(), it) } },
+                enabled = enabled && name.isNotBlank() && number != null && occupied == null && !duplicateName) {
+                Text("Save floor details")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 @Composable
@@ -436,7 +548,8 @@ private fun CBlockDownloadDialog(onDismiss: () -> Unit, onDownload: (String, Str
 internal const val UNIVERSITY_FLOORS = "University floors"
 
 @Composable
-private fun FloorRow(floor: ProjectSummary, selected: Boolean, enabled: Boolean, onOpen: () -> Unit) {
+private fun FloorRow(floor: ProjectSummary, selected: Boolean, enabled: Boolean, onOpen: () -> Unit,
+    onEdit: (() -> Unit)?, editEnabled: Boolean) {
     val accent = TurnColors.current.accent
     Surface(shape = RoundedCornerShape(14.dp), color = if (selected) accent.copy(alpha = if (TurnColors.current.dark) 0.22f else 0.10f)
         else MaterialTheme.colorScheme.surfaceContainerLow) {
@@ -456,6 +569,9 @@ private fun FloorRow(floor: ProjectSummary, selected: Boolean, enabled: Boolean,
             if (selected) Text("Open now", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.padding(horizontal = 12.dp))
             else TextButton(onClick = onOpen, enabled = enabled) { Text("Open") }
+            if (onEdit != null) IconButton(onClick = onEdit, enabled = editEnabled) {
+                Icon(Icons.Outlined.Edit, "Edit floor ${floor.floorName}")
+            }
         }
     }
 }

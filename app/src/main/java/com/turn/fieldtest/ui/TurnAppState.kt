@@ -241,6 +241,8 @@ class TurnAppState {
     var mapEditorSupported by mutableStateOf(true)
     val canEditMap get() = mode == DataMode.DEMO ||
         (realMapReady && !startupLoading && !projectBusy && !sessionLocked && !surveyRunning && !liveRunning && mapEditorSupported)
+    val canOpenArMapper get() = mode == DataMode.REAL_DEVICE && canChangeAlgorithmSettings &&
+        !floorLinksBusy && !realEvaluationBusy && !hasUnsavedMapChanges
     val canChangeScale get() = canEditMap && (mode == DataMode.DEMO || (!mapHasMeasurements && navigationNodes.isEmpty()))
     val canChangeAlgorithmSettings get() = !startupLoading && !projectBusy && !sessionLocked &&
         !liveStarting && !liveRunning && !surveyStarting && !surveyRunning && !diagnosticWalkRunning
@@ -784,8 +786,7 @@ class TurnAppState {
     }
 
     /**
-     * "Quick floor survey (15 spots)": enough spread-out spots to tell which floor you are on, one near each staircase
-     * and lift link (about 2 m into the corridor), shown as suggestions for review before Add all.
+     * Suggests up to the target number of spots, with spacing and clearance from obstacles.
      */
     fun suggestQuickSurvey() {
         if (!requireMapEditing()) return
@@ -807,8 +808,8 @@ class TurnAppState {
         suggestedSurveyPoints.addAll(proposals.map { Offset(it.position.x.toFloat(), it.position.y.toFloat()) })
         editorStatus = when {
             count == 0 -> "This floor already has $QUICK_SURVEY_SPOTS or more Wi-Fi spots"
-            proposals.isEmpty() -> "No suitable spots with room to stand. Add a spot manually if needed."
-            proposals.size < count -> "Only ${required + proposals.size} fit on this floor · ${proposals.size} new spots, preview them before adding"
+            proposals.size < count -> "${proposals.size} new spots found at ${QUICK_SURVEY_SPACING_METRES.toInt()} m spacing · " +
+                "${required + proposals.size} of $QUICK_SURVEY_SPOTS including existing spots"
             else -> "${proposals.size} quick-survey spots · review, then Add all"
         }
     }

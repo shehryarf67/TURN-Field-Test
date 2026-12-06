@@ -25,6 +25,9 @@ import kotlinx.coroutines.flow.first
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 
+internal const val EDIT_SAVED_AR_FLOOR = "editSavedArFloor"
+internal const val OPEN_AR_DRAFTS = "openArDrafts"
+
 class WalkMapperActivity: ComponentActivity() {
     private val vm by viewModels<WalkMapperViewModel>()
     private var camera by mutableStateOf<ArScanView?>(null)
@@ -78,7 +81,8 @@ class WalkMapperActivity: ComponentActivity() {
             } } },
             onPublish={ vm.publish { floor-> setResult(RESULT_OK,Intent().putExtra("floorId",floor).putExtra("venueId",vm.doc!!.publishedVenueId)); vm.message("Floor plan saved. Tap Open saved floor to see it in TURN.") } },
             onJson={ vm.save(); exportJson.launch("turn-walk-scan-${vm.doc?.id}.json") },
-            onPng={ exportPng.launch("turn-floor-plan.png") },onCheckSupport=::checkSupport) } }
+            onPng={ exportPng.launch("turn-floor-plan.png") },onCheckSupport=::checkSupport,
+            openDrafts=intent.getBooleanExtra(OPEN_AR_DRAFTS,false)) } }
     }
     override fun onResume() {
         super.onResume()

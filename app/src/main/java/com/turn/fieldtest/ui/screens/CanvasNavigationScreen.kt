@@ -632,12 +632,12 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
                         Switch(state.darkTheme, { state.darkTheme = it }, modifier = Modifier.semantics { contentDescription = "Dark mode" })
                     }
                     TextButton(onClick = { sheet = null; state.navigationFullscreen = true }) { Icon(Icons.Outlined.Fullscreen, null); Text("Full screen map") }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("3D map view", Modifier.weight(1f))
+                        Switch(state.navigationTiltEnabled, { state.navigationTiltEnabled = it },
+                            modifier = Modifier.semantics { contentDescription = "3D map view" })
+                    }
                     if (state.liveRunning) {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text("3D map view", Modifier.weight(1f))
-                            Switch(state.navigationTiltEnabled, { state.navigationTiltEnabled = it },
-                                modifier = Modifier.semantics { contentDescription = "3D map view" })
-                        }
                         val wait = (((state.realWifiNextPermittedRequestEpochMillis ?: 0L) - now + 999) / 1000).coerceAtLeast(0)
                         OutlinedButton(onClick = actions.onRealLiveScanRequested, enabled = wait == 0L && !busy, modifier = Modifier.fillMaxWidth()) {
                             Text(if (wait > 0) "Fresh Wi-Fi available in ${wait}s" else "Request fresh Wi-Fi fix")

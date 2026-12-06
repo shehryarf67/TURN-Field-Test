@@ -101,7 +101,7 @@ fun FullscreenNavigationScreen(state: TurnAppState, actions: com.turn.fieldtest.
                         NavigationViewOrientation.LANDSCAPE -> "Landscape"
                     }) })
             }
-            if (state.liveRunning) FilterChip(
+            FilterChip(
                 selected = state.navigationTiltEnabled,
                 onClick = { state.navigationTiltEnabled = !state.navigationTiltEnabled },
                 colors = FilterChipDefaults.filterChipColors(containerColor = TurnColors.current.raised.copy(alpha = 0.96f)),

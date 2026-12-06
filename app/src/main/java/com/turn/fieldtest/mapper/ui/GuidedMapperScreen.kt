@@ -91,14 +91,15 @@ private const val ALIGN_WHY = "Tapping two corners you have already marked lets 
 @Composable
 fun WalkMapperScreen(vm: WalkMapperViewModel, camera: ArScanView?, availability: String, arSupported: Boolean,
     onStartCamera: () -> Unit, onStopCamera: () -> Unit, onExit: () -> Unit,
-    onPublish: () -> Unit, onJson: () -> Unit, onPng: () -> Unit, onCheckSupport: () -> Unit = {}) {
+    onPublish: () -> Unit, onJson: () -> Unit, onPng: () -> Unit, onCheckSupport: () -> Unit = {},
+    openDrafts: Boolean = false) {
     var stage by rememberSaveable { mutableStateOf(MapperStage.CAPTURE) }
     var details by rememberSaveable { mutableStateOf(false) }
     var roomDialog by remember { mutableStateOf<String?>(null) } // "new" or "rename"
     var measured by rememberSaveable { mutableStateOf(false) }
     var outline by remember { mutableStateOf(false) }
     var leaving by remember { mutableStateOf(false) }
-    var showFloorPlans by rememberSaveable { mutableStateOf(false) }
+    var showFloorPlans by rememberSaveable { mutableStateOf(openDrafts) }
     var wizardDraftId by rememberSaveable { mutableStateOf<String?>(null) }
     var wizardDraftRevision by rememberSaveable { mutableIntStateOf(vm.draftRevision) }
     val doc = vm.doc
@@ -150,7 +151,12 @@ fun WalkMapperScreen(vm: WalkMapperViewModel, camera: ArScanView?, availability:
                 TextButton(onClick = { onStopCamera(); details = true }, enabled = doc != null) { Text("Advanced") }
                 IconButton(onClick = { leaving = true }) { Icon(Icons.Outlined.Close, "Close mapper") }
             }
-            if (doc == null) { LinearProgressIndicator(Modifier.fillMaxWidth()); Text(vm.status, Modifier.padding(20.dp)); return@Column }
+            if (doc == null) {
+                if (!vm.openFailed) LinearProgressIndicator(Modifier.fillMaxWidth())
+                Text(vm.status, Modifier.padding(20.dp))
+                if (vm.openFailed) TextButton(onClick = onExit) { Text("Go back") }
+                return@Column
+            }
             val resuming = doc.points().isNotEmpty()
             // Once the camera session is lined up with the map it stays on step 3, even if tracking is later lost;
             // losing tracking only disables marking (see CornersStep), it never sends the user back to step 2.
