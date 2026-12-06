@@ -130,11 +130,11 @@ class WayfinderConsistencyTest {
                 compose.runOnIdle {page=name;state=fixture(dark,name)}
                 compose.waitForIdle()
                 if(name=="ar-review") {
-                    compose.onNodeWithText("Finish floor").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick) {it()}
+                    compose.onNodeWithText("All rooms are mapped").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick) {it()}
                     compose.onNodeWithText("Check the outline").assertExists()
                 }
                 if(name=="ar-verify") {
-                    compose.onNodeWithText("Finish floor").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick) {it()}
+                    compose.onNodeWithText("All rooms are mapped").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick) {it()}
                     compose.onNodeWithText("Next: check the size").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick) {it()}
                     compose.onNodeWithText("Check the size with a tape measure").assertExists()
                 }

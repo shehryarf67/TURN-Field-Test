@@ -127,13 +127,26 @@ class ScanCoreTest {
         val other=calibration.copy(id="other",pointA="a:2",pointB="a:3",measured=5.0)
         assertTrue(ScanGeometry.issues(d.copy(measurements=listOf(calibration,other))).any {it.message.contains("inconsistent")})
     }
-    @Test fun appliedCalibrationCannotBeErasedAndRelabelledAsIndependentValidation() {
+    @Test fun oldMeasurementsNeverBlockEditing() {
+        // An old size fix or tape check can be removed (its scale stays applied), and deleting a corner drops its measurements.
         val d=doc(); val applied=d.measurements.single().copy(purpose="CALIBRATION",scaleApplied=1.0)
         val calibrated=d.copy(measurements=listOf(applied))
         assertTrue(applied.calibrationApplied)
-        assertThrows(IllegalArgumentException::class.java) {calibrated.withoutMeasurement(applied.id)}
-        assertThrows(IllegalArgumentException::class.java) {calibrated.requireRemovablePoints(setOf(applied.pointA))}
+        assertTrue(calibrated.withoutMeasurement(applied.id).measurements.isEmpty())
+        assertEquals(calibrated.rooms,calibrated.withoutMeasurement(applied.id).rooms)
+        assertTrue(calibrated.withoutMeasurementsOn(setOf(applied.pointA)).measurements.isEmpty())
         assertTrue(calibrated.withoutMeasurement("unknown").measurements.contains(applied))
+    }
+    @Test fun everySaveBlockerThatCanBeFixedInOneTapOffersTheFix() {
+        val d=doc(true).copy(name="Home"); val m=d.measurements.single()
+        val bad=d.copy(measurements=listOf(m.copy(measured=5.0),m.copy(id="gone",pointA="missing")),
+            rooms=d.rooms.map { if(it.id=="b") it.copy(confirmed=false) else it },
+            segments=d.segments.map { it.copy(interrupted=true) })
+        val issues=ScanGeometry.issues(bad).filter { it.blocking }
+        assertTrue(issues.any { it.fix==IssueFix.RemoveMeasurement(m.id) })
+        assertTrue(issues.any { it.fix==IssueFix.RemoveMeasurement("gone") })
+        assertTrue(issues.any { it.fix==IssueFix.FinishRoom("b") })
+        assertTrue(issues.any { it.fix==IssueFix.ReviewSections })
     }
     @Test fun lostOrUnalignedSectionsCannotPublishUntilReviewed() {
         val d=doc(); val s=d.segments.single()

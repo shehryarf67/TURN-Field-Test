@@ -204,7 +204,7 @@ class WalkMapperViewModel @JvmOverloads constructor(app: Application,state: Save
     }
     fun addRoom(name: String) { require(name.isNotBlank()); val r=ScanRoom(name=name.trim().take(80)); update { it.copy(rooms=it.rooms+r) }; chooseRoom(r.id) }
     fun renameRoom(name: String) = update { it.copy(rooms=it.rooms.map { r->if(r.id==currentRoomId) r.copy(name=name.trim().take(80)) else r }) }
-    fun finishRoom() = update { d -> val r=room ?: error("Start a room first"); require(ScanGeometry.outlineError(r.corners.map { it.p })==null) { ScanGeometry.outlineError(r.corners.map { it.p }).orEmpty() }; d.copy(rooms=d.rooms.map { if(it.id==r.id) it.copy(confirmed=true) else it }) }
+    fun finishRoom(id: String = currentRoomId) = update { d -> val r=d.rooms.firstOrNull { it.id==id } ?: error("Start a room first"); require(ScanGeometry.outlineError(r.corners.map { it.p })==null) { ScanGeometry.outlineError(r.corners.map { it.p }).orEmpty() }; d.copy(rooms=d.rooms.map { if(it.id==r.id) it.copy(confirmed=true) else it }) }
     fun measuredPoint(x: Double,y: Double) {
         require(x.isFinite() && y.isFinite() && abs(x)<1000 && abs(y)<1000) { "Enter distances in metres (less than 1000)" }
         // Numeric input is already in the CURRENT map frame, never in a previously scaled AR frame.
@@ -268,11 +268,11 @@ class WalkMapperViewModel @JvmOverloads constructor(app: Application,state: Save
         }
     }
     fun movePoint(id: String,p: P2) = update { d -> require(p.finite); d.copy(rooms=d.rooms.map { r->if(r.corners.any {it.id==id}) r.copy(confirmed=false,corners=r.corners.map { if(it.id==id) it.copy(p=p,adjusted=true) else it }) else r }) }
-    fun deletePoint(id: String) = update { d->d.requireRemovablePoints(setOf(id)); d.copy(rooms=d.rooms.map { r->if(r.corners.any {it.id==id}) r.copy(confirmed=false,corners=r.corners.filterNot { it.id==id }) else r }) }
+    fun deletePoint(id: String) = update { d->d.withoutMeasurementsOn(setOf(id)).copy(rooms=d.rooms.map { r->if(r.corners.any {it.id==id}) r.copy(confirmed=false,corners=r.corners.filterNot { it.id==id }) else r }) }
     fun unconfirmRoom() = update { d->d.copy(rooms=d.rooms.map { if(it.id==currentRoomId) it.copy(confirmed=false) else it }) }
     fun removeRoom() {
         val id=currentRoomId; val points=room?.corners?.map {it.id}?.toSet().orEmpty()
-        update {d->d.requireRemovablePoints(points); d.copy(rooms=d.rooms.filterNot {it.id==id},doors=d.doors.map {it.copy(roomIds=it.roomIds-id)}.filter {it.roomIds.isNotEmpty()},
+        update {d->d.withoutMeasurementsOn(points).copy(rooms=d.rooms.filterNot {it.id==id},doors=d.doors.map {it.copy(roomIds=it.roomIds-id)}.filter {it.roomIds.isNotEmpty()},
             measurements=d.measurements.filterNot {it.pointA in points || it.pointB in points})}
         currentRoomId=doc?.rooms?.firstOrNull()?.id.orEmpty(); selectedPointId=null; selectedWallId=null
     }
@@ -287,6 +287,15 @@ class WalkMapperViewModel @JvmOverloads constructor(app: Application,state: Save
         require(merged.size==1) { "Only walls that touch and run in a straight line can be joined" }; d.copy(walls=d.walls.filterNot { it.id==first || it.id==second }+merged) }
     fun door(id: String,a: P2,b: P2,roomIds: List<String>,walkable: Boolean)=update { d->require(a.finite && b.finite); d.copy(doors=d.doors.map { if(it.id==id) it.copy(a=a,b=b,roomIds=roomIds,walkable=walkable) else it }) }
     fun removeDoor(id: String)=update { it.copy(doors=it.doors.filterNot { d->d.id==id }) }
+    /** Runs the one-tap fix the Save step shows next to a blocking issue. */
+    fun applyFix(fix: IssueFix) { when(fix) {
+        is IssueFix.RemoveMeasurement -> { removeMeasurement(fix.id); status="Measurement removed" }
+        is IssueFix.FinishRoom -> { finishRoom(fix.roomId); if(doc?.rooms?.firstOrNull { it.id==fix.roomId }?.confirmed==true) status="Room marked finished" }
+        is IssueFix.RemoveDoor -> { removeDoor(fix.id); status="Doorway removed — mark it again with the Doorway tool" }
+        IssueFix.ReviewSections -> { reviewInterruptedSections(); status="Thanks — rooms marked as lined up" }
+        IssueFix.JoinRooms -> tidyPlan()
+        IssueFix.ForgetSizeFixes -> { update { d -> d.copy(measurements=d.measurements.filterNot { it.purpose=="CALIBRATION" }) }; status="Old size fixes forgotten (the map keeps its current size)" }
+    } }
     fun measurement(a: String,b: String,length: Double,purpose: String) = update { d ->
         require(length.isFinite() && length>0 && a!=b) { "Pick two different corners and type the length you measured" }
         val points=d.points().associateBy { it.id }; val estimated=points.getValue(a).p.distance(points.getValue(b).p)

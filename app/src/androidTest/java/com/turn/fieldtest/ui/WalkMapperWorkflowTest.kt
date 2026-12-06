@@ -155,7 +155,8 @@ class WalkMapperWorkflowTest {
         // The measured alternative skips the camera steps and goes straight to marking corners.
         compose.onNodeWithText("No camera? Enter measurements instead").performScrollTo().performClick()
         compose.onNodeWithText("Step 3 of 6").assertExists()
-        compose.onNodeWithText("Mark the corners of this room").assertExists()
+        compose.onNodeWithText("Name the room").assertExists()
+        compose.onNodeWithText("What to do now").assertExists()
     }
     @Test fun guidedMeasuredCaptureLeadsToReviewAndMeasuredChecks(): Unit=runBlocking {
         val database=TurnDatabase.build(app,name).also {db=it}
@@ -176,9 +177,15 @@ class WalkMapperWorkflowTest {
         compose.runOnIdle {vm.measuredPoint(0.0,0.0); vm.measuredPoint(4.0,0.0); vm.measuredPoint(4.0,3.0); vm.measuredPoint(0.0,3.0)}
         // Without AR support the corner step still offers to re-check it once corners exist.
         compose.onNodeWithText("Check camera support again").performScrollTo().assertExists()
-        compose.onNodeWithText("Finish floor").performScrollTo().performClick()
+        // Room loop: corners → doorways → Room done → next room or finish.
+        compose.onNodeWithText("Corners and doorways of Lab").assertExists()
+        compose.onNodeWithText("Mark a doorway").performScrollTo().assertIsEnabled()
+        compose.onNodeWithText("Room done").performScrollTo().performClick()
+        compose.onNodeWithText("Lab is done").assertExists()
+        compose.onNodeWithText("Map the next room").performScrollTo().assertIsEnabled()
+        compose.onNodeWithText("All rooms are mapped").performScrollTo().performClick()
         compose.onNodeWithText("Step 4 of 6").assertExists()
-        compose.onNodeWithText("Looks right — finish Lab").performScrollTo().performClick()
+        compose.onNodeWithText("Map another room").performScrollTo().assertExists()
         compose.onNodeWithText("Next: check the size").performScrollTo().performClick()
         compose.onNodeWithText("Step 5 of 6").assertExists()
         compose.onNodeWithText("Next: name and save").performScrollTo().assertIsNotEnabled()

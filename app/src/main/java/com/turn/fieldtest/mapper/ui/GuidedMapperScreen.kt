@@ -132,6 +132,7 @@ fun WalkMapperScreen(vm: WalkMapperViewModel, camera: ArScanView?, availability:
     roomDialog?.let { mode -> RoomNameDialog(vm, mode) { roomDialog = null } }
     if (showFloorPlans) FloorPlanDrafts(vm, onStopCamera) { showFloorPlans = false }
     fun goTo(next: MapperStage) { if (next != MapperStage.CAPTURE) onStopCamera(); outline = false; stage = next }
+    val anotherRoom: () -> Unit = { goTo(MapperStage.CAPTURE); vm.chooseTool("CORNER"); roomDialog = "new" }
     val landscape = LocalConfiguration.current.screenWidthDp > LocalConfiguration.current.screenHeightDp
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
@@ -210,10 +211,10 @@ fun WalkMapperScreen(vm: WalkMapperViewModel, camera: ArScanView?, availability:
                                 CameraView(outline) { outline = false },
                                 onMeasured = { measured = it }, onStartCamera = { outline = false; onStartCamera() }, onStopCamera = onStopCamera,
                                 onCheckSupport = onCheckSupport, onRoomDialog = { roomDialog = it }, onFinishFloor = { goTo(MapperStage.REVIEW) })
-                            MapperStage.REVIEW -> ReviewStep(vm, doc, onBack = { goTo(MapperStage.CAPTURE) }, onNext = { goTo(MapperStage.MEASURE) },
+                            MapperStage.REVIEW -> ReviewStep(vm, doc, onBack = { goTo(MapperStage.CAPTURE) }, onNext = { goTo(MapperStage.MEASURE) }, onAnotherRoom = anotherRoom,
                                 onEdit = { onStopCamera(); details = true })
-                            MapperStage.MEASURE -> MeasureStep(vm, doc, onBack = { goTo(MapperStage.REVIEW) }, onNext = { goTo(MapperStage.SAVE) })
-                            MapperStage.SAVE -> SaveStep(vm, doc, onPublish, onExit, onJson, onPng, onBack = { goTo(MapperStage.MEASURE) })
+                            MapperStage.MEASURE -> MeasureStep(vm, doc, onBack = { goTo(MapperStage.REVIEW) }, onNext = { goTo(MapperStage.SAVE) }, onAnotherRoom = anotherRoom)
+                            MapperStage.SAVE -> SaveStep(vm, doc, onPublish, onExit, onJson, onPng, onBack = { goTo(MapperStage.MEASURE) }, onAnotherRoom = anotherRoom)
                         }
                         Text(vm.status, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
                         Text(vm.saveStatus, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -400,56 +401,106 @@ private fun CaptureStep(vm: WalkMapperViewModel, doc: ScanDocument, camera: ArSc
     }
 }
 
+/** Where the current room is in its loop: name it → mark its corners → mark its doorways → room done → next room or finish. */
+internal enum class RoomPhase { NAME_ROOM, CORNERS, DOORWAYS, DONE }
+internal fun roomPhase(room: ScanRoom?): RoomPhase = when {
+    room == null -> RoomPhase.NAME_ROOM
+    room.confirmed -> RoomPhase.DONE
+    room.corners.size < 3 -> RoomPhase.CORNERS
+    else -> RoomPhase.DOORWAYS
+}
+
+/** The one thing to do next, in plain words, with its buttons. Shown at the top of step 3 whether the camera is on or off. */
+@Composable
+private fun NowCard(vm: WalkMapperViewModel, doc: ScanDocument, onRoomDialog: (String) -> Unit, onFinishFloor: () -> Unit) {
+    val room = vm.room
+    val doorways = room?.let { r -> doc.doors.count { r.id in it.roomIds } } ?: 0
+    val doorwayWord = if (doorways == 1) "doorway" else "doorways"
+    Surface(color = MaterialTheme.colorScheme.primaryContainer, contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("What to do now", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+            when (roomPhase(room)) {
+                RoomPhase.NAME_ROOM -> {
+                    Text("Give the room you're standing in a name, for example Bedroom.", style = MaterialTheme.typography.bodyLarge)
+                    Button(onClick = { onRoomDialog("new") }, enabled = !vm.busy, modifier = Modifier.fillMaxWidth()) { Text("Name this room") }
+                }
+                RoomPhase.CORNERS -> Text("Mark every corner of ${room!!.name}, going round the room in one direction. " +
+                    "${room.corners.size} marked so far (at least 3 needed).", style = MaterialTheme.typography.bodyLarge)
+                RoomPhase.DOORWAYS -> if (vm.tool == "DOOR") {
+                    Text(if (vm.pendingEndpoint == null) "Doorway: tap the floor at one side of the opening."
+                        else "Now tap the floor at the other side of the opening.", style = MaterialTheme.typography.bodyLarge)
+                    Text("$doorways $doorwayWord marked in ${room!!.name}. Mark every doorway that leads out of this room, then tap Room done.",
+                        style = MaterialTheme.typography.bodySmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { vm.chooseTool("CORNER") }, modifier = Modifier.weight(1f)) { Text("Back to corners") }
+                        Button(onClick = { vm.finishRoom() }, enabled = !vm.busy, modifier = Modifier.weight(1f)) { Text("Room done") }
+                    }
+                } else {
+                    Text("${room!!.name} has ${room.corners.size} corners. Missed one? Keep marking corners.", style = MaterialTheme.typography.bodyLarge)
+                    Text("All corners marked? Next, mark each doorway out of this room, then tap Room done.", style = MaterialTheme.typography.bodyMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { vm.chooseTool("DOOR") }, enabled = !vm.busy, modifier = Modifier.weight(1f)) { Text("Mark a doorway") }
+                        Button(onClick = { vm.finishRoom() }, enabled = !vm.busy, modifier = Modifier.weight(1f)) { Text("Room done") }
+                    }
+                }
+                RoomPhase.DONE -> {
+                    Text("${room!!.name} is done ✓  (${room.corners.size} corners, $doorways $doorwayWord)",
+                        style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                    Text("Walk into the next room and map it, or finish if every room on this floor is mapped.", style = MaterialTheme.typography.bodyMedium)
+                    Button(onClick = { vm.chooseTool("CORNER"); onRoomDialog("new") }, enabled = !vm.busy, modifier = Modifier.fillMaxWidth()) { Text("Map the next room") }
+                    OutlinedButton(onClick = onFinishFloor, enabled = !vm.busy, modifier = Modifier.fillMaxWidth()) { Text("All rooms are mapped") }
+                    TextButton(onClick = vm::unconfirmRoom) { Text("Reopen ${room.name} to change it") }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun CornersStep(vm: WalkMapperViewModel, doc: ScanDocument, camera: ArScanView?, aligned: Boolean, arSupported: Boolean,
     measured: Boolean, view: CameraView, onMeasured: (Boolean) -> Unit, onStartCamera: () -> Unit, onStopCamera: () -> Unit,
     onCheckSupport: () -> Unit, onRoomDialog: (String) -> Unit, onFinishFloor: () -> Unit) {
     val room = vm.room
+    val phase = roomPhase(room)
     val bigButton = Modifier.fillMaxWidth().heightIn(min = 52.dp)
-    StepHeader(3, MAPPER_STEPS, "Mark the corners of this room",
+    val title = when (phase) {
+        RoomPhase.NAME_ROOM -> "Name the room"
+        RoomPhase.CORNERS -> "Mark the corners of ${room!!.name}"
+        RoomPhase.DOORWAYS -> if (vm.tool == "DOOR") "Mark the doorways of ${room!!.name}" else "Corners and doorways of ${room!!.name}"
+        RoomPhase.DONE -> "${room!!.name} is done"
+    }
+    StepHeader(3, MAPPER_STEPS, title,
         if (measured && camera == null) "Type in where each corner is, measured with a tape, going round the room in order."
-        else "Tap the corners in order from wherever you have a clear view. Use Above corner or Corner behind furniture when the floor corner is hidden.",
-        "The corners make the room's outline on the map.",
-        "Go round the room in one direction. If furniture covers the bottom of a corner, aim at the wall or ceiling straight above it — TURN drops the point down to the floor. " +
+        else "Each room: mark its corners, then its doorways, then tap Room done.",
+        "The corners make the room's outline on the map; doorways connect the rooms so TURN can route between them.",
+        "Go round the room in one direction. If furniture covers the bottom of a corner, choose 'Above corner' and aim at the wall or ceiling straight above it — TURN drops the point down to the floor. " +
             "If a wardrobe or sofa hides the whole corner, choose 'Corner behind furniture' and tap 2 or more points along each of the two walls — " +
                 "on the wall, or on the floor right where it meets the wall (the skirting line), on either side of the furniture. " +
-            "Walking into another room? Mark the doorway with 'Doorway', then tap 'Next room'. When every room on this floor is done, tap 'Finish floor'.")
-    Row(verticalAlignment = UiAlignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(room?.name ?: "No room yet", style = MaterialTheme.typography.titleMedium)
-            Text(room?.let { "${it.corners.size} ${if (it.corners.size == 1) "corner" else "corners"} marked${if (it.confirmed) " · finished" else ""}" }
-                ?: "Name a room to start", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        if (room != null) TextButton(onClick = { onRoomDialog("rename") }) { Text("Rename") }
-    }
-    if (doc.rooms.size > 1) Choice("Room", vm.currentRoomId, doc.rooms.map { it.id to it.name }, vm::chooseRoom)
-    if (room?.confirmed == true) {
-        Text("This room is marked finished. Reopen it to add more corners.", style = MaterialTheme.typography.bodySmall)
-        OutlinedButton(onClick = vm::unconfirmRoom) { Text("Reopen room") }
-    }
-    ToolPicker(vm)
+            "Doorways: tap the floor at each side of the opening, on the line of the wall. TURN finds the wall itself.")
+    NowCard(vm, doc, onRoomDialog, onFinishFloor)
+    if (doc.rooms.size > 1) Choice("Room", vm.currentRoomId, doc.rooms.map { it.id to "${it.name}${if (it.confirmed) " ✓" else ""}" }, vm::chooseRoom)
+    if (room != null) TextButton(onClick = { onRoomDialog("rename") }) { Text("Rename ${room.name}") }
+    if (phase == RoomPhase.CORNERS || (phase == RoomPhase.DOORWAYS && vm.tool != "DOOR")) ToolPicker(vm)
     if (camera != null) {
         val label = when (vm.tool) {
-            "CORNER", "ENTRANCE", "BOUNDARY", "ABOVE_CORNER" -> "Mark corner"
+            "CORNER", "ENTRANCE", "BOUNDARY", "ABOVE_CORNER" -> "Mark corner ${(room?.corners?.size ?: 0) + 1}"
             "WALL_CORNER" -> "Mark wall point"
             "DOOR" -> if (vm.pendingEndpoint == null) "Mark first side of doorway" else "Mark other side of doorway"
             else -> if (vm.pendingEndpoint == null) "Mark first end of wall" else "Mark other end of wall"
         }
-        Button(onClick = { camera.markVisible(view) },
-            enabled = aligned && vm.arStatus.tracking && !view.outline && room != null && (vm.tool !in HiddenCorners.CORNER_TOOLS || room.confirmed == false),
+        val canMark = room != null && (if (vm.tool in HiddenCorners.CORNER_TOOLS) !room.confirmed else true)
+        if (phase != RoomPhase.NAME_ROOM && phase != RoomPhase.DONE) Button(onClick = { camera.markVisible(view) },
+            enabled = aligned && vm.arStatus.tracking && !view.outline && canMark,
             shape = CircleShape, modifier = bigButton) { Text(label) }
         if (!aligned) Text(TRACKING_LOST_HINT, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
         else if (view.outline) Text("Tap Show camera to mark points.", style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
-        else Text("Put the + on the spot and press the button, or tap the spot on the camera picture.", style = MaterialTheme.typography.bodySmall,
+        else if (phase != RoomPhase.DONE) Text("Put the + on the spot and press the button, or tap the spot on the camera picture.", style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = vm::undo, enabled = !vm.busy, modifier = Modifier.weight(1f)) { Text("Undo") }
-            OutlinedButton(onClick = { onRoomDialog("new") }, enabled = !vm.busy, modifier = Modifier.weight(1f)) { Text("Next room") }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = onStopCamera, modifier = Modifier.weight(1f)) { Text("Pause camera") }
-            FilledTonalButton(onClick = onFinishFloor, modifier = Modifier.weight(1f)) { Text("Finish floor") }
         }
         return
     }
@@ -468,11 +519,7 @@ private fun CornersStep(vm: WalkMapperViewModel, doc: ScanDocument, camera: ArSc
         }
         TextButton(onClick = { onMeasured(true) }) { Text("Enter measurements instead") }
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(onClick = vm::undo, enabled = !vm.busy, modifier = Modifier.weight(1f)) { Text("Undo") }
-        OutlinedButton(onClick = { onRoomDialog("new") }, enabled = !vm.busy, modifier = Modifier.weight(1f)) { Text(if (room == null) "Name room" else "Next room") }
-    }
-    if (doc.points().isNotEmpty()) FilledTonalButton(onClick = onFinishFloor, modifier = Modifier.fillMaxWidth()) { Text("Finish floor") }
+    OutlinedButton(onClick = vm::undo, enabled = !vm.busy, modifier = Modifier.fillMaxWidth()) { Text("Undo") }
 }
 
 @Composable
@@ -522,7 +569,7 @@ private fun MeasuredEntry(vm: WalkMapperViewModel, onRoomDialog: (String) -> Uni
 
 /** Step 4: check each room's outline and mark it finished. */
 @Composable
-private fun ReviewStep(vm: WalkMapperViewModel, doc: ScanDocument, onBack: () -> Unit, onNext: () -> Unit, onEdit: () -> Unit) {
+private fun ReviewStep(vm: WalkMapperViewModel, doc: ScanDocument, onBack: () -> Unit, onNext: () -> Unit, onAnotherRoom: () -> Unit, onEdit: () -> Unit) {
     StepHeader(4, MAPPER_STEPS, "Check the outline",
         "Look at the map: does each room's shape match the real room? If it does, tap Looks right.",
         "TURN uses these outlines to know where you can walk.",
@@ -560,11 +607,12 @@ private fun ReviewStep(vm: WalkMapperViewModel, doc: ScanDocument, onBack: () ->
     if (room?.confirmed == true) TextButton(onClick = vm::unconfirmRoom) { Text("Reopen ${room.name} to change it") }
     OutlinedButton(onClick = onEdit, modifier = Modifier.fillMaxWidth()) { Text("Fix corners, walls and doorways") }
     TextButton(onClick = onBack) { Text("Back to marking corners") }
+    TextButton(onClick = onAnotherRoom) { Text("Map another room") }
 }
 
 /** Step 5: one tape measurement checks the scale. */
 @Composable
-private fun MeasureStep(vm: WalkMapperViewModel, doc: ScanDocument, onBack: () -> Unit, onNext: () -> Unit) {
+private fun MeasureStep(vm: WalkMapperViewModel, doc: ScanDocument, onBack: () -> Unit, onNext: () -> Unit, onAnotherRoom: () -> Unit) {
     var a by remember { mutableStateOf<String?>(null) }; var b by remember { mutableStateOf<String?>(null) }
     var length by remember { mutableStateOf("") }; var calibration by remember { mutableStateOf(false) }
     StepHeader(5, MAPPER_STEPS, "Check the size with a tape measure",
@@ -593,6 +641,7 @@ private fun MeasureStep(vm: WalkMapperViewModel, doc: ScanDocument, onBack: () -
             val ok = error <= max(doc.thresholds.validationAbsoluteTolerance, m.measured * doc.thresholds.validationRelativeTolerance)
             Text("$pair: you measured %.2f m, the map says %.2f m (%.0f %% off) %s".format(m.measured, now, 100 * error / m.measured, if (ok) "✓ good" else "✗ too far off"),
                 style = MaterialTheme.typography.bodyMedium, color = if (ok) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error)
+            if (!ok) TextButton(onClick = { vm.removeMeasurement(m.id) }, enabled = !vm.busy) { Text("Remove this measurement") }
         }
     }
     if (doc.measurements.any { it.purpose == "VALIDATION" }) {
@@ -610,11 +659,22 @@ private fun MeasureStep(vm: WalkMapperViewModel, doc: ScanDocument, onBack: () -
         Text("Next: name and save")
     }
     TextButton(onClick = onBack) { Text("Back to the outline") }
+    TextButton(onClick = onAnotherRoom) { Text("Map another room") }
+}
+
+/** Button text for a one-tap fix offered next to a save problem. */
+internal fun fixLabel(fix: IssueFix): String = when (fix) {
+    is IssueFix.RemoveMeasurement -> "Remove this measurement"
+    is IssueFix.FinishRoom -> "Mark this room finished"
+    is IssueFix.RemoveDoor -> "Remove this doorway"
+    IssueFix.ReviewSections -> "The rooms line up"
+    IssueFix.JoinRooms -> "Square up and join rooms"
+    IssueFix.ForgetSizeFixes -> "Forget old size fixes"
 }
 
 /** Step 6: name the floor and save it as a TURN map. */
 @Composable
-private fun SaveStep(vm: WalkMapperViewModel, doc: ScanDocument, onPublish: () -> Unit, onExit: () -> Unit, onJson: () -> Unit, onPng: () -> Unit, onBack: () -> Unit) {
+private fun SaveStep(vm: WalkMapperViewModel, doc: ScanDocument, onPublish: () -> Unit, onExit: () -> Unit, onJson: () -> Unit, onPng: () -> Unit, onBack: () -> Unit, onAnotherRoom: () -> Unit) {
     StepHeader(6, MAPPER_STEPS, "Name and save the floor plan",
         "Give this floor a name (for example 'Ground floor') and tap Save floor plan.",
         "TURN saves it as a new map you can navigate on. Your existing maps are not changed.",
@@ -624,7 +684,17 @@ private fun SaveStep(vm: WalkMapperViewModel, doc: ScanDocument, onPublish: () -
     val blocking = issues.filter { it.blocking }
     if (blocking.isNotEmpty()) {
         Text("Before you can save:", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.error)
-        blocking.forEach { Text("• ${it.message}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+        blocking.forEach { issue ->
+            Surface(color = MaterialTheme.colorScheme.errorContainer, contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    Text(issue.message, style = MaterialTheme.typography.bodySmall)
+                    val fix = issue.fix
+                    if (fix != null) TextButton(onClick = { vm.applyFix(fix) }, enabled = !vm.busy) { Text(fixLabel(fix)) }
+                    else if (issue.message.startsWith("Measure one wall")) TextButton(onClick = onBack) { Text("Go to the tape check") }
+                }
+            }
+        }
     }
     issues.filterNot { it.blocking }.forEach { Text("Note: ${it.message}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
     OutlinedTextField(doc.name, vm::name, label = { Text("Floor name") }, placeholder = { Text("e.g. Ground floor") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -637,6 +707,7 @@ private fun SaveStep(vm: WalkMapperViewModel, doc: ScanDocument, onPublish: () -
         if (doc.publishedFloorId != null) OutlinedButton(onClick = onPng, modifier = Modifier.fillMaxWidth()) { Text("Export image (PNG)") }
     }
     TextButton(onClick = onBack) { Text("Back to the tape check") }
+    TextButton(onClick = onAnotherRoom) { Text("Map another room") }
 }
 
 /** "Corner behind furniture": progress of the two wall-point sets and the steps to place the corner where they meet. */

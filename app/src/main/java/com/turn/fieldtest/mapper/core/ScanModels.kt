@@ -77,13 +77,10 @@ fun scanId() = UUID.randomUUID().toString()
     val coordinateSystem: String = "METRES_X_RIGHT_Y_UP_OPERATOR_FORWARD",
     val publicationIssues: List<String> = emptyList(), val publishedVenueId: String? = null) {
     fun points() = rooms.flatMap { it.corners }
-    fun withoutMeasurement(id: String): ScanDocument {
-        require(measurements.none {it.id==id && it.calibrationApplied}) {"Applied calibration is retained as lineage. Undo its scale correction before removing it."}
-        return copy(measurements=measurements.filterNot {it.id==id})
-    }
-    fun requireRemovablePoints(ids: Set<String>) {
-        require(measurements.none {it.calibrationApplied && (it.pointA in ids || it.pointB in ids)}) {"These points belong to an applied calibration. Undo the calibration before deleting them."}
-    }
+    /** Removes a tape measurement. A size fix it already applied stays applied; only the record goes. */
+    fun withoutMeasurement(id: String): ScanDocument = copy(measurements=measurements.filterNot {it.id==id})
+    /** Measurements on any of these corners are dropped with them, so deleting a corner never blocks saving. */
+    fun withoutMeasurementsOn(ids: Set<String>): ScanDocument = copy(measurements=measurements.filterNot {it.pointA in ids || it.pointB in ids})
     /** Keep captured history when undoing edits, expressed in the restored geometry's frame. */
     fun restoreGeometry(snapshot: ScanDocument): ScanDocument {
         require(snapshot.id==id && snapshot.floorId==floorId && snapshot.venueId==venueId)

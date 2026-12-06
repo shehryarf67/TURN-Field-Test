@@ -37,3 +37,20 @@ class MapperWizardStepTest {
         assertEquals(6, wizardStep(MapperStage.SAVE, false, false, false, false, true, false))
     }
 }
+
+class RoomPhaseTest {
+    private fun room(corners: Int, done: Boolean = false) = com.turn.fieldtest.mapper.core.ScanRoom("r", "Bedroom",
+        List(corners) { com.turn.fieldtest.mapper.core.ScanPoint("p$it", com.turn.fieldtest.mapper.core.P2(it.toDouble(), (it % 2).toDouble()), "MEASURED", "s") }, done)
+    @Test fun eachRoomGoesNameCornersDoorwaysDone() {
+        assertEquals(com.turn.fieldtest.mapper.ui.RoomPhase.NAME_ROOM, com.turn.fieldtest.mapper.ui.roomPhase(null))
+        assertEquals(com.turn.fieldtest.mapper.ui.RoomPhase.CORNERS, com.turn.fieldtest.mapper.ui.roomPhase(room(2)))
+        assertEquals(com.turn.fieldtest.mapper.ui.RoomPhase.DOORWAYS, com.turn.fieldtest.mapper.ui.roomPhase(room(4)))
+        assertEquals(com.turn.fieldtest.mapper.ui.RoomPhase.DONE, com.turn.fieldtest.mapper.ui.roomPhase(room(4, done = true)))
+    }
+    @Test fun everyFixHasAPlainButtonLabel() {
+        val fixes = listOf(com.turn.fieldtest.mapper.core.IssueFix.RemoveMeasurement("m"), com.turn.fieldtest.mapper.core.IssueFix.FinishRoom("r"),
+            com.turn.fieldtest.mapper.core.IssueFix.RemoveDoor("d"), com.turn.fieldtest.mapper.core.IssueFix.ReviewSections,
+            com.turn.fieldtest.mapper.core.IssueFix.JoinRooms, com.turn.fieldtest.mapper.core.IssueFix.ForgetSizeFixes)
+        assertEquals(fixes.size, fixes.map { com.turn.fieldtest.mapper.ui.fixLabel(it) }.distinct().size)
+    }
+}
