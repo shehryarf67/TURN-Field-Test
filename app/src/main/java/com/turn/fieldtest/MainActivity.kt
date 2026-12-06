@@ -152,6 +152,7 @@ class MainActivity : ComponentActivity() {
                     onConnectorSuggestionsRequested = runtimeViewModel::suggestConnectors,
                     onCBlockLinkRequested = runtimeViewModel::linkCBlock,
                     onCBlockImportAll = runtimeViewModel::importAllCBlockFloors,
+                    onCBlockDownload = runtimeViewModel::downloadCBlockFloors,
                     onQuickSurveyAllCBlock = runtimeViewModel::applyQuickSurveyToCBlock,
                     onPresenceRetry = runtimeViewModel::retryPresence,
                     onBuildingLocationRequested = {

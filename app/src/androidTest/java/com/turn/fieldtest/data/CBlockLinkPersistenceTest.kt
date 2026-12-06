@@ -4,6 +4,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.turn.fieldtest.core.*
 import com.turn.fieldtest.data.local.TurnDatabase
+import com.turn.fieldtest.data.local.AggregatedWifiFingerprintEntity
+import com.turn.fieldtest.data.local.SurveySessionEntity
 import com.turn.fieldtest.data.repository.*
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -60,6 +62,56 @@ class CBlockLinkPersistenceTest {
         val estimated = repo.connectors(venue).first { CBlockLinks.isEstimated(it.entity.label) }
         repo.setVerified(estimated.entity.id, true)
         assertEquals(CBlockLinks.confirmedLabel(estimated.entity.label), repo.connectors(venue).first { it.entity.id == estimated.entity.id }.entity.label)
+    }
+
+    @Test fun cloudImportKeepsSurveyedFloorsAndRoutesAfterOfflineReopen() = runBlocking {
+        var database = TurnDatabase.build(context, name).also { db = it }
+        val venue = cBlock(database, listOf("C-F3", "C-F4"))
+        val table = CBlockLinkTable.parse(text(CBlockLinks.ASSET))
+        ConnectorRepository(database).linkCBlock(venue, table, 10L)
+        val priorLinks = ConnectorRepository(database).connectors(venue)
+        val thirdId = database.floorPlanDao().observeFloors(venue).first().single { it.name == "C-F3" }.id
+        val third = ProjectRepository(database).load(ProjectContext(venue, thirdId))
+        val point = third.points.first()
+        val survey = SurveySessionEntity("survey", venue, thirdId, point.id, point.xMetres, point.yMetres,
+            "test", "test", "35", "1", dataMode = "REAL_DEVICE", startedAtEpochMillis = 11L)
+        val fingerprint = AggregatedWifiFingerprintEntity("fingerprint", point.id, survey.id, "aa:bb",
+            -55.0, -55.0, 0.0, -55, -55, 1, 1, 1, 1.0, calculatedAtEpochMillis = 12L)
+        database.surveyDao().upsertSession(survey)
+        database.surveyDao().upsertAggregatedFingerprints(listOf(fingerprint))
+        fun download(name: String, level: Int): DownloadedFloor {
+            val bytes = text("mapper/$name.json").encodeToByteArray()
+            val id = name.lowercase(java.util.Locale.ROOT)
+            return validateCatalogueFloor(CatalogueFloor(id, level, 2, "maps/c-block/$id/v2.json",
+                sha256(bytes), bytes.size, frameChanged = true), bytes)
+        }
+        val added = CBlockDownloadInstaller(database, context).install(
+            listOf(download("C-F3", 3), download("C-F4", 4), download("C-F5", 5)), venue)
+        val imported = added.single()
+        ProjectRepository(database).load(imported).asset?.contentUri?.let { images += File(android.net.Uri.parse(it).path!!) }
+        assertTrue(CBlockDownloadInstaller(database, context).install(listOf(download("C-F5", 5)), venue).isEmpty())
+        database.close()
+        database = TurnDatabase.build(context, name).also { db = it }
+        val projects = ProjectRepository(database)
+        val after = projects.load(third.context, persistRepairs = false)
+        assertEquals(third.floor, after.floor)
+        assertEquals(third.nodes, after.nodes)
+        assertEquals(third.edges, after.edges)
+        assertEquals(third.points, after.points)
+        assertEquals(listOf(fingerprint), database.surveyDao().aggregatedFingerprintsForSession(survey.id))
+        val restoredLinks = ConnectorRepository(database).connectors(venue)
+        assertEquals(priorLinks, restoredLinks)
+        val fourth = projects.load(ProjectContext(venue,
+            database.floorPlanDao().observeFloors(venue).first().single { it.name == "C-F4" }.id))
+        val building = assembleSessionBuilding(after, listOf(fourth), restoredLinks, true, false)
+        val graphs = building.floorMaps.mapValues { (id, saved) ->
+            NavigationGraph(building.metricMap.floors.getValue(id), saved.nodes.map { it.core() }, saved.edges.map { it.core() })
+        }
+        val start = graphs.getValue(thirdId).nodes.first().point
+        val destination = graphs.getValue(fourth.floor.id).nodes.first { it.poiId != null }.id
+        val route = MultiFloorRouter(graphs, building.topology).route(thirdId, start, fourth.floor.id, destination)
+        assertTrue(route is MultiFloorRouteResult.Found && route.route.crossesFloors)
+        assertEquals(5, projects.load(imported, persistRepairs = false).floor.levelNumber)
     }
 
     @Test fun linksSavedUncheckedByAnEarlierVersionAreUpgraded() = runBlocking {

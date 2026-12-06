@@ -47,6 +47,7 @@ data class TurnAppActions(
     val onCBlockLinkRequested: () -> Unit = {},
     /** Imports every missing C block floor (never replacing anything) into one building, then links the block. */
     val onCBlockImportAll: () -> Unit = {},
+    val onCBlockDownload: (String, String) -> Unit = { _, _ -> },
     /** Quick floor survey (5 Wi-Fi spots) on every C block floor of the open building, saved at once. */
     val onQuickSurveyAllCBlock: () -> Unit = {},
     /** Banner action "Retry" while the presence check says you are not in the building. */

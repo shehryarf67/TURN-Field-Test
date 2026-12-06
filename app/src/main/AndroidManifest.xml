@@ -8,6 +8,7 @@
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
 
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <!-- Wi-Fi scan results reveal physical location; neverForLocation is intentionally absent. -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />

@@ -778,6 +778,71 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    fun downloadCBlockFloors(email: String, password: String) {
+        if (importBlocked() || appState.floorLinksBusy || appState.cBlockImportProgress != null) return
+        appState.projectBusy = true
+        appState.cBlockImportProgress = "Signing in and checking C Block maps…"
+        viewModelScope.launch {
+            try {
+                val plan = com.turn.fieldtest.core.CBlockLinks.importPlan(projects.observeProjects().first().map {
+                    com.turn.fieldtest.core.ImportFloor(it.venueId, it.venueName, it.floorName, it.floorLevel)
+                })
+                if (plan.missing.isEmpty()) {
+                    com.turn.fieldtest.data.repository.SupabaseMaps().downloadCBlock(email, password, listOf("C-F3", "C-F4"))
+                    appState.projectStatus = "Supabase access verified for C-F3 and C-F4."
+                    return@launch
+                }
+                val floors = com.turn.fieldtest.data.repository.SupabaseMaps().downloadCBlock(email, password, plan.missing)
+                appState.cBlockImportProgress = "Saving verified maps for offline use…"
+                val added = withContext(Dispatchers.IO) {
+                    com.turn.fieldtest.data.repository.CBlockDownloadInstaller(app.database, app).install(floors, plan.venueId)
+                }
+                val building = added.firstOrNull()?.venueId
+                val linkStatus = if (building == null) null else try {
+                    linkDownloadedCBlock(building)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    "Check floor links in Buildings before navigating between floors."
+                }
+                appState.projects = projects.observeProjects().first()
+                if (appState.activeProject == null) added.firstOrNull()?.let { loadProject(it) }
+                if (building != null && appState.activeProject?.venueId == building) refreshFloorLinks()
+                appState.projectStatus = if (added.isEmpty()) "No missing floors were added."
+                    else "${added.size} C Block floors saved for offline use. ${linkStatus.orEmpty()}".trim()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                appState.projects = projects.observeProjects().first()
+                appState.projectStatus = "C Block download stopped: ${e.message ?: "Check your connection and try again"}. Existing floors were kept."
+            } finally {
+                appState.cBlockImportProgress = null
+                appState.projectBusy = false
+            }
+        }
+    }
+
+    private suspend fun linkDownloadedCBlock(venueId: String): String = withContext(Dispatchers.IO) {
+        // The legacy survey table is in the bundled maps' frames. Use it only for those exports.
+        val table = cBlockTable()
+        val installed = app.database.floorPlanDao().observeFloors(venueId).first()
+        val compatible = installed.mapNotNull { floor ->
+            val source = floor.mapperSourceJson ?: return@mapNotNull null
+            val name = com.turn.fieldtest.core.CBlockLinks.tableName(
+                com.turn.fieldtest.core.CBlockFloor(floor.id, floor.name, floor.levelNumber,
+                    com.turn.fieldtest.core.CBlockLinks.mapperVenueId(source)), table,
+            ) ?: return@mapNotNull null
+            val original = app.assets.open("mapper/$name.json").bufferedReader().use { it.readText() }
+            name.takeIf { kotlinx.serialization.json.Json.parseToJsonElement(source) ==
+                kotlinx.serialization.json.Json.parseToJsonElement(original) }
+        }.toSet()
+        val matched = table.copy(levels = table.levels.filterKeys { it in compatible },
+            landings = table.landings.filterKeys { it in compatible })
+        val result = connectorRepository.linkCBlock(venueId, matched, System.currentTimeMillis())
+        if (compatible.size == table.levels.size) result.message()
+        else "Review stairs and lifts for the downloaded map versions before navigating between floors."
+    }
+
     fun importMapperPackage(asset: String? = null, uri: Uri? = null, replace: Boolean = false, intoVenueId: String? = null) {
         if (importBlocked()) return
         appState.projectBusy=true

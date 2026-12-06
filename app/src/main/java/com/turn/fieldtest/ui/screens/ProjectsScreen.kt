@@ -2,6 +2,7 @@ package com.turn.fieldtest.ui.screens
 
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -11,6 +12,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
@@ -191,7 +194,8 @@ fun ProjectsScreen(state: TurnAppState, actions: TurnAppActions) {
         Text(state.projectStatus, style = MaterialTheme.typography.bodyMedium)
         if (state.hasUnsavedMapChanges) Text("Your map has unsaved changes. Save them in Map setup — opening another floor would throw them away.")
         if (state.sessionLocked) Text("You can switch floors once the current recording has finished saving.")
-        if (state.mode == com.turn.fieldtest.ui.model.DataMode.REAL_DEVICE) CBlockImportCard(state, importAllowed, actions.onCBlockImportAll)
+        if (state.mode == com.turn.fieldtest.ui.model.DataMode.REAL_DEVICE)
+            CBlockImportCard(state, importAllowed, actions.onCBlockImportAll, actions.onCBlockDownload)
         if (state.projects.isEmpty() && !state.startupLoading) {
             PremiumCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(0.dp)) {
                 EmptyState("No buildings yet", "Tap Add a building to start. Then map each floor with your phone (Tools → Map a floor with your phone), " +
@@ -347,13 +351,17 @@ internal const val IMPORT_ALL_C_BLOCK = "Import all 7 C block floors"
 
 /** "Import all 7 C block floors": adds the missing C floors to one building (never replacing anything), then links them. */
 @Composable
-private fun CBlockImportCard(state: TurnAppState, enabled: Boolean, onImport: () -> Unit) {
+private fun CBlockImportCard(
+    state: TurnAppState,
+    enabled: Boolean,
+    onImport: () -> Unit,
+    onDownload: (String, String) -> Unit,
+) {
     val plan = com.turn.fieldtest.core.CBlockLinks.importPlan(state.projects.map {
         com.turn.fieldtest.core.ImportFloor(it.venueId, it.venueName, it.floorName, it.floorLevel)
     })
     val progress = state.cBlockImportProgress
-    // Once the block is complete the card is no longer needed.
-    if (progress == null && plan.missing.isEmpty() && plan.blocked.isEmpty()) return
+    var signIn by remember { mutableStateOf(false) }
     PremiumCard(Modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -362,7 +370,7 @@ private fun CBlockImportCard(state: TurnAppState, enabled: Boolean, onImport: ()
                     Text("C block field test", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Text(when {
                         plan.venueId == null -> "Adds B1, GF and F1–F5 as one new building, then links the stairs and lift."
-                        plan.missing.isEmpty() -> "${plan.venueName} has every C floor it can hold."
+                        plan.missing.isEmpty() -> "Verify access to the published C-F3 and C-F4 maps."
                         else -> "Adds ${plan.missing.joinToString(", ")} to ${plan.venueName}, then links the stairs and lift. Nothing is replaced."
                     }, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -373,10 +381,46 @@ private fun CBlockImportCard(state: TurnAppState, enabled: Boolean, onImport: ()
                 LinearProgressIndicator(Modifier.fillMaxWidth())
                 Text(progress, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
             }
-            if (plan.missing.isNotEmpty()) com.turn.fieldtest.ui.components.PrimaryButton(onClick = onImport, enabled = enabled && progress == null,
-                modifier = Modifier.fillMaxWidth()) { Text(IMPORT_ALL_C_BLOCK) }
+            com.turn.fieldtest.ui.components.PrimaryButton(onClick = { signIn = true }, enabled = enabled && progress == null,
+                modifier = Modifier.fillMaxWidth()) {
+                Text(if (plan.missing.isEmpty()) "Check C Block map access" else "Download C Block maps")
+            }
+            if (plan.missing.isNotEmpty()) {
+                OutlinedButton(onClick = onImport, enabled = enabled && progress == null,
+                    modifier = Modifier.fillMaxWidth()) { Text(IMPORT_ALL_C_BLOCK) }
+            }
         }
     }
+    if (signIn) CBlockDownloadDialog(onDismiss = { signIn = false }, onDownload = { email, password ->
+        signIn = false
+        onDownload(email, password)
+    })
+}
+
+@Composable
+private fun CBlockDownloadDialog(onDismiss: () -> Unit, onDownload: (String, String) -> Unit) {
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Download C Block maps") },
+        text = {
+            Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Sign in with your approved map account. Saved floors and Wi-Fi recordings stay on this phone.")
+                OutlinedTextField(email, { email = it }, label = { Text("Team email") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email))
+                OutlinedTextField(password, { password = it }, label = { Text("Password") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    visualTransformation = PasswordVisualTransformation())
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onDownload(email.trim(), password) }, enabled = email.isNotBlank() && password.isNotEmpty()) {
+                Text("Sign in and download")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 /** Title of the collapsed section holding the bundled university floors (tests expand it by this name). */
