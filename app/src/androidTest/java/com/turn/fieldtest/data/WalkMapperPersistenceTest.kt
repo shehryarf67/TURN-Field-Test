@@ -93,6 +93,53 @@ class WalkMapperPersistenceTest {
         assertEquals(2,ProjectRepository(reopened).load(ProjectContext(mappedVenue,mapped)).regions.size)
         assertEquals(before.aggregatedWifiFingerprints,reopened.backupDao().createExport(13).aggregatedWifiFingerprints)
     }
+    @Test fun lostPublicationLinkRecoversOnlyMatchingRoomsAndPreservesSavedFloorData() = runBlocking {
+        val database = open()
+        seed(database)
+        val scans = ScanRepository(database, context)
+        val projects = ProjectRepository(database)
+        val original = document().transformed(Alignment(tx = -3.0, ty = -2.0))
+        val groundId = scans.publish(original)
+        val published = requireNotNull(scans.load(original.id))
+        val venue = requireNotNull(published.publishedVenueId)
+        val upper = projects.addFloor(venue, "Upper floor", 1, 5)
+        scans.publish(document().copy(id = "upper-scan", venueId = venue, floorId = upper.floorId))
+        listOf(groundId, upper.floorId).forEach { id ->
+            val image = database.floorPlanDao().observeAsset(id).first()!!
+            images.add(File(Uri.parse(image.contentUri).path!!))
+        }
+        val landing = MetricPoint(2.0, 2.0)
+        ConnectorRepository(database).save(ConnectorDraft(ConnectorKind.STAIRS, groundId, landing,
+            upper.floorId, landing, "Stairs", 15.0), bidirectional = true, accessible = false, verifiedOnSite = true)
+        database.floorPlanDao().upsertReferencePoint(ReferencePointEntity("ground-rp", groundId, "Ground spot",
+            2.0, 2.0, true, updatedAtEpochMillis = 6))
+
+        val firstRoom = original.rooms.first()
+        val edited = firstRoom.copy(corners = firstRoom.corners.mapIndexed { i, corner ->
+            if (i == 0) corner.copy(p = corner.p.copy(x = corner.p.x + 0.15)) else corner
+        })
+        scans.save(original.copy(rooms = listOf(edited) + original.rooms.drop(1)))
+        assertNull(scans.draftPublishedTo(groundId))
+        scans.save(original)
+        assertTrue(projects.observeProjects().first().single { it.floorId == groundId }.hasPublishedArDraft)
+        val before = database.backupDao().createExport(10)
+        val restored = requireNotNull(scans.draftPublishedTo(groundId))
+        assertEquals(groundId, restored.floorId)
+        assertEquals(groundId, restored.publishedFloorId)
+        assertEquals(venue, restored.publishedVenueId)
+        assertEquals(published.publicationTransform, restored.publicationTransform)
+        val after = database.backupDao().createExport(10)
+        assertEquals(before, after.copy(scanDrafts = before.scanDrafts))
+
+        assertEquals(groundId, scans.publish(restored.copy(rooms = restored.rooms.map {
+            if (it.id == firstRoom.id) it.copy(type = "BEDROOM") else it
+        })))
+        assertEquals("BEDROOM", database.navigationDao().destinations(groundId)
+            .single { it.name == firstRoom.name }.kind)
+        assertEquals(before.verticalTransitions, database.backupDao().createExport(10).verticalTransitions)
+        assertEquals(published.publicationTransform, scans.load(original.id)!!.publicationTransform)
+    }
+
     @Test fun failedPublicationRollsBackDatabaseAndDeletesOnlyItsNewImage()=runBlocking {
         val database=open(); seed(database); val repository=ScanRepository(database,context); repository.save(document())
         val before=database.backupDao().createExport(10)

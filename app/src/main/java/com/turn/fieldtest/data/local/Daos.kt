@@ -6,6 +6,7 @@ import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
+import com.turn.fieldtest.mapper.data.WALK_MAPPER_DRAFT_NOTE_PREFIX
 
 @Dao
 interface VenueDao {
@@ -30,7 +31,10 @@ interface FloorPlanDao {
             (SELECT COUNT(*) FROM floors WHERE venueId = v.id) = 1) AS standaloneArFloor,
         EXISTS(SELECT 1 FROM walk_scan_drafts d WHERE d.floorId = f.id) AS hasArDrafts,
         EXISTS(SELECT 1 FROM walk_scan_drafts d
-            WHERE instr(d.documentJson, '"publishedFloorId":"' || f.id || '"') > 0) AS hasPublishedArDraft,
+            WHERE instr(d.documentJson, '"publishedFloorId":"' || f.id || '"') > 0)
+        OR EXISTS(SELECT 1 FROM points_of_interest p JOIN walk_scan_drafts d
+            ON p.notes = '$WALK_MAPPER_DRAFT_NOTE_PREFIX' || d.id
+            WHERE p.floorId = f.id AND instr(d.documentJson, '"publishedFloorId":null') > 0) AS hasPublishedArDraft,
         (SELECT COUNT(*) FROM reference_points r WHERE r.floorId = f.id) AS referencePointCount,
         (SELECT COUNT(DISTINCT a.referencePointId) FROM aggregated_wifi_fingerprints a
          JOIN reference_points r ON r.id = a.referencePointId WHERE r.floorId = f.id) AS fingerprintPointCount,

@@ -4,6 +4,8 @@ import androidx.room.*
 import com.turn.fieldtest.data.local.FloorEntity
 import kotlinx.serialization.Serializable
 
+internal const val WALK_MAPPER_DRAFT_NOTE_PREFIX = "TURN WALK MAPPER; operator-confirmed geometry; draft "
+
 @Serializable
 @Entity(tableName="walk_scan_drafts",foreignKeys=[ForeignKey(entity=FloorEntity::class,parentColumns=["id"],childColumns=["floorId"],onDelete=ForeignKey.CASCADE)],indices=[Index("floorId")])
 data class ScanDraftEntity(@PrimaryKey val id: String,val floorId: String,val documentJson: String,val status: String,val updatedAtEpochMillis: Long)

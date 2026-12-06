@@ -91,7 +91,9 @@ fun scanId() = UUID.randomUUID().toString()
         val current=segments.associateBy {it.id}; val restored=snapshot.segments.associateBy {it.id}
         val historySafe=snapshot.segments.map {s->current[s.id]?.let {live->s.copy(frame=live.frame ?: s.frame,
             interrupted=s.interrupted || live.interrupted,reviewedAfterLoss=s.reviewedAfterLoss && live.reviewedAfterLoss)} ?: s}
-        return snapshot.copy(segments=historySafe,poses=poses.mapNotNull {p->
+        // Undo geometry edits without reverting the identity and frame of an already saved floor.
+        return snapshot.copy(publishedFloorId=publishedFloorId,publishedVenueId=publishedVenueId,
+            publicationTransform=publicationTransform,publicationIssues=publicationIssues,segments=historySafe,poses=poses.mapNotNull {p->
             val from=current[p.segmentId] ?: return@mapNotNull null
             val to=restored[p.segmentId] ?: return@mapNotNull null
             p.copy(mapPoint=p.mapPoint?.let {to.alignment.apply(from.alignment.inverse(it))})

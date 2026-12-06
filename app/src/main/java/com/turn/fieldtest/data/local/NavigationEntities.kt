@@ -32,6 +32,8 @@ interface NavigationDao {
     @Query("SELECT * FROM navigation_nodes WHERE floorId = :floorId ORDER BY id") suspend fun nodes(floorId: String): List<NavigationNodeEntity>
     @Query("SELECT * FROM navigation_edges WHERE floorId = :floorId ORDER BY id") suspend fun edges(floorId: String): List<NavigationEdgeEntity>
     @Query("SELECT * FROM points_of_interest WHERE floorId = :floorId ORDER BY name") suspend fun destinations(floorId: String): List<PointOfInterestEntity>
+    @Query("SELECT DISTINCT floorId FROM points_of_interest WHERE notes = :notes")
+    suspend fun floorsPublishedWithNotes(notes: String): List<String>
     @Upsert suspend fun saveNodes(nodes: List<NavigationNodeEntity>)
     @Upsert suspend fun saveEdges(edges: List<NavigationEdgeEntity>)
     @Upsert suspend fun saveDestinations(points: List<PointOfInterestEntity>)

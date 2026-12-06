@@ -25,11 +25,43 @@ class ScanRepository(private val db: TurnDatabase,private val context: Context) 
         json.decodeFromString<ScanDocument>(row.documentJson).also {doc->require(doc.id==row.id && doc.floorId==row.floorId && doc.version==1 && db.floorPlanDao().getFloor(row.floorId)?.venueId==doc.venueId) {"Scan ownership/version is invalid"}}
     }
     suspend fun drafts(floor: String) = db.scanDraftDao().forFloor(floor)
-    /** The newest map that was saved as [floor] (its draft lives on the floor it was started from), moved onto [floor] so editing continues there. */
-    suspend fun draftPublishedTo(floor: String): ScanDocument? {
-        val row=db.floorPlanDao().getFloor(floor) ?: return null
-        return db.scanDraftDao().referencingFloor(floor).mapNotNull { runCatching { json.decodeFromString<ScanDocument>(it.documentJson) }.getOrNull() }
-            .filter { it.publishedFloorId==floor && it.version==1 }.maxByOrNull { it.updatedAt }?.copy(floorId=floor,venueId=row.venueId)
+    /** Opens the saved floor's draft, recovering a lost publication link from matching saved rooms. */
+    suspend fun draftPublishedTo(floor: String): ScanDocument? = db.withTransaction {
+        val plans = db.floorPlanDao()
+        val target = plans.getFloor(floor) ?: return@withTransaction null
+        val published = db.scanDraftDao().referencingFloor(floor)
+            .mapNotNull { runCatching { json.decodeFromString<ScanDocument>(it.documentJson) }.getOrNull() }
+            .filter { it.publishedFloorId == floor && it.version == 1 }
+            .maxByOrNull { it.updatedAt }
+        if (published != null) return@withTransaction published.copy(floorId = floor, venueId = target.venueId)
+
+        val navigation = db.navigationDao()
+        val places = navigation.destinations(floor).filter { it.notes?.startsWith(WALK_MAPPER_DRAFT_NOTE_PREFIX) == true }
+        val provenance = places.map { it.notes }.distinct().singleOrNull() ?: return@withTransaction null
+        if (navigation.floorsPublishedWithNotes(provenance) != listOf(floor)) return@withTransaction null
+        val draft = load(provenance.removePrefix(WALK_MAPPER_DRAFT_NOTE_PREFIX)) ?: return@withTransaction null
+        if (draft.publishedFloorId != null || draft.rooms.isEmpty() ||
+            places.map { it.id }.toSet() != draft.rooms.map { "POI-$floor-${it.id}" }.toSet()
+        ) return@withTransaction null
+
+        val regions = plans.observeWalkableRegions(floor).first().associateBy { it.id }
+        if (regions.size != draft.rooms.size) return@withTransaction null
+        val outlines = draft.rooms.map { room ->
+            val region = regions["REGION-$floor-${room.id}"] ?: return@withTransaction null
+            val points = json.decodeFromString<List<P2>>(region.polygonJson)
+            if (points.size != room.corners.size || points.isEmpty()) return@withTransaction null
+            room.corners.map { it.p }.zip(points)
+        }
+        // Publishing translates the draft into a positive map frame. Infer that translation and
+        // check every corner before using it, so relinking cannot shift existing map coordinates.
+        val (raw, saved) = outlines.first().first()
+        val transform = Alignment(tx = saved.x - raw.x, ty = saved.y - raw.y)
+        if (outlines.flatten().any { (point, mapped) -> transform.apply(point).distance(mapped) > 0.001 }) {
+            return@withTransaction null
+        }
+        draft.copy(floorId = floor, venueId = target.venueId, publishedFloorId = floor,
+            publishedVenueId = target.venueId, publicationTransform = transform, buildingName = null,
+            updatedAt = System.currentTimeMillis()).also { save(it) }
     }
     /** Current name of the building a saved map was published to. */
     suspend fun venueName(venueId: String): String? = db.venueDao().get(venueId)?.name
@@ -104,7 +136,7 @@ class ScanRepository(private val db: TurnDatabase,private val context: Context) 
                 val idMap=generated.nodes.associate { it.id to "$floorId:${it.id}" }
                 val pois=generated.document.rooms.map { r -> val n=generated.nodes.first { it.poiId==r.id }
                     PointOfInterestEntity("POI-$floorId-${r.id}",floorId,r.name,placeKind(r),n.point.x,n.point.y,
-                        "TURN WALK MAPPER; operator-confirmed geometry; draft ${doc.id}") }
+                        WALK_MAPPER_DRAFT_NOTE_PREFIX + doc.id) }
                 nav.saveDestinations(pois)
                 nav.saveNodes(generated.nodes.map { NavigationNodeEntity(idMap.getValue(it.id),floorId,it.point.x,it.point.y,it.poiId?.let { p->"POI-$floorId-$p" }) })
                 nav.saveEdges(generated.edges.map { NavigationEdgeEntity("$floorId:${it.id}",floorId,idMap.getValue(it.from),idMap.getValue(it.to),it.distanceMetres) })

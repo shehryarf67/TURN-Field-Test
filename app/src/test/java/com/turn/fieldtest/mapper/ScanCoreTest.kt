@@ -48,6 +48,15 @@ class ScanCoreTest {
         assertTrue(interrupted.segments.single().interrupted)
         assertTrue(ScanGeometry.issues(interrupted).any {it.message.contains("Tracking was lost")})
     }
+    @Test fun undoAfterPublishingKeepsTheSavedFloorAndItsFrame() {
+        val before = doc()
+        val published = before.copy(publishedFloorId = "saved-floor", publishedVenueId = "saved-building",
+            publicationTransform = Alignment(tx = 0.25, ty = 0.25))
+        val restored = published.restoreGeometry(before)
+        assertEquals(published.publishedFloorId, restored.publishedFloorId)
+        assertEquals(published.publishedVenueId, restored.publishedVenueId)
+        assertEquals(published.publicationTransform, restored.publicationTransform)
+    }
     @Test fun degenerateFramesAndReflectionsAreRejected() {
         assertThrows(IllegalArgumentException::class.java) {FloorFrame.along(V3(0.0,0.0,0.0),V3(.1,0.0,0.0))}
         assertThrows(IllegalArgumentException::class.java) {Alignment(scale=-1.0)}
