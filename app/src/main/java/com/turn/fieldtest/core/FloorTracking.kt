@@ -567,7 +567,7 @@ class FloorTrackingCoordinator(
      * switch: the cloud goes to another floor through the nearest suitable link (as a confident barometer event would)
      * when the last [WIFI_SWITCH_SCANS] scans all clearly name that floor (never while the confirmed floor won either
      * of them), or when one scan with at least [WIFI_HINT_SHARE] names an adjacent floor that an active stairs/lift
-     * cue, the floor-change hold or the route ([routeTargetFloorId]: the next route step is a link there and the
+     * cue, the landing hold's retained evidence or the route ([routeTargetFloorId]: the next route step is a link there and the
      * estimate is near it) points to. Never within [WIFI_SWITCH_MIN_SECONDS] of the previous switch, never with the
      * Wi-Fi floor source off. A scan leaning to another floor (≥ [WIFI_LEAN_SHARE]) near a link starts the hold.
      * Null = nothing moved.
@@ -584,8 +584,8 @@ class FloorTrackingCoordinator(
         if (filter == null || filter.isLost) return null
         val current = decision.floorId
         val shares = evidence?.shares().orEmpty()
-        val heldBefore = hold.held
         if (hold.onWifi(shares[current], cueActive(nowNanos))) emit(FloorTrackingEventType.DWELL_CUE, nowNanos, detail = "hold ended: Wi-Fi back on $current")
+        val recentHoldTargets = hold.wifiHintTargets
         val lean = shares.filterKeys { it != current && it in topology.levels }.maxByOrNull { it.value }
         if (lean != null && lean.value >= WIFI_LEAN_SHARE && !hold.held && sources.stepCues) {
             nearLink(filter, extraMetres = 0.0)?.takeIf { it.floorId == current }?.let { if (hold.start(nowNanos, it)) emit(FloorTrackingEventType.DWELL_CUE, nowNanos, detail = "hold: Wi-Fi leans to ${lean.key}") }
@@ -597,12 +597,10 @@ class FloorTrackingCoordinator(
         val voted = wifiFloorVotes.lastOrNull()
         val agreed = voted != null && voted != current && wifiFloorVotes.size == WIFI_SWITCH_SCANS && wifiFloorVotes.all { it == voted }
         val currentLevel = topology.levels.getValue(current)
-        // Field bug (16 s confirmations): a hold that a Wi-Fi lean or a marker tap started was not a hint, so its floor
-        // waited for two agreeing scans. A hold already running before this scan now lets one scan with at least
-        // WIFI_HOLD_SHARE confirm one of the held link's floors.
-        // Not straight after a clear scan for another floor: alternating scans never switch.
+        // Use a hold started before this scan, even if PDR has already resumed after its timeout.
+        // An intervening clear vote for a different floor still blocks this shortcut.
         val previousVote = wifiFloorVotes.elementAtOrNull(wifiFloorVotes.size - 2)
-        val holdTargets = if (heldBefore) hold.link?.targets.orEmpty().filter { previousVote == null || previousVote == it }.toSet() else emptySet()
+        val holdTargets = recentHoldTargets.filter { previousVote == null || previousVote == it }.toSet()
         val single = evidence?.floorId?.takeIf { f -> f != current && topology.levels[f]?.let { abs(it - currentLevel) } == 1 &&
             ((f in hinted && (shares[f] ?: 0.0) >= WIFI_HINT_SHARE - 1e-9) || (f in holdTargets && (shares[f] ?: 0.0) >= WIFI_HOLD_SHARE - 1e-9)) }
         val target = (if (agreed) voted else single) ?: return null
@@ -632,6 +630,13 @@ class FloorTrackingCoordinator(
         resetStairCues()
         hold.onFloorSwitched(nowNanos)
         applied(nowNanos, filter, setOf(abs(toLevel - currentLevel).coerceAtLeast(1)), null, source)
+        // This branch has already corroborated the floor and completed its linked transfer.
+        decision.reset(target, nowNanos)
+        lastChangeSource = source
+        lastEventFloors = null
+        pendingSource = null
+        emit(FloorTrackingEventType.CONFIRMED, nowNanos, fromFloorId = current, toFloorId = target,
+            floorVoteAfter = filter.floorVotes()[target], detail = "source=${source.label}")
         return result
     }
 

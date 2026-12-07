@@ -42,6 +42,7 @@ class FloorChangeHold {
     private var preferUp: Boolean? = null
     private var lastSwitchNanos = Long.MIN_VALUE
     private var backToCurrent = 0
+    var wifiHintTargets: List<String> = emptyList(); private set
 
     val automaticallyHeld: Boolean get() = held && preferUp == null
 
@@ -53,6 +54,7 @@ class FloorChangeHold {
         if (sameVisit && (suppressed || timedOut)) return false
         if (!sameVisit) enterVisit(near)
         held = true; link = near; heldSinceNanos = nowNanos; heldSteps = 0; backToCurrent = 0
+        wifiHintTargets = near.targets
         this.preferUp = preferUp
         cueSeen = true
         if (preferUp != null && prompt == null) show(nowNanos, near)
@@ -100,32 +102,36 @@ class FloorChangeHold {
      * cue active end the hold. True when the hold ended.
      */
     fun onWifi(currentShare: Double?, cueActive: Boolean): Boolean {
-        if (!held) return false
+        if (wifiHintTargets.isEmpty()) return false
         backToCurrent = if (currentShare != null && currentShare >= BACK_SHARE) backToCurrent + 1 else 0
-        if (backToCurrent >= 2 && !cueActive) { answerSameFloor(); return true }
+        if (backToCurrent >= 2 && (!held || !cueActive)) { answerSameFloor(); return true }
         return false
     }
 
     /** The floor switched (Wi-Fi, prompt or manual): the hold ends and an open prompt goes away. */
     fun onFloorSwitched(nowNanos: Long) {
         lastSwitchNanos = nowNanos
+        wifiHintTargets = emptyList()
         releaseHold(); prompt = null
         inVisit = false; cueSeen = false; suppressed = false; promptedThisVisit = false; safetyReprompt = false; timedOut = false
     }
 
     /** "Same floor": resume, and no prompt again until the user leaves the area and comes back. */
     fun answerSameFloor() {
+        wifiHintTargets = emptyList()
         releaseHold(); prompt = null
         suppressed = true; inVisit = true; cueSeen = false
     }
 
     /** Forgets everything (absolute fix, relocalise). */
     fun reset() {
+        wifiHintTargets = emptyList()
         releaseHold(); prompt = null; link = null
         inVisit = false; cueSeen = false; suppressed = false; promptedThisVisit = false; safetyReprompt = false; timedOut = false
     }
 
     private fun enterVisit(near: NearLink) {
+        wifiHintTargets = emptyList()
         inVisit = true; link = near; cueSeen = false; promptedThisVisit = false; suppressed = false; safetyReprompt = false; timedOut = false
     }
 

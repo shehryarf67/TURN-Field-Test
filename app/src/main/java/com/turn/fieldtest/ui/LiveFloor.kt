@@ -160,7 +160,7 @@ const val WIFI_GHOST_MILLIS = 20_000L
 /** Drawn only on the displayed floor, while fresh, with "Show Wi-Fi estimate" on. */
 fun wifiGhostVisible(ghost: WifiGhost?, displayedFloorId: String?, nowEpochMillis: Long, show: Boolean): Boolean =
     show && ghost != null && ghost.floorId == displayedFloorId && nowEpochMillis - ghost.atEpochMillis in 0 until WIFI_GHOST_MILLIS
-/** "Wi-Fi thinks you're on F4" when the fresh Wi-Fi floor differs from the displayed floor (tappable as I'm on F4). */
+/** "Wi-Fi thinks you're on F4" when the fresh Wi-Fi floor differs from the displayed floor. */
 fun wifiThinksText(ghost: WifiGhost?, displayedFloorId: String?, nowEpochMillis: Long, name: (String) -> String): String? =
     ghost?.takeIf { it.floorId != displayedFloorId && nowEpochMillis - it.atEpochMillis in 0 until WIFI_GHOST_MILLIS }
         ?.let { "Wi-Fi thinks you're on ${name(it.floorId)}" }

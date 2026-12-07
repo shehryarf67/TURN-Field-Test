@@ -92,6 +92,35 @@ class CBlockRound2Test {
     }
 
     @Test
+    fun delayedWifiSwitchesAutomaticallyAfterPdrResumesAndDismissesThePrompt() {
+        val filter = cloudAt(37.0, 5.0)
+        val c = noBarometer()
+        assertNull(c.onWifiFloorEvidence(scan("F4", 0.62), filter, 10 * s))
+        c.onTick(14 * s, filter)
+        assertNotNull(c.hold.prompt)
+        c.onTick(19 * s, filter)
+        assertFalse(c.holding)
+        assertTrue(assertNotNull(c.onWifiFloorEvidence(scan("F4", 0.72), filter, 40 * s)).accepted)
+        assertEquals("F4", c.confirmedFloorId)
+        assertNull(c.hold.prompt)
+        assertFalse(c.holding)
+    }
+
+    @Test
+    fun sameFloorEvidenceClearsTheLandingHintAfterTheMovementHold() {
+        val filter = cloudAt(37.0, 5.0)
+        val c = noBarometer()
+        c.onWifiFloorEvidence(scan("F4", 0.62), filter, 10 * s)
+        c.onTick(19 * s, filter)
+        c.onWifiFloorEvidence(scan("F3", 0.9), filter, 20 * s)
+        c.onWifiFloorEvidence(scan("F3", 0.9), filter, 21 * s)
+        assertNull(c.hold.prompt)
+        assertNull(c.onWifiFloorEvidence(scan("F4", 0.64), filter, 40 * s))
+        assertNull(c.onWifiFloorEvidence(scan("F4", 0.72), filter, 46 * s))
+        assertEquals("F3", c.confirmedFloorId)
+    }
+
+    @Test
     fun theStairsCueCountsAWiderAreaButTheStrideStaysOnTheStrictRadius() {
         // 6.5 m from the east stairs: outside the 4 m link radius, inside radius + 3 m.
         val filter = cloudAt(31.5, 5.0); val c = noBarometer()

@@ -758,8 +758,8 @@ private fun LiveCard(state: TurnAppState, destination: String?, confidence: Stri
     if (state.floorChangePending) FloorQuickPick(state, onFloorPicked)
     if (state.liveFloorTracking != null) {
         val names: (String) -> String = { id -> state.liveFloorTracking?.sessionFloors?.firstOrNull { it.id == id }?.name ?: id }
-        val thinks = wifiThinksText(state.wifiGhost, state.activeProject?.floorId, now, names)
-        FloorDiagnosticsLines(state, thinks, state.wifiGhost?.floorId, onFloorPicked)
+        val thinks = wifiThinksText(state.wifiGhost, state.liveFloorTracking?.floorId, now, names)
+        FloorDiagnosticsLines(state, thinks)
     }
     if (state.nearStairsOrLift && !state.rawRecording) FloorHoldChips(onHold)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {

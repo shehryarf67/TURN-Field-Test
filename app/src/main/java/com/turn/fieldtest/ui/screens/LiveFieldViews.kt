@@ -46,17 +46,15 @@ internal fun MapDirectionSection(state: TurnAppState, live: Boolean, onSet: () -
     }
 }
 
-/** Live card diagnostics: the Wi-Fi floor vote (tappable as "I'm on" when Wi-Fi thinks another floor) and the cue. */
+/** Live card diagnostics for automatic floor tracking. Manual confirmation is offered in FloorPromptCard. */
 @Composable
-internal fun FloorDiagnosticsLines(state: TurnAppState, wifiThinks: String?, wifiThinksFloorId: String?, onFloorPicked: (String) -> Unit) {
+internal fun FloorDiagnosticsLines(state: TurnAppState, wifiThinks: String?) {
     val vote = state.wifiFloorVoteText
     val cue = state.floorCueText
     if (vote == null && cue == null && wifiThinks == null) return
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        if (wifiThinks != null && wifiThinksFloorId != null)
-            TextButton(onClick = { onFloorPicked(wifiThinksFloorId) }, contentPadding = PaddingValues(0.dp)) {
-                Text("$wifiThinks · tap if right", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
-            }
+        if (wifiThinks != null)
+            Text(wifiThinks, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
         Text(listOfNotNull(vote ?: "Wi-Fi floor vote: no scan yet", cue).joinToString(" · "),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
