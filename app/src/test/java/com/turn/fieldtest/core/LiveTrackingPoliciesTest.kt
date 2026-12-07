@@ -19,6 +19,20 @@ class LiveTrackingPoliciesTest {
         assertTrue(gate.allow(match("F2", 1.0), here))
     }
 
+    @Test fun nearbyFixAcrossAWallNeedsTwoScansOnTheSameSide() {
+        val room = MetricPolygon(listOf(MetricPoint(-1.0, -2.0), MetricPoint(7.0, -2.0),
+            MetricPoint(7.0, 2.0), MetricPoint(-1.0, 2.0)))
+        val map = MapFloor("F1", listOf(room), listOf(
+            WallSegment("first-wall", MetricPoint(1.0, -2.0), MetricPoint(1.0, 2.0)),
+            WallSegment("second-wall", MetricPoint(3.0, -2.0), MetricPoint(3.0, 2.0)),
+        ))
+        val gate = WifiRelocalizationGate()
+        val here = cloud("F1", 0.0)
+        assertEquals(WifiGateDecision.HOLD, gate.decide(match("F1", 2.0), here, geometry = map))
+        assertEquals(WifiGateDecision.HOLD, gate.decide(match("F1", 4.0), here, geometry = map))
+        assertEquals(WifiGateDecision.RECENTRE, gate.decide(match("F1", 4.2), here, geometry = map))
+    }
+
     @Test fun standingStillOnlyAConfidentScanThatAgreesWithThePreviousOneCorrects() {
         val gate = WifiRelocalizationGate()
         val here = cloud("F1", 0.0)

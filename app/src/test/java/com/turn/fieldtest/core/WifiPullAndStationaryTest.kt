@@ -38,6 +38,17 @@ class WifiPullAndStationaryTest {
 
     private fun x(filter: ParticleFilter) = filter.summary()!!.position.x
 
+    @Test fun wifiSamplesNearAWallStayOnTheAnchorSide() {
+        val divided = floor.copy(walls = listOf(WallSegment("wall", MetricPoint(20.0, 0.0), MetricPoint(20.0, 3.0))))
+        val filter = ParticleFilter(MetricMap(mapOf("F" to divided)), ParticleFilterConfig.live(300), 7L)
+        filter.initialize(AbsoluteFix(MetricPoint(19.9, 1.5), "F", AbsoluteFixSource.WIFI), 1.0)
+        assertTrue(filter.particles.all { it.x < 20.0 })
+        assertTrue(filter.recentreOnWifi(match(19.9)))
+        assertTrue(filter.particles.all { it.x < 20.0 })
+        filter.correctWithWifi(match(19.9))
+        assertTrue(filter.particles.all { it.x < 20.0 })
+    }
+
     @Test
     fun injectionGrowsWithConfidenceFrom10To30PercentInLiveSessions() {
         val live = ParticleFilter(map, ParticleFilterConfig.live(100))

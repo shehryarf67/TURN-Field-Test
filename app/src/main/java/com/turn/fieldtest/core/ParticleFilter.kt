@@ -70,6 +70,8 @@ data class ParticleFilterConfig(
     val wifiInjectionMaxFraction: Double? = null,
     /** A Wi-Fi relocalisation keeps the cloud's learned heading bias instead of resetting it (live sessions). */
     val keepHeadingBiasOnRelocalization: Boolean = false,
+    /** Keep local absolute-fix samples on the same side of mapped walls as their anchor. */
+    val wallAwareFixSampling: Boolean = false,
     // Multi-floor only: read only when the filter has a non-empty FloorTopology.
     /** Extra distance beyond a portal's radius that still counts as inside its area. */
     val portalSlackMetres: Double = 1.0,
@@ -136,6 +138,8 @@ data class ParticleFilterConfig(
             holdOnTotalRejection = true,
             initialHeadingOffsetStdRadians = 10.0 * PI / 180.0,
             headingOffsetRandomWalkStdRadians = 1.0 * PI / 180.0,
+            initialStrideScaleStd = 0.09,
+            wallAwareFixSampling = true,
             wifiInjectionFraction = 0.1,
             wifiInjectionMaxFraction = 0.3,
             keepHeadingBiasOnRelocalization = true,
@@ -658,7 +662,7 @@ class ParticleFilter(
         while (moved.size < wanted && attempts < wanted * 50) {
             attempts++
             val candidate = MetricPoint(position.x + gaussian(std), position.y + gaussian(std))
-            if (!floor.isWalkable(candidate)) continue
+            if (!isFixSampleValid(floor, position, candidate)) continue
             val donor = kept[random.nextInt(kept.size)]
             moved += donor.copy(x = candidate.x, y = candidate.y, floorId = floorId, previousX = candidate.x, previousY = candidate.y,
                 portalIndex = -1, stepsSincePortal = Int.MAX_VALUE)
@@ -1166,7 +1170,7 @@ class ParticleFilter(
                 fix.position.x + gaussian(positionStdMetres),
                 fix.position.y + gaussian(positionStdMetres),
             )
-            if (!floor.isWalkable(position)) continue
+            if (!isFixSampleValid(floor, fix.position, position)) continue
             generated += Particle(
                 x = position.x,
                 y = position.y,
@@ -1212,7 +1216,7 @@ class ParticleFilter(
         while (injected.size < count && attempts < count * 50) {
             attempts++
             val candidate = MetricPoint(position.x + gaussian(std), position.y + gaussian(std))
-            if (!floor.isWalkable(candidate)) continue
+            if (!isFixSampleValid(floor, position, candidate)) continue
             // Keep a surviving particle's heading and stride calibration; only the location is new.
             val donor = donors[random.nextInt(donors.size)]
             injected += donor.copy(x = candidate.x, y = candidate.y, floorId = floorId, weight = meanWeight,
@@ -1231,6 +1235,9 @@ class ParticleFilter(
         val span = (1.0 - config.wifiInjectionMinimumConfidence).coerceAtLeast(1e-9)
         return low + (high - low) * ((confidence - config.wifiInjectionMinimumConfidence) / span).coerceIn(0.0, 1.0)
     }
+
+    private fun isFixSampleValid(floor: MapFloor, anchor: MetricPoint, sample: MetricPoint): Boolean =
+        floor.isWalkable(sample) && (!config.wallAwareFixSampling || !floor.crossesWall(anchor, sample))
 
     private fun relocateFromWifi(match: WifiMatchResult) {
         val position = requireNotNull(match.estimatedPosition)

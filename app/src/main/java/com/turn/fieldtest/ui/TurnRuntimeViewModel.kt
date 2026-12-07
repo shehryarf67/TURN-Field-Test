@@ -3012,6 +3012,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                 initialHeadingRadians = mapHeadingRadians(),
                 stepProcessor = StepProcessor(availableSteps),
                 strideModel = StrideModel(appState.strideMetres.toDouble()),
+                adaptToCadence = true,
             )
                 rawPdrFloorId = match.estimatedFloorId
                 appState.realRawPdrPosition = match.estimatedPosition.toUiOffset()
@@ -3040,7 +3041,8 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             val crossFloor = coordinator != null && prior != null && match.estimatedFloorId != prior.floorId
             val stationary = stationaryNow()
             val gate = if (crossFloor) com.turn.fieldtest.core.WifiGateDecision.CORRECT
-                else wifiRelocalizationGate.decide(match, prior, userRequested = userRelocalizePending || appState.liveOffMap, stationary = stationary)
+                else wifiRelocalizationGate.decide(match, prior, userRequested = userRelocalizePending || appState.liveOffMap,
+                    stationary = stationary, geometry = currentPilotMap().floors[match.estimatedFloorId])
             if (gate == com.turn.fieldtest.core.WifiGateDecision.IGNORE) {
                 appState.lastCorrectionType = "standing still · Wi-Fi waits for an agreeing scan"
                 appState.realWifiEvidenceStatus += " · you're standing still, waiting for a second scan to agree"
@@ -3061,7 +3063,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                 }
             }
             if (gate == com.turn.fieldtest.core.WifiGateDecision.HOLD)
-                appState.realWifiEvidenceStatus += " · far from your position, waiting for a second scan to agree"
+                appState.realWifiEvidenceStatus += " · possible position jump, waiting for a second scan to agree"
             // Wi-Fi track heading: consistent fixes moving another way than the steps correct the heading bias.
             if (gate != com.turn.fieldtest.core.WifiGateDecision.HOLD && !crossFloor && match.confidence >= 0.4) {
                 wifiTrackHeading.onWifiFix(match.estimatedPosition)?.let { delta ->
@@ -3660,7 +3662,8 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             drainFloorEvents()
         }
         val sources = if (sensorSource.state.value.selectedStepSource == TurnSensorType.STEP_DETECTOR) setOf(StepSource.STEP_DETECTOR) else emptySet()
-        rawPdrTracker = PdrTracker(point, mapHeadingRadians(), StepProcessor(sources), StrideModel(appState.strideMetres.toDouble()))
+        rawPdrTracker = PdrTracker(point, mapHeadingRadians(), StepProcessor(sources),
+            StrideModel(appState.strideMetres.toDouble()), adaptToCadence = true)
         rawPdrFloorId = floorId
         appState.realRawPdrPosition = point.toUiOffset(); appState.realRawPdrTrail = listOf(point.toUiOffset())
         multiFloorRawPdrTrail = appState.realRawPdrTrail

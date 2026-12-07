@@ -7,6 +7,17 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class PdrTest {
+    @Test fun liveCadenceChangesDistanceAndResetsAfterAPause() {
+        val tracker = PdrTracker(MetricPoint(0.0, 0.0), 0.0, StepProcessor(setOf(StepSource.STEP_DETECTOR)),
+            StrideModel(0.75), adaptToCadence = true)
+        fun stride(atMillis: Long) = tracker.processStep(StepSignal(atMillis * 1_000_000, StepSource.STEP_DETECTOR)).strideMetres
+        assertEquals(0.75, stride(0), 1e-9)
+        assertEquals(0.0, stride(100), 1e-9)
+        assertEquals(0.75 * 0.82, stride(850), 1e-9)
+        assertEquals(0.75, stride(3_000), 1e-9)
+        assertEquals(0.75 * 1.12, stride(3_360), 1e-9)
+    }
+
     @Test
     fun detectorIsPrimaryAndCounterOnlyValidatesTotals() {
         val processor = StepProcessor(

@@ -3,6 +3,7 @@ package com.turn.fieldtest.core
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 enum class StepSource {
     STEP_DETECTOR,
@@ -174,9 +175,12 @@ class PdrTracker(
     initialHeadingRadians: Double,
     val stepProcessor: StepProcessor,
     var strideModel: StrideModel = StrideModel(),
+    private val adaptToCadence: Boolean = false,
 ) {
     var state: PdrState = PdrState(initialPosition, normalizeRadians(initialHeadingRadians))
         private set
+    private var lastMovementStepNanos: Long? = null
+    private var smoothedStepIntervalSeconds: Double? = null
 
     fun setHeading(headingRadians: Double) {
         require(headingRadians.isFinite())
@@ -192,9 +196,9 @@ class PdrTracker(
         require(headingRadians.isFinite())
         val before = state
         val decision = stepProcessor.process(signal)
+        val stride = if (decision.acceptedForMovement) strideFor(signal.timestampNanos) else 0.0
         if (decision.acceptedForMovement) {
             val heading = normalizeRadians(headingRadians)
-            val stride = strideModel.currentStrideMetres
             state = PdrState(
                 position = MetricPoint(
                     x = before.position.x + stride * cos(heading),
@@ -210,12 +214,30 @@ class PdrTracker(
             decision = decision,
             stateBefore = before,
             stateAfter = state,
-            strideMetres = if (decision.acceptedForMovement) strideModel.currentStrideMetres else 0.0,
+            strideMetres = stride,
         )
+    }
+
+    // A pause clears cadence, so a stop does not look like one unusually short step.
+    private fun strideFor(timestampNanos: Long): Double {
+        if (!adaptToCadence) return strideModel.currentStrideMetres
+        val interval = lastMovementStepNanos?.let { (timestampNanos - it) / 1e9 }
+        lastMovementStepNanos = timestampNanos
+        if (interval == null || interval !in 0.30..1.15) {
+            smoothedStepIntervalSeconds = null
+            return strideModel.currentStrideMetres
+        }
+        val smoothed = smoothedStepIntervalSeconds?.let { 0.65 * it + 0.35 * interval } ?: interval
+        smoothedStepIntervalSeconds = smoothed
+        // A bounded starting estimate; the particle filter still evaluates different stride scales.
+        val paceScale = sqrt(0.55 / smoothed).coerceIn(0.82, 1.12)
+        return strideModel.currentStrideMetres * paceScale
     }
 
     fun reset(position: MetricPoint, headingRadians: Double) {
         stepProcessor.reset()
+        lastMovementStepNanos = null
+        smoothedStepIntervalSeconds = null
         state = PdrState(position, normalizeRadians(headingRadians))
     }
 }

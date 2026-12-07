@@ -1,7 +1,7 @@
 package com.turn.fieldtest.core
 
 /**
- * While the cloud is healthy, a Wi-Fi match that would move it far away (another floor, or beyond
+ * While the cloud is healthy, a Wi-Fi match that would move it far away (another floor, across a mapped wall, or beyond
  * [jumpMetres]) is allowed to relocalise only when [needed] consecutive scans agree on where it points (same floor,
  * within [agreeMetres]). One odd scan in a long corridor then reweights instead of teleporting the dot. A cloud that
  * is already unsure ([healthyUncertaintyMetres]), a lost filter, or a relocalisation the user asked for is never held.
@@ -29,23 +29,30 @@ class WifiRelocalizationGate(
      * - [WifiGateDecision.IGNORE]: [stationary] and the fix is not confident and consistent with the previous one, so the
      *   dot of someone standing still is not nudged around by scan noise.
      */
-    fun decide(match: WifiMatchResult, cloud: ParticleSummary?, userRequested: Boolean = false, stationary: Boolean = false): WifiGateDecision {
+    fun decide(
+        match: WifiMatchResult, cloud: ParticleSummary?, userRequested: Boolean = false,
+        stationary: Boolean = false, geometry: MapFloor? = null,
+    ): WifiGateDecision {
         val floor = match.estimatedFloorId
         val point = match.estimatedPosition
+        val map = geometry?.takeIf { it.id == floor }
+        fun agrees(a: MetricPoint, b: MetricPoint) =
+            a.distanceTo(b) <= agreeMetres && map?.crossesWall(a, b) != true
         val confident = match.confidence >= minimumConfidence && !match.unlikeDatabase
         val consistent = confident && floor != null && point != null &&
-            previousConfident?.let { (f, p) -> f == floor && p.distanceTo(point) <= agreeMetres } == true
+            previousConfident?.let { (f, p) -> f == floor && agrees(p, point) } == true
         previousConfident = if (confident && floor != null && point != null) floor to point else null
         if (userRequested || cloud == null || floor == null || point == null) { reset(); return WifiGateDecision.CORRECT }
         if (stationary && !consistent) return WifiGateDecision.IGNORE
-        val jump = cloud.floorId != floor || cloud.position.distanceTo(point) > jumpMetres
+        val jump = cloud.floorId != floor || cloud.position.distanceTo(point) > jumpMetres ||
+            map?.crossesWall(cloud.position, point) == true
         if (!jump) { resetStreak(); return WifiGateDecision.CORRECT }
         if (!confident) { resetStreak(); return WifiGateDecision.HOLD }
         if (cloud.uncertaintyRadiusMetres > healthyUncertaintyMetres) {
             resetStreak(); return if (cloud.floorId == floor) WifiGateDecision.RECENTRE else WifiGateDecision.CORRECT
         }
-        val agrees = lastFloor == floor && lastPoint?.let { it.distanceTo(point) <= agreeMetres } == true
-        agreeing = if (agrees) agreeing + 1 else 1
+        val continuesStreak = lastFloor == floor && lastPoint?.let { agrees(it, point) } == true
+        agreeing = if (continuesStreak) agreeing + 1 else 1
         lastFloor = floor
         lastPoint = point
         if (agreeing >= needed) {
