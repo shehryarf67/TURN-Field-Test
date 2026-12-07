@@ -22,13 +22,18 @@ fun arrivedText(name: String) = "You've arrived at $name"
 fun TurnAppState.checkArrival(
     destinationId: String, name: String, floorName: String?, destinationFloorId: String,
     remainingRouteMetres: Double?, nowMillis: Long, destinationRoom: MetricPolygon? = null,
+    roomArrivalCanEndHold: Boolean = false,
 ): ArrivalUi? {
     if (arrival != null || !liveRunning || !realLiveInitialized) return null
     val position = realLivePosition ?: return null
+    val insideRoom = destinationRoom?.contains(
+        MetricPoint(position.x.toDouble(), position.y.toDouble()), includeBoundary = false,
+    ) == true
+    val blockedByHold = floorHoldActive && !(insideRoom && roomArrivalCanEndHold)
     val result = arrivalDetector.update(ArrivalInput(
         nowMillis, realLiveFloorId, destinationFloorId, liveEstimateEpochMillis, remainingRouteMetres,
-        trackingPaused = floorHoldActive || outOfBuilding || liveLastKnown || liveOffMap,
-        insideDestinationRoom = destinationRoom?.contains(MetricPoint(position.x.toDouble(), position.y.toDouble()), includeBoundary = false) == true,
+        trackingPaused = blockedByHold || outOfBuilding || liveLastKnown || liveOffMap,
+        insideDestinationRoom = insideRoom,
     ))
     if (result != ArrivalState.ARRIVED) return null
     return ArrivalUi(destinationId, name, floorName, nowMillis, position, destinationFloorId).also {

@@ -170,7 +170,8 @@ class FloorTrackingCoordinator(
      */
     fun stairsActive(filter: ParticleFilter?, nowNanos: Long): Boolean {
         if (detector.moving) return true
-        if (filter == null || filter.isLost || barometer.health(nowNanos) == BarometerHealth.OK) return false
+        if (filter == null || filter.isLost || barometer.health(nowNanos) == BarometerHealth.OK ||
+            !hold.automaticHoldAllowed(nowNanos)) return false
         return stairsSteps >= STAIRS_MIN_CONSECUTIVE_STEPS && stepsInWindow(nowNanos) >= STAIRS_MIN_STEPS &&
             filter.stairsWeight() > STAIRS_WEIGHT
     }
@@ -262,14 +263,16 @@ class FloorTrackingCoordinator(
         }
         hold.onStep()
         val near = nearLink(filter)
-        if (stairsAreaCue(tsNanos)) {
+        val landing = nearLink(filter, extraMetres = 0.0)?.takeIf { it.floorId == decision.floorId }
+        if (stairsAreaCue(tsNanos) && hold.automaticHoldAllowed(tsNanos)) {
             val targets = near?.targets?.toSet().orEmpty()
             if (targets.isNotEmpty() && (nowCueTargets(tsNanos).isEmpty())) noteCue(tsNanos, targets)
-            hold.start(tsNanos, near)
+            hold.start(tsNanos, landing)
         }
         hold.onTick(tsNanos, near, cueActive(tsNanos))
+        if (!hold.automaticHoldAllowed(tsNanos)) return null
         val cue = cues.onStep(tsNanos, filter.portalWeights(STAIRS_CUE_EXTRA_METRES)) ?: return null
-        hold.start(tsNanos, near)
+        hold.start(tsNanos, landing)
         val share = if (cue.kind == VerticalKindHint.LIFT) config.cues.liftSeedShare else config.cues.stairsSeedShare
         emit(FloorTrackingEventType.DWELL_CUE, tsNanos, detail = "${cue.kind} portals ${cue.portalIndices.sorted()}")
         noteCue(tsNanos, cue.portalIndices.mapNotNull { topology.portals.getOrNull(it)?.toFloorId }.toSet())
@@ -450,6 +453,7 @@ class FloorTrackingCoordinator(
         if (result.kind != WifiCorrectionKind.GLOBAL_RELOCALIZATION || floor == decision.floorId) return
         val from = decision.floorId
         absoluteFix(floor, nowNanos)
+        hold.onFloorSwitched(nowNanos)
         lastChangeSource = FloorChangeSource.WIFI
         emit(FloorTrackingEventType.WIFI_CROSS_FLOOR_RELOCALIZATION, nowNanos, fromFloorId = from, toFloorId = floor,
             detail = "from ${prior?.floorId ?: "no estimate"}")
@@ -461,6 +465,7 @@ class FloorTrackingCoordinator(
         see(nowNanos)
         val from = decision.floorId
         absoluteFix(floorId, nowNanos)
+        if (floorId != from) hold.onFloorSwitched(nowNanos)
         if (floorId != from) lastChangeSource = changeSource ?: when (source) {
             FloorFixSource.WIFI_INIT, FloorFixSource.WIFI_CROSS_FLOOR -> FloorChangeSource.WIFI
             FloorFixSource.MANUAL, FloorFixSource.QR, FloorFixSource.USER_RELOCALIZE -> FloorChangeSource.RELOCALIZE
@@ -484,11 +489,34 @@ class FloorTrackingCoordinator(
     /** The latest fresh scan's floor evidence, for the live card's "Wi-Fi floor vote" line. */
     var lastWifiEvidence: WifiFloorEvidence? = null
         private set
+    private var lastWifiEvidenceNanos: Long? = null
     /** No barometer: the floor-change hold and the "Did you change floors?" prompt (see [FloorChangeHold]). */
     val hold = FloorChangeHold()
 
     /** True while the floor-change hold freezes the cloud: skip [ParticleFilter.predictStep] (steps still count). */
     val holding: Boolean get() = hold.held
+
+    /** Recent same-floor evidence lets a verified room end an automatic hold. */
+    fun roomArrivalCanEndHold(floorId: String, nowNanos: Long): Boolean {
+        val observedAt = lastWifiEvidenceNanos ?: return false
+        val evidence = lastWifiEvidence ?: return false
+        return hold.automaticallyHeld && lastState == FloorState.CONFIRMED && decision.floorId == floorId &&
+            evidence.floorId == floorId && evidence.share >= SAME_FLOOR_ROOM_SHARE &&
+            nowNanos - observedAt in 0..nanos(SAME_FLOOR_ROOM_WIFI_SECONDS)
+    }
+
+    fun stayOnCurrentFloor() {
+        hold.answerSameFloor()
+        resetStairCues()
+        wifiFloorVotes.clear()
+    }
+
+    private fun resetStairCues() {
+        cueTargets = emptySet()
+        stairsSteps = 0
+        stairsAreaSteps = 0
+        cues.reset()
+    }
 
     private fun noteCue(nowNanos: Long, targets: Set<String>) {
         cueTargets = targets - decision.floorId
@@ -531,7 +559,7 @@ class FloorTrackingCoordinator(
 
     /** A manual floor switch (prompt answer, "I'm on", tap on another floor): the hold and prompt end. */
     fun onManualFloorSwitch(nowNanos: Long) {
-        hold.onFloorSwitched(nowNanos); lastWifiSwitchNanos = nowNanos; wifiFloorVotes.clear(); cueTargets = emptySet()
+        hold.onFloorSwitched(nowNanos); lastWifiSwitchNanos = nowNanos; wifiFloorVotes.clear(); resetStairCues()
     }
 
     /**
@@ -548,7 +576,8 @@ class FloorTrackingCoordinator(
         evidence: WifiFloorEvidence?, filter: ParticleFilter?, nowNanos: Long, routeTargetFloorId: String? = null,
     ): FloorTransitionResult? {
         see(nowNanos)
-        if (evidence != null) lastWifiEvidence = evidence
+        lastWifiEvidence = evidence
+        lastWifiEvidenceNanos = nowNanos
         if (!sources.wifi || !noBarometer(nowNanos)) return null
         wifiFloorVotes.addLast(evidence?.takeIf { it.clear && it.floorId in topology.levels }?.floorId)
         while (wifiFloorVotes.size > WIFI_SWITCH_SCANS) wifiFloorVotes.removeFirst()
@@ -559,7 +588,7 @@ class FloorTrackingCoordinator(
         if (hold.onWifi(shares[current], cueActive(nowNanos))) emit(FloorTrackingEventType.DWELL_CUE, nowNanos, detail = "hold ended: Wi-Fi back on $current")
         val lean = shares.filterKeys { it != current && it in topology.levels }.maxByOrNull { it.value }
         if (lean != null && lean.value >= WIFI_LEAN_SHARE && !hold.held && sources.stepCues) {
-            nearLink(filter)?.let { if (hold.start(nowNanos, it)) emit(FloorTrackingEventType.DWELL_CUE, nowNanos, detail = "hold: Wi-Fi leans to ${lean.key}") }
+            nearLink(filter, extraMetres = 0.0)?.takeIf { it.floorId == current }?.let { if (hold.start(nowNanos, it)) emit(FloorTrackingEventType.DWELL_CUE, nowNanos, detail = "hold: Wi-Fi leans to ${lean.key}") }
         }
         if (lastWifiSwitchNanos != Long.MIN_VALUE && nowNanos - lastWifiSwitchNanos < nanos(WIFI_SWITCH_MIN_SECONDS)) return null
         val near = filter.summary() ?: return null
@@ -600,7 +629,7 @@ class FloorTrackingCoordinator(
             target in holdTargets -> FloorChangeSource.WIFI_CUE_NEAREST_LINK
             else -> FloorChangeSource.WIFI_ROUTE_NEAREST_LINK
         }
-        cueTargets = emptySet()
+        resetStairCues()
         hold.onFloorSwitched(nowNanos)
         applied(nowNanos, filter, setOf(abs(toLevel - currentLevel).coerceAtLeast(1)), null, source)
         return result
@@ -639,6 +668,8 @@ class FloorTrackingCoordinator(
         val votes = filter?.floorVotes().orEmpty()
         val result = decision.update(votes, nowNanos, lastEventFloors, detector.moving)
         if (result.changedFrom != null) {
+            hold.onFloorSwitched(nowNanos)
+            resetStairCues()
             lastEventFloors = null
             val source = pendingSource
             lastChangeSource = source
@@ -720,7 +751,9 @@ class FloorTrackingCoordinator(
         resetWifiCounts()
         wifiFloorVotes.clear()
         cueTargets = emptySet()
+        stairsSteps = 0
         stairsAreaSteps = 0
+        lastWifiEvidenceNanos = null
         hold.reset()
     }
 
@@ -808,6 +841,8 @@ class FloorTrackingCoordinator(
         const val WIFI_HINT_SHARE = 0.6
         /** During a floor-change hold, one scan with at least this share for one of the held link's floors confirms it. */
         const val WIFI_HOLD_SHARE = 0.7
+        private const val SAME_FLOOR_ROOM_SHARE = 0.75
+        private const val SAME_FLOOR_ROOM_WIFI_SECONDS = 15.0
         /** A scan leaning at least this much to another floor near a link starts the floor-change hold. */
         const val WIFI_LEAN_SHARE = 0.5
         /** A Stairs/Lift marker tap holds at the nearest matching link within this distance. */

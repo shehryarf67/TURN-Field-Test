@@ -118,7 +118,7 @@ class CBlockRound2Test {
 
     @Test
     fun theVoteLineShowsSharesScansAndTheHold() {
-        val filter = cloudAt(34.0, 5.0); val c = noBarometer()
+        val filter = cloudAt(35.0, 5.0); val c = noBarometer()
         c.onWifiFloorEvidence(scan("F4", 0.62), filter, 10 * s)
         val text = assertNotNull(c.wifiVoteText({ it }, 12 * s))
         assertTrue(text.startsWith("Wi-Fi floor vote: F4 62% · F3 38% (0 of 1 scans)"), text)
@@ -141,18 +141,61 @@ class CBlockRound2Test {
     }
 
     @Test
-    fun thePromptFiresAfter12SecondsHeldAndTheHoldEndsAfter60() {
+    fun theAutomaticPromptFiresAfter3SecondsAndMotionResumesAfter8() {
         val filter = cloudAt(37.0, 5.0); val c = noBarometer()
         var t = 10 * s
         repeat(4) { c.onStep(t, filter); t += 700_000_000L }
         val start = c.hold.heldSinceNanos
-        c.onTick(start + 11 * s, filter)
-        assertNull(c.hold.prompt, "not before 12 s")
-        c.onTick(start + 13 * s, filter)
+        c.onTick(start + 2 * s, filter)
+        assertNull(c.hold.prompt, "not before 3 s")
+        c.onTick(start + 4 * s, filter)
         val prompt = assertNotNull(c.hold.prompt)
         assertEquals(listOf("F4"), prompt.targets, "only the floors the link connects")
-        c.onTick(start + 61 * s, filter)
-        assertFalse(c.holding, "safety: resume after 60 s")
+        c.onTick(start + 9 * s, filter)
+        assertFalse(c.holding, "resume walking while the floor prompt remains available")
+        assertFalse(c.stairsActive(filter, start + 9 * s), "ordinary strides resume too")
+        assertNotNull(c.hold.prompt)
+        repeat(5) { c.onStep(start + (14L + it) * s, filter) }
+        assertFalse(c.holding, "the same landing must not immediately re-arm the hold")
+    }
+
+    @Test
+    fun approachingALandingAfterAFloorSwitchKeepsNormalPdr() {
+        val filter = cloudAt(37.0, 5.0, floor = "F4")
+        val c = noBarometer()
+        c.onAbsoluteFix("F4", FloorFixSource.MANUAL, 10 * s)
+        repeat(9) { i ->
+            val t = 11 * s + i * 700_000_000L
+            c.onStep(t, filter)
+            assertFalse(c.holding)
+            assertFalse(c.stairsActive(filter, t))
+        }
+    }
+
+    @Test
+    fun aConfirmedRoomCanClearAnAutomaticHoldWithRecentSameFloorWifi() {
+        val filter = cloudAt(37.0, 5.0)
+        val c = noBarometer()
+        c.onWifiFloorEvidence(scan("F4", 0.62), filter, 10 * s)
+        c.onWifiFloorEvidence(scan("F3", 0.79), filter, 15 * s)
+        c.decide(filter, 15 * s)
+        assertTrue(c.holding)
+        assertTrue(c.roomArrivalCanEndHold("F3", 15 * s))
+        assertFalse(c.roomArrivalCanEndHold("F4", 15 * s))
+        assertFalse(c.roomArrivalCanEndHold("F3", 31 * s))
+        c.stayOnCurrentFloor()
+        assertFalse(c.holding)
+        assertNull(c.hold.prompt)
+    }
+
+    @Test
+    fun automaticHoldRequiresTheMappedLanding() {
+        val filter = cloudAt(32.0, 5.0)
+        val c = noBarometer()
+        assertNotNull(c.nearLink(filter), "still close enough for hints or manual controls")
+        c.onWifiFloorEvidence(scan("F4", 0.62), filter, 10 * s)
+        repeat(6) { c.onStep(11 * s + it * 700_000_000L, filter) }
+        assertFalse(c.holding)
     }
 
     @Test
@@ -176,8 +219,7 @@ class CBlockRound2Test {
         val filter = cloudAt(30.0, 5.0); val c = noBarometer()
         assertTrue(c.startManualHold(10 * s, filter, ConnectorKind.STAIRS, up = false))
         assertTrue(c.holding)
-        c.onTick(23 * s, filter)
-        val prompt = assertNotNull(c.hold.prompt)
+        val prompt = assertNotNull(c.hold.prompt, "manual stair choice shows the prompt immediately")
         assertEquals(false, prompt.preferUp)
         assertEquals(ConnectorKind.STAIRS, prompt.kind)
         // No lift within 15 m of a cloud at the west end.
@@ -192,7 +234,7 @@ class CBlockRound2Test {
     fun thePromptShowsOncePerVisitAndSameFloorSuppressesItUntilTheUserComesBack() {
         val h = FloorChangeHold()
         assertTrue(h.start(0, link))
-        h.onTick(13 * s, link, cueActive = true)
+        h.onTick(7 * s, link, cueActive = true)
         assertNotNull(h.prompt)
         h.answerSameFloor()
         assertNull(h.prompt); assertFalse(h.held)
@@ -229,7 +271,8 @@ class CBlockRound2Test {
         assertFalse(h.onWifi(0.85, cueActive = false))
         assertTrue(h.onWifi(0.9, cueActive = false))
         assertFalse(h.held)
-        h.start(0, NearLink("F3", ConnectorKind.STAIRS, MetricPoint(2.0, 5.0), listOf("F4")))
+        h.onTick(5 * s, null, cueActive = false)
+        assertTrue(h.start(10 * s, NearLink("F3", ConnectorKind.STAIRS, MetricPoint(2.0, 5.0), listOf("F4"))))
         h.onWifi(0.9, cueActive = true); assertFalse(h.onWifi(0.9, cueActive = true), "not while a cue is active")
     }
 

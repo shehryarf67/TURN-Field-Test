@@ -1872,7 +1872,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
 
     /** "Same floor": resume from the landing; no prompt again until the user leaves the stairs area and comes back. */
     fun answerSameFloor() {
-        floorCoordinator?.hold?.answerSameFloor()
+        floorCoordinator?.stayOnCurrentFloor()
         appState.floorPrompt = null
         publishFloorDiagnostics()
     }
@@ -1929,6 +1929,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
     private fun publishFloorDiagnostics() {
         val coordinator = floorCoordinator ?: run {
             appState.wifiFloorVoteText = null; appState.floorCueText = null; appState.floorChangePending = false
+            appState.floorHoldActive = false
             appState.floorPrompt = null; appState.nearStairsOrLift = false; wifiScanner.setUrgentPacing(false); return
         }
         val now = android.os.SystemClock.elapsedRealtimeNanos()
@@ -3453,7 +3454,10 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         appState.liveLastKnown = false
         val summary = estimate.summary
         liveHeadingBiasRadians = filter.headingBias()
-        if (lastDrawnFloorId != summary.floorId) lastDrawnPosition = null
+        if (lastDrawnFloorId != summary.floorId) {
+            lastDrawnPosition = null
+            appState.liveEstimateEpochMillis = null
+        }
         lastDrawnFloorId = summary.floorId
         val point = drawnPosition(summary.position).toUiOffset()
         appState.realLiveInitialized = true
@@ -3502,7 +3506,11 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         appState.pickingHere = false
         appState.viewingFloorId = null
         if (appState.activeProject?.floorId != floorId) followLiveFloor(floorId)
-        floorCoordinator?.onArrival(arrival.name, floorId, android.os.SystemClock.elapsedRealtimeNanos())
+        floorCoordinator?.let { coordinator ->
+            if (coordinator.holding) coordinator.stayOnCurrentFloor()
+            coordinator.onArrival(arrival.name, floorId, android.os.SystemClock.elapsedRealtimeNanos())
+        }
+        publishFloorDiagnostics()
         drainFloorEvents()
         rawRecorder?.let { r -> recordRaw { r.marker("ARRIVED_DESTINATION: ${arrival.name}", now) } }
         android.util.Log.i("TURN", "ARRIVED_DESTINATION ${arrival.name} (${arrival.floorName ?: floorId})")
@@ -3542,14 +3550,17 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         val name = place?.name ?: liveDestination?.name ?: "this place"
         val destinationFloorId = liveDestination?.floorId ?: place?.floorId
         val now = System.currentTimeMillis()
-        if (checkFreshArrival && destinationFloorId != null && destinationFloorId == appState.realLiveFloorId) {
+        if (destinationFloorId != null && destinationFloorId == appState.realLiveFloorId) {
             // The destination area belongs to the tracked floor even if the user is browsing another floor.
             val areas = if (appState.activeProject?.floorId == destinationFloorId) appState.destinationAreas
                 else sessionBuilding?.floorMaps?.get(destinationFloorId)?.destinationAreas().orEmpty()
             val room = areas.firstOrNull { it.destinationId == destination }?.polygon
             if (room != null) {
                 appState.checkArrival(destination, name, sessionFloorName(destinationFloorId),
-                    destinationFloorId, remainingRouteMetres = null, nowMillis = now, destinationRoom = room)
+                    destinationFloorId, remainingRouteMetres = null, nowMillis = now, destinationRoom = room,
+                    roomArrivalCanEndHold = floorCoordinator?.roomArrivalCanEndHold(
+                        destinationFloorId, android.os.SystemClock.elapsedRealtimeNanos(),
+                    ) == true)
                     ?.let { onArrived(it); return }
             }
         }

@@ -17,10 +17,12 @@ data class FloorPrompt(val kind: ConnectorKind, val targets: List<String>, val a
  * Hold: starts when a stairs/lift cue starts, or a Wi-Fi scan leans to another floor, while the estimate is near a
  * link (see [NearLink]). While held the cloud does not move with steps (steps and time still count), so a walk down
  * the stairs does not drift the dot away along the old floor's corridor. It ends when the floor switches, the user
- * answers the prompt, Wi-Fi returns strongly to the current floor twice with no cue, or after [SAFETY_SECONDS]
+ * answers the prompt, Wi-Fi returns strongly to the current floor twice with no cue, or the hold times out
+ * ([AUTO_HOLD_SECONDS] for automatic holds, [SAFETY_SECONDS] for manual ones)
  * (then the prompt is shown once more).
  *
- * Prompt: after [PROMPT_AFTER_SECONDS] held, or when the estimate leaves the link area after a cue; at most once per
+ * Prompt: immediately for an explicit stairs or lift choice, after [AUTO_PROMPT_SECONDS] for automatic holds,
+ * or when the estimate leaves the link area after a cue; at most once per
  * stairs visit, never within [SWITCH_QUIET_SECONDS] of a floor switch, and "Same floor" suppresses it until the user
  * leaves the area and comes back.
  */
@@ -41,9 +43,11 @@ class FloorChangeHold {
     private var lastSwitchNanos = Long.MIN_VALUE
     private var backToCurrent = 0
 
+    val automaticallyHeld: Boolean get() = held && preferUp == null
+
     /** Starts the hold at [near] (no-op while already held or when [near] is null). True when it started. */
     fun start(nowNanos: Long, near: NearLink?, preferUp: Boolean? = null): Boolean {
-        if (held || near == null) return false
+        if (held || near == null || (preferUp == null && !automaticHoldAllowed(nowNanos))) return false
         val sameVisit = inVisit && near.floorId == link?.floorId
         // "Same floor" or the safety release keep the dot free for the rest of this stairs visit.
         if (sameVisit && (suppressed || timedOut)) return false
@@ -51,6 +55,7 @@ class FloorChangeHold {
         held = true; link = near; heldSinceNanos = nowNanos; heldSteps = 0; backToCurrent = 0
         this.preferUp = preferUp
         cueSeen = true
+        if (preferUp != null && prompt == null) show(nowNanos, near)
         return true
     }
 
@@ -68,13 +73,14 @@ class FloorChangeHold {
         var changed = false
         if (held) {
             val seconds = heldSeconds(nowNanos)
-            if (seconds >= SAFETY_SECONDS) {
+            val limit = if (automaticallyHeld) AUTO_HOLD_SECONDS else SAFETY_SECONDS
+            if (seconds >= limit) {
                 val l = link
                 releaseHold(); timedOut = true
                 if (l != null && !safetyReprompt && quiet(nowNanos)) { safetyReprompt = true; show(nowNanos, l) }
                 return true
             }
-            if (seconds >= PROMPT_AFTER_SECONDS) link?.let { if (mayPrompt(nowNanos)) { show(nowNanos, it); changed = true } }
+            if (automaticallyHeld && seconds >= AUTO_PROMPT_SECONDS) link?.let { if (mayPrompt(nowNanos)) { show(nowNanos, it); changed = true } }
             return changed
         }
         if (near != null) {
@@ -96,7 +102,7 @@ class FloorChangeHold {
     fun onWifi(currentShare: Double?, cueActive: Boolean): Boolean {
         if (!held) return false
         backToCurrent = if (currentShare != null && currentShare >= BACK_SHARE) backToCurrent + 1 else 0
-        if (backToCurrent >= 2 && !cueActive) { releaseHold(); return true }
+        if (backToCurrent >= 2 && !cueActive) { answerSameFloor(); return true }
         return false
     }
 
@@ -104,7 +110,7 @@ class FloorChangeHold {
     fun onFloorSwitched(nowNanos: Long) {
         lastSwitchNanos = nowNanos
         releaseHold(); prompt = null
-        inVisit = false; cueSeen = false; suppressed = false; promptedThisVisit = false; safetyReprompt = false
+        inVisit = false; cueSeen = false; suppressed = false; promptedThisVisit = false; safetyReprompt = false; timedOut = false
     }
 
     /** "Same floor": resume, and no prompt again until the user leaves the area and comes back. */
@@ -116,12 +122,14 @@ class FloorChangeHold {
     /** Forgets everything (absolute fix, relocalise). */
     fun reset() {
         releaseHold(); prompt = null; link = null
-        inVisit = false; cueSeen = false; suppressed = false; promptedThisVisit = false; safetyReprompt = false
+        inVisit = false; cueSeen = false; suppressed = false; promptedThisVisit = false; safetyReprompt = false; timedOut = false
     }
 
     private fun enterVisit(near: NearLink) {
         inVisit = true; link = near; cueSeen = false; promptedThisVisit = false; suppressed = false; safetyReprompt = false; timedOut = false
     }
+
+    internal fun automaticHoldAllowed(nowNanos: Long) = quiet(nowNanos) && !suppressed && !timedOut
 
     private fun quiet(nowNanos: Long) = lastSwitchNanos == Long.MIN_VALUE || nowNanos - lastSwitchNanos >= (SWITCH_QUIET_SECONDS * 1e9).toLong()
     private fun mayPrompt(nowNanos: Long) = !promptedThisVisit && !suppressed && prompt == null && quiet(nowNanos)
@@ -138,8 +146,9 @@ class FloorChangeHold {
     companion object {
         /** The hold applies within a link's radius plus this many metres. */
         const val HOLD_EXTRA_METRES = 5.0
-        const val PROMPT_AFTER_SECONDS = 12.0
-        const val SAFETY_SECONDS = 60.0
+        const val AUTO_PROMPT_SECONDS = 3.0
+        const val AUTO_HOLD_SECONDS = 8.0
+        const val SAFETY_SECONDS = 15.0
         const val SWITCH_QUIET_SECONDS = 15.0
         const val BACK_SHARE = 0.8
     }
