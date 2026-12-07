@@ -3095,6 +3095,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         if (particleFilter?.summary() != null && appState.lastCorrectionType in listOf(
                 "first confident Wi-Fi fix", "fresh Wi-Fi correction", "globally relocalized")) {
             appState.realLastWifiCorrectionEpochMillis = batch.receivedAtEpochMillis
+            appState.liveOffMap = false
         }
         updateRealParticleUi()
         persistWifiEstimate(
@@ -3537,6 +3538,21 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         if (liveDestination != null && liveDestination.floorId != appState.realLiveFloorId) {
             routeToOtherFloor(liveDestination, MetricPoint(position.x.toDouble(), position.y.toDouble())); return
         }
+        val place = appState.destinations.firstOrNull { it.id == destination }
+        val name = place?.name ?: liveDestination?.name ?: "this place"
+        val destinationFloorId = liveDestination?.floorId ?: place?.floorId
+        val now = System.currentTimeMillis()
+        if (checkFreshArrival && destinationFloorId != null && destinationFloorId == appState.realLiveFloorId) {
+            // The destination area belongs to the tracked floor even if the user is browsing another floor.
+            val areas = if (appState.activeProject?.floorId == destinationFloorId) appState.destinationAreas
+                else sessionBuilding?.floorMaps?.get(destinationFloorId)?.destinationAreas().orEmpty()
+            val room = areas.firstOrNull { it.destinationId == destination }?.polygon
+            if (room != null) {
+                appState.checkArrival(destination, name, sessionFloorName(destinationFloorId),
+                    destinationFloorId, remainingRouteMetres = null, nowMillis = now, destinationRoom = room)
+                    ?.let { onArrived(it); return }
+            }
+        }
         appState.liveFloorRoute = null
         val graph = liveRouteGraph(floorCoordinator != null, appState.realLiveFloorId, sessionGraphs, sessionGraph, savedNavigationGraph)
         if (graph == null && floorCoordinator != null) {
@@ -3553,11 +3569,9 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         // Step-free applies on this floor too, including every reroute (D1).
         val found = sameFloorRoute(graph, MetricPoint(position.x.toDouble(), position.y.toDouble()), node.id, appState.stepFreeRouting)
         val route = found.route
-        val name = appState.destinations.firstOrNull { it.id == destination }?.name ?: appState.liveDestination?.name ?: "this place"
-        val destinationFloorId = node.floorId
         if (checkFreshArrival) {
-            appState.checkArrival(destination, name, if (floorCoordinator != null) sessionFloorName(destinationFloorId) else appState.floorName,
-                destinationFloorId, route?.distanceMetres, System.currentTimeMillis())
+            appState.checkArrival(destination, name, sessionFloorName(node.floorId),
+                node.floorId, route?.distanceMetres, now)
                 ?.let { onArrived(it); return }
         }
         if (route == null) {
@@ -4128,7 +4142,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             offMap -> OFF_MAP_TEXT
             else -> "Raw PDR continues; fused filter needs a fresh Wi-Fi fix"
         }
-        updateRealParticleUi()
+        updateRealParticleUi(fresh = prediction?.accepted == true)
 
         val sequence = liveEstimateSequence++
         repositories.positioning.saveEstimate(

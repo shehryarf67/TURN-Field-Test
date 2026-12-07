@@ -6,8 +6,8 @@ import kotlin.test.assertEquals
 class ArrivalDetectorTest {
     private fun at(
         remaining: Double?, now: Long = 10_000, estimateAt: Long? = now,
-        floor: String? = "f1", paused: Boolean = false,
-    ) = ArrivalInput(now, floor, "f1", estimateAt, remaining, paused)
+        floor: String? = "f1", paused: Boolean = false, insideRoom: Boolean = false,
+    ) = ArrivalInput(now, floor, "f1", estimateAt, remaining, paused, insideRoom)
 
     @Test fun firstFreshEstimateWithinThreeWalkingMetresArrives() {
         val detector = ArrivalDetector()
@@ -17,6 +17,18 @@ class ArrivalDetectorTest {
 
     @Test fun startingAtTheDestinationAlsoConfirmsImmediately() {
         assertEquals(ArrivalState.ARRIVED, ArrivalDetector().update(at(0.0)))
+    }
+
+    @Test fun beingInsideTheRoomArrivesEvenWithoutAPathBackToTheEntrance() {
+        assertEquals(ArrivalState.ARRIVED, ArrivalDetector().update(at(null, insideRoom = true)))
+        assertEquals(ArrivalState.ARRIVED, ArrivalDetector().update(at(7.0, insideRoom = true)))
+    }
+
+    @Test fun roomMembershipStillRequiresAFreshEstimateOnTheConfirmedFloor() {
+        val detector = ArrivalDetector()
+        assertEquals(ArrivalState.NONE, detector.update(at(null, floor = "f2", insideRoom = true)))
+        assertEquals(ArrivalState.NONE, detector.update(at(null, estimateAt = 4_999L, insideRoom = true)))
+        assertEquals(ArrivalState.NONE, detector.update(at(null, paused = true, insideRoom = true)))
     }
 
     @Test fun missingOrInvalidRouteCannotConfirmArrival() {

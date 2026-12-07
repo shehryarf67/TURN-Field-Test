@@ -10,9 +10,10 @@ data class ArrivalInput(
     val estimateEpochMillis: Long?,
     val remainingRouteMetres: Double?,
     val trackingPaused: Boolean,
+    val insideDestinationRoom: Boolean = false,
 )
 
-/** Confirm on the first fresh estimate within walking distance, and latch until the route is reset. */
+/** Confirm on the first fresh estimate inside the room or within walking distance, then latch until reset. */
 class ArrivalDetector {
     private var arrived = false
 
@@ -23,9 +24,9 @@ class ArrivalDetector {
         if (input.trackingPaused || input.floorId != input.destinationFloorId) return ArrivalState.NONE
         val estimateAt = input.estimateEpochMillis ?: return ArrivalState.NONE
         if (input.nowMillis - estimateAt !in 0..FRESH_MILLIS) return ArrivalState.NONE
-        val remaining = input.remainingRouteMetres ?: return ArrivalState.NONE
-        // A walkable route is required. Straight-line proximity could be through a wall.
-        if (remaining !in 0.0..ARRIVAL_ROUTE_METRES) return ArrivalState.NONE
+        // Room membership is direct evidence of arrival. Outside the room, use the walkable route.
+        val nearOnRoute = input.remainingRouteMetres?.let { it in 0.0..ARRIVAL_ROUTE_METRES } == true
+        if (!input.insideDestinationRoom && !nearOnRoute) return ArrivalState.NONE
         arrived = true
         return ArrivalState.ARRIVED
     }
