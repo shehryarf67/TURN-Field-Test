@@ -33,6 +33,7 @@ import com.turn.fieldtest.ui.model.TurnDestination
 import com.turn.fieldtest.ui.screens.FullscreenNavigationScreen
 import com.turn.fieldtest.ui.screens.LocalShellTitle
 import com.turn.fieldtest.ui.screens.ToolsScreen
+import com.turn.fieldtest.ui.screens.TurnStartupScreen
 import com.turn.fieldtest.ui.theme.TurnColors
 import kotlinx.coroutines.delay
 
@@ -83,12 +84,7 @@ internal fun CanvasAppShell(state: TurnAppState, actions: TurnAppActions) {
     val risePx = with(LocalDensity.current) { 12.dp.toPx() }
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         if (state.startupLoading) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    CircularProgressIndicator(strokeWidth = 3.dp); Text("Opening your saved floors…",
-                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
+            TurnStartupScreen()
         } else {
             val barTitle = if (state.toolsHome) "Tools" else if (buildings) "Buildings" else state.destination.title
             val largeTitle = !exploring && (state.toolsHome || pageKey in largeTitlePages)

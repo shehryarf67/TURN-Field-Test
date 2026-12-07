@@ -25,14 +25,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.LayoutDirection
+import com.turn.fieldtest.core.MetricPoint
+import com.turn.fieldtest.core.RoomType
+import com.turn.fieldtest.mapper.core.ScanGeometry
 import com.turn.fieldtest.ui.TurnAppState
 import com.turn.fieldtest.ui.components.softShadow
 import com.turn.fieldtest.ui.theme.*
@@ -71,6 +76,19 @@ internal fun NavigationMap(
     val palette = MaterialTheme.colorScheme
     val tokens = TurnColors.current
     val accent = tokens.accent
+    val styledRooms = liveFollowView && roomLabels && !surveyView
+    val roomIcons = if (styledRooms) RoomType.entries.associateWith { rememberVectorPainter(it.mapIcon()) } else emptyMap()
+    val destinations = state.destinations.toList()
+    val roomTypes = remember(destinations) { destinations.associate { it.id to RoomType.of(it.kind, it.name) } }
+    val destinationAreas = state.destinationAreas.toList()
+    val areasById = remember(destinationAreas) { destinationAreas.associateBy { it.destinationId } }
+    val roomCenters = remember(styledRooms, destinationAreas) {
+        if (styledRooms) destinationAreas.associateBy({ it.destinationId }, {
+            runCatching { ScanGeometry.interior(it.polygon) }.getOrNull()?.let { point ->
+                Offset(point.x.toFloat(), point.y.toFloat())
+            }
+        }) else emptyMap()
+    }
     val reducedMotion = com.turn.fieldtest.ui.components.rememberReducedMotion()
     // Floor changes cross-fade in; the system "Remove animations" setting skips it.
     val floorFade = remember { Animatable(1f) }
@@ -289,7 +307,12 @@ internal fun NavigationMap(
                             }
                             close()
                         }
-                        drawPath(path, palette.surfaceContainerLow.copy(alpha = if (roomLift == Offset.Zero) 0.7f else 1f))
+                        val type = roomTypes[area.destinationId]
+                        val fill = if (styledRooms && type != null) {
+                            val tint = if (tokens.dark) 0.32f else 0.15f
+                            type.mapAccent().copy(alpha = tint).compositeOver(palette.surfaceContainerLow)
+                        } else palette.surfaceContainerLow.copy(alpha = if (roomLift == Offset.Zero) 0.7f else 1f)
+                        drawPath(path, fill)
                         drawPath(path, tokens.mapWall.copy(alpha = 0.45f), style = Stroke(1.2f / zoom, join = StrokeJoin.Round))
                     }
                     if (!surveyView) state.destinationAreas.filter { it.destinationId == state.selectedDestinationId }.forEach { area ->
@@ -407,7 +430,23 @@ internal fun NavigationMap(
                         drawContext.canvas.nativeCanvas.drawRoundRect(rect, pad, pad, background)
                         drawContext.canvas.nativeCanvas.drawText(displayed, x, y, paint)
                     }
-                    val labelledRooms = if (vectorRooms && planImage == null && state.labelsLayerVisible) state.destinationAreas.mapNotNull { area ->
+                    val occupiedRoomLabels = mutableListOf<Rect>()
+                    val viewport = Rect(
+                        centre.x + (left - centre.x - labelPan.x) / zoom,
+                        centre.y + (top - centre.y - labelPan.y) / zoom,
+                        centre.x + (width - right - centre.x - labelPan.x) / zoom,
+                        centre.y + (height - bottom - centre.y - labelPan.y) / zoom,
+                    )
+                    fun claimRoomLabel(bounds: Rect): Boolean {
+                        if (bounds.left < viewport.left || bounds.right > viewport.right ||
+                            bounds.top < viewport.top || bounds.bottom > viewport.bottom ||
+                            occupiedRoomLabels.any { it.overlaps(bounds) }
+                        ) return false
+                        occupiedRoomLabels += bounds
+                        labelBounds += android.graphics.RectF(bounds.left, bounds.top, bounds.right, bounds.bottom)
+                        return true
+                    }
+                    val labelledRooms = if (!styledRooms && vectorRooms && planImage == null && state.labelsLayerVisible) state.destinationAreas.mapNotNull { area ->
                         val name = state.destinations.firstOrNull { it.id == area.destinationId }?.name ?: return@mapNotNull null
                         val corners = area.polygon.vertices.map { project(Offset(it.x.toFloat(), it.y.toFloat())) }
                         val c = area.polygon.centroid().let { project(Offset(it.x.toFloat(), it.y.toFloat())) } + roomLift
@@ -423,9 +462,29 @@ internal fun NavigationMap(
                         shown?.let { drawContext.canvas.nativeCanvas.drawText(it, c.x, c.y - (paint.fontMetrics.ascent + paint.fontMetrics.descent) / 2, paint) }
                         area.destinationId
                     }.toSet() else emptySet()
-                    if (!surveyView) state.destinations.sortedByDescending { it.id == state.selectedDestinationId }.forEach { poi ->
+                    if (!surveyView) destinations.sortedByDescending { it.id == state.selectedDestinationId }.forEach { poi ->
                         val p = project(Offset(poi.xMetres.toFloat(), poi.yMetres.toFloat()))
                         val selected = poi.id == state.selectedDestinationId
+                        val roomType = roomTypes.getValue(poi.id)
+                        val area = areasById[poi.id]
+                        val roomCenter = roomCenters[poi.id]?.let { project(it) + roomLift }
+                        val styledLabel = styledRooms && state.labelsLayerVisible && drawRoomLabel(
+                            name = poi.name,
+                            icon = roomIcons.getValue(roomType),
+                            accent = roomType.mapAccent(),
+                            center = roomCenter ?: p,
+                            zoom = zoom,
+                            dark = tokens.dark,
+                            backdrop = if (roomCenter == null) palette.surface else null,
+                            fits = { bounds ->
+                                roomCenter == null || area == null || listOf(bounds.topLeft, bounds.topRight, bounds.bottomLeft, bounds.bottomRight).all {
+                                    val metric = latestTapFrame.unproject(it - roomLift)
+                                    area.polygon.contains(MetricPoint(metric.x.toDouble(), metric.y.toDouble()))
+                                }
+                            },
+                            claim = ::claimRoomLabel,
+                        )
+                        if (styledLabel && !selected) return@forEach
                         // Entrance dots: sized in dp on the vector map, in pixels on the older research maps.
                         val unit = if (vectorRooms) density.density * 0.6f else 1f
                         // Arrived here: a mint halo marks the destination pin.
@@ -435,7 +494,7 @@ internal fun NavigationMap(
                         }
                         drawCircle(Color.White, (if (selected) 8f else 6f) * unit / zoom, p)
                         drawCircle(if (selected) TurnBlue else palette.primary, (if (selected) 6f else 4f) * unit / zoom, p)
-                        if (poi.id !in labelledRooms) label(poi.name, p, Color.White, priority = selected)
+                        if (!styledRooms && poi.id !in labelledRooms) label(poi.name, p, Color.White, priority = selected)
                     }
                     // Floor links on this floor: a lettered badge (S, L, E, R) and where it leads. Links not yet
                     // checked on site get a dashed amber ring so they never look as trustworthy as checked ones.
