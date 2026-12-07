@@ -292,6 +292,14 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
     // Starting or ending navigation reopens the sheet; the first composition (or a restore) keeps the saved state.
     var sheetLive by rememberSaveable(state.screenStateKey) { mutableStateOf(live) }
     LaunchedEffect(live) { if (live != sheetLive) { sheetLive = live; sheetCollapsed = false; sheetDrag = 0f } }
+    val arrival = state.arrival
+    LaunchedEffect(arrival) {
+        if (arrival != null) {
+            sheet = null
+            sheetCollapsed = false
+            sheetDrag = 0f
+        }
+    }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val landscape = maxWidth > maxHeight
         val density = LocalDensity.current
@@ -426,12 +434,12 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
         if (!state.pickingStart && !state.pickingHeading) FrostedSurface(
             modifier = Modifier.align(if (landscape) Alignment.BottomStart else Alignment.BottomCenter).width(cardWidth)
                 .then(if (landscape) Modifier.padding(12.dp) else Modifier).onSizeChanged { cardHeightPx = it.height }
-                .offset { IntOffset(0, sheetDrag.coerceIn(0f, maxSheetDrag).roundToInt()) },
+                .offset { IntOffset(0, if (arrival == null) sheetDrag.coerceIn(0f, maxSheetDrag).roundToInt() else 0) },
             shape = if (landscape) RoundedCornerShape(28.dp) else RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             backdrop = backdrop) {
           Column {
             // Grab handle: drag the sheet down to see more map, or tap it to toggle (portrait only).
-            if (!landscape) Box(Modifier.fillMaxWidth().height(22.dp)
+            if (!landscape && arrival == null) Box(Modifier.fillMaxWidth().height(22.dp)
                 .draggable(rememberDraggableState { delta -> sheetDrag = (sheetDrag + delta).coerceIn(0f, maxSheetDrag) },
                     Orientation.Vertical, onDragStopped = { velocity ->
                         settleSheet(if (abs(velocity) > 600f) velocity > 0f else sheetDrag > maxSheetDrag / 2f) })
@@ -442,9 +450,8 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
             Column(Modifier.padding(horizontal = 18.dp).padding(top = if (landscape) 16.dp else 0.dp, bottom = 14.dp)
                 .heightIn(max = sheetMaxHeight)
                 .verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                PermissionNoticeCard(state, com.turn.fieldtest.platform.permissions.PermissionSource.NAVIGATION,
+                if (arrival == null) PermissionNoticeCard(state, com.turn.fieldtest.platform.permissions.PermissionSource.NAVIGATION,
                     actions.onOpenAppSettings, actions.onOpenLocationSettings)
-                val arrival = state.arrival
                 if (live && arrival != null) ArrivalCard(arrival, actions.onArrivalDone, actions.onNavigateSomewhereElse)
                 else if (live) LiveCard(state, selectedName, confidence, age, busy, onDirection = { sheet = "direction" },
                     onDestination = { openDestinations() }, onStop = actions.onRealLiveToggled,
@@ -765,8 +772,6 @@ private fun LiveCard(state: TurnAppState, destination: String?, confidence: Stri
         }
     }
     if (state.rawRecording) LiveMarkerStrip(state, onMarker, onHold)
-    if (state.destinationReached) Text(state.routeStatus, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary,
-        fontWeight = FontWeight.Bold)
     if (!state.realLiveInitialized || state.realWifiIssue != null || state.liveCloseFailed)
         Text(state.realWifiIssue ?: state.realLiveStatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {

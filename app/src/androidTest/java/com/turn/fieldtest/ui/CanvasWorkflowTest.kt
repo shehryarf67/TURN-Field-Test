@@ -162,14 +162,15 @@ class CanvasWorkflowTest {
         compose.setContent { TurnApp(state, TurnAppActions(onArrivalDone = {
             done++; state.liveRunning = false; state.selectedDestinationId = null; state.resetArrival() })) }
         compose.onNodeWithText("Continue 10 m").assertIsDisplayed()
-        fun estimateAt(point: Offset, at: Long) = compose.runOnIdle {
+        fun estimateAt(point: Offset, remaining: Double, at: Long) = compose.runOnIdle {
             state.realLivePosition = point; state.liveEstimateEpochMillis = at
-            state.checkArrival("lab", "Lab 1", "Floor 4", "canvas-f", Offset(15f, 3f), null, at)
+            state.checkArrival("lab", "Lab 1", "Floor 4", "canvas-f", remaining, at)
         }
-        assertNull(estimateAt(Offset(5f, 3f), t0))
-        // One update on the destination is not yet arrival; the second one is.
-        assertNull(estimateAt(Offset(14f, 3f), t0 + 1_000))
-        assertNotNull(estimateAt(Offset(15f, 3f), t0 + 2_000))
+        assertNull(estimateAt(Offset(5f, 3f), 10.0, t0))
+        val confirmed = estimateAt(Offset(12.5f, 3f), 2.5, t0 + 1_000)
+        assertNotNull(confirmed)
+        assertNull(estimateAt(Offset(15f, 3f), 0.0, t0 + 2_000))
+        compose.runOnIdle { assertEquals(Offset(12.5f, 3f), state.arrival?.position) }
         compose.onAllNodesWithText("You've arrived at Lab 1").onFirst().assertIsDisplayed()
         compose.onNodeWithText("Continue 10 m").assertDoesNotExist()
         compose.runOnIdle { assertTrue(state.routePoints.isEmpty()) }

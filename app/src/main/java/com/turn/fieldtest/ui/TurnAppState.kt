@@ -85,8 +85,6 @@ class TurnAppState {
     var routePoints by mutableStateOf<List<Offset>>(emptyList())
     var remainingDistanceMetres by mutableStateOf<Double?>(null)
     var routeStatus by mutableStateOf("Choose a destination after initializing your position")
-    /** Navigation started at the destination: "You're already at …" (ArrivalDetector), no guidance. */
-    var destinationReached by mutableStateOf(false)
     /** The arrival card while navigation waits for Done or "Navigate somewhere else" (null on the way). */
     var arrival by mutableStateOf<ArrivalUi?>(null)
     internal val arrivalDetector = com.turn.fieldtest.core.ArrivalDetector()
@@ -213,7 +211,7 @@ class TurnAppState {
         editorStatus = if (keepsRoom) "Entrance node removed · the room is kept; link it to another node" else "Node and its connections removed from draft"
     }
     fun clearRoute() {
-        routePoints = emptyList(); remainingDistanceMetres = null; destinationReached = false; liveFloorRoute = null
+        routePoints = emptyList(); remainingDistanceMetres = null; liveFloorRoute = null
     }
 
     /**

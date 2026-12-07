@@ -105,6 +105,7 @@ internal fun NavigationMap(
     val pinPath = remember { Path() }
     val pinColor = if (tokens.dark) Color(0xFFFF453A) else Color(0xFFFF3B30)
     // The position dot glides between estimates; large jumps (a relocalisation) snap instead of sliding across walls.
+    val arrival = state.arrival
     val dotGlide = remember(state.activeProject?.floorId) { Animatable(Offset.Zero, Offset.VectorConverter) }
     var dotGlideReady by remember(state.activeProject?.floorId) { mutableStateOf(false) }
     LaunchedEffect(state.realLivePosition, state.activeProject?.floorId) {
@@ -114,7 +115,7 @@ internal fun NavigationMap(
         else dotGlide.animateTo(target, tween(450, easing = LinearOutSlowInEasing))
     }
     // A soft pulse ring while navigating (an infinite transition, which Compose tests pause automatically).
-    val pulse: State<Float> = if (showPosition && state.liveRunning && !reducedMotion)
+    val pulse: State<Float> = if (showPosition && state.liveRunning && arrival == null && !reducedMotion)
         rememberInfiniteTransition(label = "dot").animateFloat(0f, 1f,
             infiniteRepeatable(tween(1800, easing = LinearOutSlowInEasing), RepeatMode.Restart), label = "pulse")
         else remember { mutableFloatStateOf(0f) }
@@ -144,8 +145,10 @@ internal fun NavigationMap(
             else Offset(topLeft.x + p.x * scale, topLeft.y + drawnHeightMetres * scale - p.y * scale)
         val vectorRooms = roomLabels && state.destinationAreas.isNotEmpty()
         // Multi-floor sessions: the dot belongs to the tracked floor; hidden while another floor is shown.
-        val positionHere = com.turn.fieldtest.ui.positionOnDisplayedFloor(state.liveFloorTracking, state.realLiveFloorId, state.activeProject?.floorId)
-        val liveFocus = state.realLivePosition?.takeIf { state.liveRunning && state.realLiveInitialized && positionHere }
+        val positionHere = if (arrival != null) arrival.floorId == state.activeProject?.floorId
+            else com.turn.fieldtest.ui.positionOnDisplayedFloor(state.liveFloorTracking, state.realLiveFloorId, state.activeProject?.floorId)
+        val dotEstimate = arrival?.position ?: state.realLivePosition
+        val liveFocus = dotEstimate?.takeIf { state.liveRunning && (state.realLiveInitialized || arrival != null) && positionHere }
         val liveCamera = liveFollowView && state.liveRunning
         val maxZoom = if (liveCamera) 32f else 12f
         val followZoom = if (liveCamera) {
@@ -159,7 +162,7 @@ internal fun NavigationMap(
 
         val bearing = remember(state.activeProject) { Animatable(0f) }
         val heading = state.realLiveHeadingDegrees.takeIf { liveCamera && following && !holdCameraBearing &&
-            state.realHeadingAligned && it.isFinite() }
+            state.realHeadingAligned && arrival == null && it.isFinite() }
         LaunchedEffect(liveCamera, following, heading, turns, reducedMotion, manualRotation) {
             if (!liveCamera) bearing.snapTo(0f)
             else if (!following) bearing.snapTo(manualRotation)
@@ -182,7 +185,7 @@ internal fun NavigationMap(
         val latestTapFrame by rememberUpdatedState(MapTapFrame(projection, turns, topLeft, scale, drawnHeightMetres))
         val latestZoom by rememberUpdatedState(zoom)
         val latestRotation by rememberUpdatedState(rotation)
-        fun displayedPosition(position: Offset) = if (dotGlideReady) dotGlide.value else position
+        fun displayedPosition(position: Offset) = if (arrival == null && dotGlideReady) dotGlide.value else position
 
         LaunchedEffect(followRequested, state.liveRunning, liveFocus != null, width, height, state.activeProject) {
             if (followRequested && liveFocus != null) {
@@ -607,7 +610,7 @@ internal fun NavigationMap(
                 }
                 // Draw the pin and dot above the floor, keeping the pulse in its own layer.
                 val selectedPoi = if (surveyView) null else state.destinations.firstOrNull { it.id == state.selectedDestinationId }
-                val dotPosition = state.realLivePosition?.takeIf { showPosition && positionHere }
+                val dotPosition = dotEstimate?.takeIf { showPosition && positionHere }
                 Canvas(Modifier.fillMaxSize().graphicsLayer()) {
                     val dp = density.density / zoom
                     selectedPoi?.let { poi ->
@@ -629,16 +632,16 @@ internal fun NavigationMap(
                     }
                     // Not in the building (presence check): the dot greys out while the position is paused.
                     // A last-known position (the estimate is on another floor) is grey too, so it is never read as live.
-                    val dotColor = if (state.outOfBuilding || state.liveLastKnown) palette.outline else accent
+                    val dotColor = if (arrival == null && (state.outOfBuilding || state.liveLastKnown)) palette.outline else accent
                     dotPosition?.let {
                         val p = project(displayedPosition(it))
-                        state.realLiveUncertaintyMetres?.takeIf { state.liveRunning && it.isFinite() }?.let { u ->
+                        state.realLiveUncertaintyMetres?.takeIf { state.liveRunning && arrival == null && it.isFinite() }?.let { u ->
                             val radii = Offset(u.toFloat() * scale, u.toFloat() * scale * depthScale)
                             val bounds = Size(radii.x * 2, radii.y * 2)
                             drawOval(dotColor.copy(alpha = 0.12f), p - radii, bounds)
                             drawOval(dotColor.copy(alpha = 0.35f), p - radii, bounds, style = Stroke(1.2f / zoom))
                         }
-                        if (state.liveRunning) {
+                        if (state.liveRunning && arrival == null) {
                             // Heading cone: a wide faint arc and a tighter brighter one, plus a short pointer.
                             val heading = screenDegrees(state.realLiveHeadingDegrees)
                             val outer = 54f * dp; val inner = 34f * dp
