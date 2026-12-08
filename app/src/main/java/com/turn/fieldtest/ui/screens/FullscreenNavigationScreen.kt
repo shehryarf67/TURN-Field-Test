@@ -125,18 +125,23 @@ internal fun ArrivalCard(arrival: com.turn.fieldtest.ui.ArrivalUi, onDone: () ->
     val haptics = com.turn.fieldtest.ui.components.rememberHaptics()
     // Once when it is detected, not again when the card reappears (e.g. leaving full screen).
     LaunchedEffect(arrival) { if (System.currentTimeMillis() - arrival.atEpochMillis < 2_000L) haptics.confirm() }
-    Column(Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Assertive }, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            com.turn.fieldtest.ui.components.IconChip(Icons.Outlined.CheckCircle, color = com.turn.fieldtest.ui.theme.TurnMint, size = 40.dp)
-            Column(Modifier.weight(1f)) {
-                Text(com.turn.fieldtest.ui.arrivedText(arrival.name), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                arrival.floorName?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-            }
+    Column(Modifier.fillMaxWidth().padding(top = 4.dp).semantics { liveRegion = LiveRegionMode.Assertive },
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        com.turn.fieldtest.ui.components.IconChip(Icons.Outlined.CheckCircle, color = com.turn.fieldtest.ui.theme.TurnMint, size = 52.dp)
+        Spacer(Modifier.height(14.dp))
+        Text(com.turn.fieldtest.ui.arrivedText(arrival.name), style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        arrival.floorName?.let {
+            Spacer(Modifier.height(4.dp))
+            Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center)
         }
-        com.turn.fieldtest.ui.components.PrimaryButton(onClick = onDone, modifier = Modifier.fillMaxWidth()) {
+        Spacer(Modifier.height(20.dp))
+        com.turn.fieldtest.ui.components.PrimaryButton(onClick = onDone, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
             Text("Done", fontWeight = FontWeight.Bold)
         }
-        com.turn.fieldtest.ui.components.SecondaryButton(onClick = onElsewhere, modifier = Modifier.fillMaxWidth()) {
+        Spacer(Modifier.height(10.dp))
+        com.turn.fieldtest.ui.components.SecondaryButton(onClick = onElsewhere, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
             Text("Navigate somewhere else")
         }
     }

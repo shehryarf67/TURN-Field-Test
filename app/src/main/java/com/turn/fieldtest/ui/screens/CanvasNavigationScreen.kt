@@ -447,7 +447,7 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
                 contentAlignment = Alignment.Center) {
                 Box(Modifier.size(36.dp, 5.dp).clip(CircleShape).background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)))
             }
-            Column(Modifier.padding(horizontal = 18.dp).padding(top = if (landscape) 16.dp else 0.dp, bottom = 14.dp)
+            Column(Modifier.padding(horizontal = 18.dp).padding(top = if (landscape || arrival != null) 20.dp else 0.dp, bottom = 14.dp)
                 .heightIn(max = sheetMaxHeight)
                 .verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (arrival == null) PermissionNoticeCard(state, com.turn.fieldtest.platform.permissions.PermissionSource.NAVIGATION,
