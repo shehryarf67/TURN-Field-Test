@@ -39,6 +39,9 @@ import com.turn.fieldtest.core.MetricPoint
 import com.turn.fieldtest.core.RoomType
 import com.turn.fieldtest.mapper.core.ScanGeometry
 import com.turn.fieldtest.ui.TurnAppState
+import com.turn.fieldtest.ui.contextZoomWindowMetres
+import com.turn.fieldtest.ui.splitRouteAtPosition
+import com.turn.fieldtest.ui.roomLabelVisibleWhileLive
 import com.turn.fieldtest.ui.components.softShadow
 import com.turn.fieldtest.ui.theme.*
 import kotlin.math.*
@@ -71,6 +74,10 @@ internal fun NavigationMap(
     var pan by remember(state.activeProject) { mutableStateOf(Offset.Zero) }
     var following by remember(state.activeProject) { mutableStateOf(false) }
     var manualRotation by remember(state.activeProject) { mutableFloatStateOf(0f) }
+    // Following keeps the zoom the user last pinched to (as a multiple of the automatic zoom) for the whole session.
+    var userZoomFactor by remember { mutableFloatStateOf(1f) }
+    // Compass button: heading-up while walking (default) or the floor drawn the same way up.
+    var northUp by remember { mutableStateOf(false) }
     val tapHandler by rememberUpdatedState(onTap)
     val destinationHandler by rememberUpdatedState(onDestinationTapped)
     val palette = MaterialTheme.colorScheme
@@ -151,9 +158,14 @@ internal fun NavigationMap(
         val liveFocus = dotEstimate?.takeIf { state.liveRunning && (state.realLiveInitialized || arrival != null) && positionHere }
         val liveCamera = liveFollowView && state.liveRunning
         val maxZoom = if (liveCamera) 32f else 12f
-        val followZoom = if (liveCamera) {
-            (min(availableWidth / 15f, availableHeight / 9f) / scale).coerceIn(1.2f, maxZoom)
-        } else (min(availableWidth, availableHeight) / 18f / scale).coerceIn(1f, maxZoom)
+        // Context zoom: tight near a turn, link or the destination, wide on a long straight (pure rule in NavigationUx).
+        val nextEventMetres = if (liveCamera) nextInstruction(state.routePoints, "")?.distanceMetres else null
+        val windowMetres = contextZoomWindowMetres(nextEventMetres).toFloat()
+        val autoFollowZoom = if (liveCamera) {
+            (min(availableHeight / windowMetres, availableWidth / (windowMetres * 0.75f)) / scale).coerceIn(1.2f, maxZoom)
+        } else 1f
+        val followZoom = if (liveCamera) (autoFollowZoom * userZoomFactor).coerceIn(1.2f, maxZoom)
+        else (min(availableWidth, availableHeight) / 18f / scale).coerceIn(1f, maxZoom)
         val animatedZoom by animateFloatAsState(
             if (liveCamera && following) followZoom else manualZoom,
             tween(if (reducedMotion || !liveCamera) 0 else 320, easing = LinearOutSlowInEasing), label = "Follow zoom",
@@ -163,10 +175,13 @@ internal fun NavigationMap(
         val bearing = remember(state.activeProject) { Animatable(0f) }
         val heading = state.realLiveHeadingDegrees.takeIf { liveCamera && following && !holdCameraBearing &&
             state.realHeadingAligned && arrival == null && it.isFinite() }
-        LaunchedEffect(liveCamera, following, heading, turns, reducedMotion, manualRotation) {
+        LaunchedEffect(liveCamera, following, heading, turns, reducedMotion, manualRotation, northUp) {
             if (!liveCamera) bearing.snapTo(0f)
             else if (!following) bearing.snapTo(manualRotation)
-            else if (heading != null) {
+            else if (northUp) {
+                val target = shortestRotationTarget(bearing.value, 0f)
+                if (reducedMotion) bearing.snapTo(target) else bearing.animateTo(target, spring(dampingRatio = 1f, stiffness = 180f))
+            } else if (heading != null) {
                 val target = shortestRotationTarget(bearing.value, (heading - 90.0 * (turns + 1)).toFloat())
                 if (reducedMotion) bearing.snapTo(target)
                 else bearing.animateTo(target, spring(dampingRatio = 1f, stiffness = 180f))
@@ -184,6 +199,7 @@ internal fun NavigationMap(
         // Plain values, not a function reference: a remembered reference kept the old size after the map was resized.
         val latestTapFrame by rememberUpdatedState(MapTapFrame(projection, turns, topLeft, scale, drawnHeightMetres))
         val latestZoom by rememberUpdatedState(zoom)
+        val latestAutoZoom by rememberUpdatedState(autoFollowZoom)
         val latestRotation by rememberUpdatedState(rotation)
         fun displayedPosition(position: Offset) = if (arrival == null && dotGlideReady) dotGlide.value else position
 
@@ -232,7 +248,7 @@ internal fun NavigationMap(
             }
         }
         Box(Modifier.fillMaxSize()
-            .pointerInput(state.activeProject, width, height, maxZoom) {
+            .pointerInput(state.activeProject, width, height, maxZoom, liveCamera) {
                 detectTransformGestures { centroid, delta, factor, _ ->
                     val currentPan = if (following) latestCameraPan() else pan
                     val currentZoom = if (following) latestZoom else manualZoom
@@ -240,6 +256,7 @@ internal fun NavigationMap(
                     pan = centroid - centre - (centroid - centre - currentPan) * (next / currentZoom) + delta
                     if (following) manualRotation = latestRotation
                     manualZoom = next
+                    if (liveCamera && factor != 1f) userZoomFactor = (next / latestAutoZoom).coerceIn(0.3f, 6f)
                     following = false
                 }
             }
@@ -311,7 +328,9 @@ internal fun NavigationMap(
                             close()
                         }
                         val type = roomTypes[area.destinationId]
-                        val fill = if (styledRooms && type != null) {
+                        // While navigating, rooms drop their colours so the route and the dot are the only bright things.
+                        val fill = if (liveCamera && styledRooms) palette.surfaceContainerHigh.copy(alpha = 0.85f)
+                        else if (styledRooms && type != null) {
                             val tint = if (tokens.dark) 0.32f else 0.15f
                             type.mapAccent().copy(alpha = tint).compositeOver(palette.surfaceContainerLow)
                         } else palette.surfaceContainerLow.copy(alpha = if (roomLift == Offset.Zero) 0.7f else 1f)
@@ -364,22 +383,27 @@ internal fun NavigationMap(
                         }
                     }
                     val displayedRoute = if (surveyView) emptyList() else previewRoute ?: state.routePoints
+                    // While navigating, the part already walked greys out behind the dot; the rest stays the bold route.
+                    val liveSplit = if (liveCamera && previewRoute == null && !surveyView)
+                        splitRouteAtPosition(displayedRoute, dotEstimate?.takeIf { positionHere }) else null
+                    val aheadRoute = liveSplit?.remaining ?: displayedRoute
                     val routeWidth = when {
                         liveCamera -> 14.dp
                         state.liveRunning -> 8.dp
                         else -> 5.dp
                     }.toPx()
+                    liveSplit?.walked?.let { line(it, palette.outline.copy(alpha = 0.55f), 6.dp.toPx()) }
                     // Route: a soft glow, a white casing, the accent line with rounded caps, then direction chevrons.
-                    line(displayedRoute, accent.copy(alpha = 0.18f), routeWidth + with(density) { 10.dp.toPx() })
-                    line(displayedRoute, Color.White.copy(alpha = 0.95f), routeWidth + (if (liveCamera) 5.dp else 3.dp).toPx())
-                    line(displayedRoute, accent, routeWidth)
-                    if (displayedRoute.size >= 2) {
+                    line(aheadRoute, accent.copy(alpha = 0.18f), routeWidth + with(density) { 10.dp.toPx() })
+                    line(aheadRoute, Color.White.copy(alpha = 0.95f), routeWidth + (if (liveCamera) 5.dp else 3.dp).toPx())
+                    line(aheadRoute, accent, routeWidth)
+                    if (aheadRoute.size >= 2) {
                         val spacing = with(density) { 34.dp.toPx() } / zoom
                         val arm = routeWidth * 0.32f / zoom
                         val chevronStroke = with(density) { 1.6.dp.toPx() } / zoom
                         var carry = spacing / 2f
-                        for (i in 0 until displayedRoute.size - 1) {
-                            val a = project(displayedRoute[i]); val b = project(displayedRoute[i + 1])
+                        for (i in 0 until aheadRoute.size - 1) {
+                            val a = project(aheadRoute[i]); val b = project(aheadRoute[i + 1])
                             val dx = b.x - a.x; val dy = b.y - a.y
                             val length = sqrt(dx * dx + dy * dy)
                             if (length < 0.01f) continue
@@ -470,11 +494,15 @@ internal fun NavigationMap(
                         val selected = poi.id == state.selectedDestinationId
                         val roomType = roomTypes.getValue(poi.id)
                         val area = areasById[poi.id]
+                        // While navigating only rooms near the dot or on the route (and the destination) keep a label.
+                        if (liveCamera && styledRooms && !selected && !roomLabelVisibleWhileLive(
+                                Offset(poi.xMetres.toFloat(), poi.yMetres.toFloat()), dotEstimate?.takeIf { positionHere },
+                                state.routePoints, false)) return@forEach
                         val roomCenter = roomCenters[poi.id]?.let { project(it) + roomLift }
                         val styledLabel = styledRooms && state.labelsLayerVisible && drawRoomLabel(
                             name = poi.name,
                             icon = roomIcons.getValue(roomType),
-                            accent = roomType.mapAccent(),
+                            accent = if (liveCamera) palette.onSurfaceVariant else roomType.mapAccent(),
                             center = roomCenter ?: p,
                             zoom = zoom,
                             dark = tokens.dark,
@@ -577,7 +605,7 @@ internal fun NavigationMap(
                     }
                     // The "Wi-Fi" ghost: a hollow violet marker where the latest fresh scan puts the user, on this floor only,
                     // fading over 20 s (drawn with the other markers; no extra layer or recomposition).
-                    if (showPosition && state.liveRunning) {
+                    if (showPosition && state.liveRunning && state.debugOverlays) {
                         val ghost = state.wifiGhost
                         val nowMillis = System.currentTimeMillis()
                         if (ghost != null && com.turn.fieldtest.ui.wifiGhostVisible(ghost, state.activeProject?.floorId, nowMillis, state.showWifiEstimate)) {
@@ -642,13 +670,11 @@ internal fun NavigationMap(
                             drawOval(dotColor.copy(alpha = 0.35f), p - radii, bounds, style = Stroke(1.2f / zoom))
                         }
                         if (state.liveRunning && arrival == null) {
-                            // Heading cone: a wide faint arc and a tighter brighter one, plus a short pointer.
+                            // "Flashlight": a soft ~50 degree cone that fades out the way the phone points.
                             val heading = screenDegrees(state.realLiveHeadingDegrees)
-                            val outer = 54f * dp; val inner = 34f * dp
-                            drawArc(dotColor.copy(alpha = .10f), (-heading - 36).toFloat(), 72f, true, topLeft = p - Offset(outer, outer), size = Size(outer * 2, outer * 2))
-                            drawArc(dotColor.copy(alpha = .22f), (-heading - 24).toFloat(), 48f, true, topLeft = p - Offset(inner, inner), size = Size(inner * 2, inner * 2))
-                            val angle = Math.toRadians(heading)
-                            drawLine(dotColor, p, p + Offset(cos(angle).toFloat(), -sin(angle).toFloat()) * (24f * dp), 3f * dp, StrokeCap.Round)
+                            val reach = 64f * dp
+                            drawArc(Brush.radialGradient(listOf(dotColor.copy(alpha = .42f), dotColor.copy(alpha = 0f)), center = p, radius = reach),
+                                (-heading - 25).toFloat(), 50f, true, topLeft = p - Offset(reach, reach), size = Size(reach * 2, reach * 2))
                             val t = pulse.value
                             if (t > 0f) drawCircle(dotColor.copy(alpha = 0.35f * (1f - t)), (10f + 20f * t) * dp, p)
                         }
@@ -678,6 +704,17 @@ internal fun NavigationMap(
         // Floating round map controls with a soft shadow.
         val controlShape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp)
         val controlColor = if (tokens.dark) tokens.raised.copy(alpha = 0.96f) else Color.White.copy(alpha = 0.97f)
+        // Panning or pinching stops following; this pill brings the camera back to the dot.
+        if (liveCamera && !following && liveFocus != null) Surface(onClick = { following = true },
+            shape = androidx.compose.foundation.shape.CircleShape, color = palette.primary, contentColor = palette.onPrimary,
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = viewportPadding.calculateBottomPadding() + 12.dp)
+                .softShadow(androidx.compose.foundation.shape.CircleShape, Elevation.floating)) {
+            Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(Icons.Outlined.MyLocation, null, Modifier.size(18.dp))
+                Text("Recenter", style = MaterialTheme.typography.labelLarge, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+            }
+        }
         Column(Modifier.align(Alignment.BottomEnd).padding(controlsPadding), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (!compactControls) {
               Surface(shape = controlShape, color = controlColor, contentColor = palette.primary,
@@ -707,6 +744,15 @@ internal fun NavigationMap(
                     manualRotation = 0f
                     pan = Offset.Zero
                 }) { Icon(Icons.Outlined.FitScreen, "Fit floor map") }
+            }
+            if (liveCamera) {
+              Surface(shape = controlShape, color = if (northUp) palette.primary else controlColor,
+                  contentColor = if (northUp) palette.onPrimary else palette.primary,
+                  modifier = Modifier.softShadow(controlShape, Elevation.floating)) {
+                IconButton(onClick = { northUp = !northUp }) {
+                    Icon(Icons.Outlined.Explore, if (northUp) "Compass: north up. Tap to turn with you" else "Compass: turns with you. Tap for north up")
+                }
+              }
             }
             if (showPosition) {
               Surface(shape = controlShape, color = if (following) palette.primary else controlColor,

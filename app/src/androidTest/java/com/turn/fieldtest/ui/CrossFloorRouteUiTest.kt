@@ -148,7 +148,7 @@ class CrossFloorRouteUiTest {
         compose.setContent { TurnApp(state) }
         compose.onAllNodesWithText("Go up 1 floor to Floor 5 by Stairs 1").onFirst().assertExists()
         compose.onNodeWithText("Walk 10 m to Stairs 1").performScrollTo().assertExists()
-        compose.onNodeWithText("then arrive at Stairs 1").assertExists()
+        compose.onNodeWithText("then stairs up to Floor 5").assertExists()
         compose.runOnIdle { assertEquals("link-1", state.routeConnectorLinkId()) }
     }
 

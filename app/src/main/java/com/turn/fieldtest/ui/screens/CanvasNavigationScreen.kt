@@ -40,6 +40,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -49,6 +50,20 @@ import com.turn.fieldtest.core.MapHeading
 import com.turn.fieldtest.core.MetricPoint
 import com.turn.fieldtest.ui.TurnAppActions
 import com.turn.fieldtest.ui.TurnAppState
+import com.turn.fieldtest.ui.SheetSnap
+import com.turn.fieldtest.ui.sheetStopOffsets
+import com.turn.fieldtest.ui.chooseSnapOffset
+import com.turn.fieldtest.ui.nextOpenerOffset
+import com.turn.fieldtest.ui.remainingText
+import com.turn.fieldtest.ui.instructionTitle
+import com.turn.fieldtest.ui.connectorThenText
+import com.turn.fieldtest.ui.floorBadgeLabel
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.unit.Velocity
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.ui.semantics.Role
 import com.turn.fieldtest.ui.connectorBannerText
 import com.turn.fieldtest.ui.floorBannerVisible
 import com.turn.fieldtest.ui.floorLeg
@@ -102,7 +117,7 @@ private fun inCategory(kind: String?, name: String, category: String?): Boolean 
     category == null || RoomType.of(kind, name).name == category
 
 /** Next guidance line from a metric route (+x right, +y up). Pure, so turn wording never depends on the screen. */
-internal data class RouteInstruction(val mapHeadingDegrees: Double, val distanceMetres: Double, val then: String)
+internal data class RouteInstruction(val mapHeadingDegrees: Double, val distanceMetres: Double, val then: String, val turnLeft: Boolean? = null)
 
 internal fun nextInstruction(route: List<Offset>, destinationName: String): RouteInstruction? {
     val legs = route.zipWithNext().filter { (a, b) -> (b - a).getDistance() > 0.3f }
@@ -117,7 +132,8 @@ internal fun nextInstruction(route: List<Offset>, destinationName: String): Rout
     }
     val then = if (index >= legs.size) "then arrive at $destinationName"
         else if (turn(first, heading(legs[index])) > 0) "then turn left" else "then turn right"
-    return RouteInstruction(first, distance, then)
+    val turnLeft = if (index >= legs.size) null else turn(first, heading(legs[index])) > 0
+    return RouteInstruction(first, distance, then, turnLeft)
 }
 
 private fun walkingTime(metres: Double): String {
@@ -279,6 +295,12 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
     val guidance = guidanceReady(state.realLiveInitialized, age, state.liveFloorTracking, state.liveLastKnown)
     val instruction = if (state.liveRunning && guidance && selectedName != null && state.routePoints.size >= 2)
         nextInstruction(state.routePoints, liveLeg?.target ?: selectedName) else null
+    // "then stairs up to Floor 4" when this leg ends at a link rather than a turn or the destination.
+    val bannerThen = instruction?.let { step ->
+        val link = liveLeg?.connector
+        if (step.turnLeft == null && link != null) connectorThenText(link.kind.label, link.levelDelta,
+            state.liveFloorRoute?.floorNames?.get(link.toFloorId) ?: link.toFloorId) else step.then
+    }
     val floorBanner = live && floorBannerVisible(state.liveFloorTracking, now)
     val connectorBanner = if (state.liveRunning) connectorBannerText(liveLeg,
         state.realLivePosition?.let { MetricPoint(it.x.toDouble(), it.y.toDouble()) }) else null
@@ -286,38 +308,89 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
     val tokens = TurnColors.current
     val haptics = rememberHaptics()
     val scope = rememberCoroutineScope()
-    // Draggable sheet: 0 = fully open, larger values push it down to a peek. It always opens fully by default.
+    // Draggable sheet (portrait): the downward offset in px (0 = fully open) and the stop (peek / half / full) it rests on.
     var sheetDrag by remember { mutableFloatStateOf(0f) }
-    var sheetCollapsed by rememberSaveable(state.screenStateKey) { mutableStateOf(false) }
-    // Starting or ending navigation reopens the sheet; the first composition (or a restore) keeps the saved state.
+    var sheetSnap by rememberSaveable(state.screenStateKey) { mutableIntStateOf(if (live) SheetSnap.PEEK else SheetSnap.FULL) }
+    // Starting navigation tucks the sheet down to its peek; ending it brings it back to half height.
     var sheetLive by rememberSaveable(state.screenStateKey) { mutableStateOf(live) }
-    LaunchedEffect(live) { if (live != sheetLive) { sheetLive = live; sheetCollapsed = false; sheetDrag = 0f } }
+    LaunchedEffect(live) { if (live != sheetLive) { sheetLive = live; sheetSnap = if (live) SheetSnap.PEEK else SheetSnap.FULL } }
     val arrival = state.arrival
-    LaunchedEffect(arrival) {
-        if (arrival != null) {
-            sheet = null
-            sheetCollapsed = false
-            sheetDrag = 0f
-        }
+    LaunchedEffect(arrival) { if (arrival != null) { sheet = null; sheetSnap = SheetSnap.FULL } }
+    // Something needs the user (floor question, off the map, lost presence, a floor notice): open to half height.
+    // A drag afterwards wins until the next such event.
+    val attentionKey = if (live) listOf(state.floorPrompt != null, state.liveOffMap, state.presenceBanner != null, state.floorLinkNotice) else null
+    LaunchedEffect(attentionKey) {
+        if (attentionKey != null && attentionKey.any { it == true || (it is String) } && sheetSnap == SheetSnap.PEEK) sheetSnap = SheetSnap.HALF
     }
+    // A light buzz when the next instruction changes and when the confirmed floor changes.
+    var lastThen by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(instruction?.then) {
+        val then = instruction?.then
+        if (then != null && lastThen != null && then != lastThen) haptics.tick()
+        if (then != null) lastThen = then
+    }
+    val shownFloorId = state.activeProject?.floorId
+    var lastFloorId by remember { mutableStateOf(shownFloorId) }
+    LaunchedEffect(shownFloorId) { if (state.liveRunning && shownFloorId != lastFloorId) haptics.tick(); lastFloorId = shownFloorId }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val landscape = maxWidth > maxHeight
         val density = LocalDensity.current
         val cardWidth = if (landscape) 340.dp else maxWidth.coerceAtMost(480.dp)
-        val peekPx = with(density) { 148.dp.toPx() }
+        val peekPx = with(density) { 120.dp.toPx() }
+        val halfPx = with(density) { (maxHeight * 0.45f).toPx() }
         val sheetMaxHeight = if (landscape) maxHeight - 24.dp else maxHeight * 0.55f - 12.dp
-        val maxSheetDrag = if (landscape) 0f else (cardHeightPx - peekPx).coerceAtLeast(0f)
-        // Keep a collapsed sheet at the peek (and a dragged one in range) when the sheet's content changes height.
-        LaunchedEffect(maxSheetDrag) { sheetDrag = if (sheetCollapsed) maxSheetDrag else sheetDrag.coerceIn(0f, maxSheetDrag) }
-        // The map viewport always uses the open sheet's height, so collapsing or expanding never re-fits the camera
-        // or undoes a manual pan/zoom; only the floating controls follow the visible sheet edge.
-        val cardHeight = with(density) { cardHeightPx.toDp() }
-        val visibleCardHeight = with(density) { (cardHeightPx - (if (sheetCollapsed) maxSheetDrag else 0f)).coerceAtLeast(0f).toDp() }
-        fun settleSheet(collapse: Boolean) {
-            sheetCollapsed = collapse
-            haptics.tick()
-            scope.launch { animate(sheetDrag, if (collapse) maxSheetDrag else 0f, animationSpec = spring(dampingRatio = 0.85f, stiffness = 500f)) { v, _ -> sheetDrag = v } }
+        val canDrag = !landscape && arrival == null
+        val stops = if (landscape) listOf(0f, 0f, 0f) else sheetStopOffsets(cardHeightPx.toFloat(), peekPx, halfPx)
+        val stopsNow by rememberUpdatedState(stops)
+        val canDragNow by rememberUpdatedState(canDrag)
+        val maxSheetDrag = stops[SheetSnap.PEEK]
+        fun animateSheetTo(offset: Float) {
+            scope.launch { animate(sheetDrag, offset, animationSpec = spring(dampingRatio = 0.85f, stiffness = 500f)) { v, _ -> sheetDrag = v } }
         }
+        fun settleSheet(offset: Float) {
+            val index = stopsNow.indexOfLast { abs(it - offset) < 1f }.coerceAtLeast(0)
+            if (abs(offset - sheetDrag) > 1f && index != sheetSnap) haptics.tick()
+            sheetSnap = index
+            animateSheetTo(offset)
+        }
+        // Rest on the chosen stop whenever it, the content height or the screen size changes.
+        LaunchedEffect(stops, sheetSnap, canDrag) {
+            val target = if (canDrag) stops[sheetSnap.coerceIn(0, 2)] else 0f
+            if (abs(target - sheetDrag) > 1f) animate(sheetDrag, target, animationSpec = spring(dampingRatio = 0.85f, stiffness = 500f)) { v, _ -> sheetDrag = v }
+        }
+        // Dragging anywhere on the sheet: when the inner list is at its top, a downward drag moves the sheet and an
+        // upward one opens it before the content scrolls. A fling (or letting go) settles on the nearest stop.
+        val sheetConnection = remember {
+            object : NestedScrollConnection {
+                override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                    if (!canDragNow || available.y >= 0f || sheetDrag <= 0f) return Offset.Zero
+                    val moved = (sheetDrag + available.y).coerceAtLeast(0f) - sheetDrag
+                    sheetDrag += moved
+                    return Offset(0f, moved)
+                }
+                override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                    val max = stopsNow[SheetSnap.PEEK]
+                    if (!canDragNow || available.y <= 0f || sheetDrag >= max) return Offset.Zero
+                    val moved = (sheetDrag + available.y).coerceAtMost(max) - sheetDrag
+                    sheetDrag += moved
+                    return Offset(0f, moved)
+                }
+                override suspend fun onPreFling(available: Velocity): Velocity {
+                    if (!canDragNow || sheetDrag <= 0.5f) return Velocity.Zero
+                    settleSheet(chooseSnapOffset(sheetDrag, available.y, stopsNow))
+                    return available
+                }
+                override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                    if (!canDragNow || available.y <= 600f) return Velocity.Zero
+                    settleSheet(chooseSnapOffset(sheetDrag, available.y, stopsNow))
+                    return available
+                }
+            }
+        }
+        // The map viewport follows the visible sheet while navigating (the follow camera keeps the dot above it);
+        // planning keeps the open sheet's height, so moving the sheet never re-fits the camera.
+        val cardHeight = with(density) { cardHeightPx.toDp() }
+        val visibleCardHeight = with(density) { (cardHeightPx - (if (arrival == null) sheetDrag.coerceIn(0f, maxSheetDrag) else 0f)).coerceAtLeast(0f).toDp() }
         val noticeShown = state.liveRunning && (state.pickingHere || state.liveOffMap || state.floorLinkNotice != null || state.viewingFloorId != null)
         val topInset = if (live) (if (floorBanner || connectorBanner != null || noticeShown) 168.dp else 104.dp) else if (state.pickingStart || state.pickingHeading) 76.dp else 124.dp
         val mapInsets = if (landscape) PaddingValues(start = cardWidth + 16.dp, top = topInset, end = 8.dp, bottom = 8.dp)
@@ -355,13 +428,13 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
                     modifier = Modifier.softShadow(RoundedCornerShape(24.dp), Elevation.floating).animateContentSize()) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        if (instruction != null) Icon(Icons.Outlined.North, null, Modifier.size(30.dp)
+                        if (instruction != null) Icon(Icons.Outlined.North, null, Modifier.size(36.dp)
                             .rotate((90.0 - mapToScreen(instruction.mapHeadingDegrees)).toFloat()))
                         else Icon(Icons.Outlined.MyLocation, null, Modifier.size(26.dp))
                         Column(Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite }) {
                             Text(when {
                                 state.arrival != null -> com.turn.fieldtest.ui.arrivedText(state.arrival!!.name)
-                                instruction != null -> "Continue %.0f m".format(instruction.distanceMetres)
+                                instruction != null -> instructionTitle(instruction.distanceMetres, instruction.turnLeft)
                                 state.liveStarting -> "Starting…"
                                 state.liveRunning && state.floorChangePending -> if (state.floorHoldActive) AT_STAIRS_TEXT else CLIMBING_STAIRS_TEXT
                                 !state.realLiveInitialized -> "Finding your position"
@@ -369,7 +442,7 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
                                 selected == null -> "Showing your position"
                                 else -> state.routeStatus
                             }, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 2)
-                            Text(instruction?.then ?: confidence, style = MaterialTheme.typography.bodySmall, maxLines = 2)
+                            Text(bannerThen ?: confidence, style = MaterialTheme.typography.bodySmall, maxLines = 2)
                         }
                         IconButton(onClick = { state.navigationFullscreen = true }) { Icon(Icons.Outlined.Fullscreen, "Full screen map") }
                         IconButton(onClick = { sheet = "options" }) { Icon(Icons.Outlined.MoreHoriz, "Map options") }
@@ -431,19 +504,29 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
                 }
             }
         }
+        // Floor badge over the map while navigating, so the floor is clear without opening the sheet.
+        val badgeFloor = if (state.liveRunning) state.liveFloorTracking?.let { t ->
+            t.sessionFloors.firstOrNull { it.id == state.activeProject?.floorId }?.name ?: t.floorName } else null
+        if (badgeFloor != null) Surface(shape = CircleShape, color = tokens.raised.copy(alpha = 0.95f), contentColor = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.align(Alignment.TopStart).padding(start = if (landscape) cardWidth + 28.dp else 14.dp, top = topInset + 8.dp)
+                .softShadow(CircleShape, Elevation.floating).clearAndSetSemantics { contentDescription = "Floor ${floorBadgeLabel(badgeFloor)}" }) {
+            Text(floorBadgeLabel(badgeFloor), Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+        }
         if (!state.pickingStart && !state.pickingHeading) FrostedSurface(
             modifier = Modifier.align(if (landscape) Alignment.BottomStart else Alignment.BottomCenter).width(cardWidth)
                 .then(if (landscape) Modifier.padding(12.dp) else Modifier).onSizeChanged { cardHeightPx = it.height }
                 .offset { IntOffset(0, if (arrival == null) sheetDrag.coerceIn(0f, maxSheetDrag).roundToInt() else 0) },
             shape = if (landscape) RoundedCornerShape(28.dp) else RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             backdrop = backdrop) {
-          Column {
-            // Grab handle: drag the sheet down to see more map, or tap it to toggle (portrait only).
+          Column(Modifier.nestedScroll(sheetConnection)) {
+            // Grab handle: drag the sheet between peek, half and full, or tap it to step through them (portrait only).
             if (!landscape && arrival == null) Box(Modifier.fillMaxWidth().height(22.dp)
+                .semantics { contentDescription = "Details sheet" }
                 .draggable(rememberDraggableState { delta -> sheetDrag = (sheetDrag + delta).coerceIn(0f, maxSheetDrag) },
-                    Orientation.Vertical, onDragStopped = { velocity ->
-                        settleSheet(if (abs(velocity) > 600f) velocity > 0f else sheetDrag > maxSheetDrag / 2f) })
-                .pointerInput(maxSheetDrag) { detectTapGestures { settleSheet(!sheetCollapsed) } },
+                    Orientation.Vertical, onDragStopped = { velocity -> settleSheet(chooseSnapOffset(sheetDrag, velocity, stopsNow)) })
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClickLabel = "Resize details") {
+                    settleSheet(nextOpenerOffset(sheetDrag, stopsNow)) },
                 contentAlignment = Alignment.Center) {
                 Box(Modifier.size(36.dp, 5.dp).clip(CircleShape).background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)))
             }
@@ -455,7 +538,7 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
                 if (live && arrival != null) ArrivalCard(arrival, actions.onArrivalDone, actions.onNavigateSomewhereElse)
                 else if (live) LiveCard(state, selectedName, confidence, age, busy, onDirection = { sheet = "direction" },
                     onDestination = { openDestinations() }, onStop = actions.onRealLiveToggled,
-                    onImHere = { state.pickingHere = true; sheetCollapsed = true; sheetDrag = maxSheetDrag },
+                    onImHere = { state.pickingHere = true; sheetSnap = SheetSnap.PEEK },
                     onMarker = actions.onRawMarker, onFloorPicked = actions.onLiveFloorPicked, now = now,
                     onFloorViewed = actions.onLiveFloorViewed, onPromptFloor = actions.onFloorPromptAnswered,
                     onPromptSame = actions.onFloorPromptSameFloor, onHold = actions.onFloorHoldMarker)
@@ -730,9 +813,21 @@ private fun LiveCard(state: TurnAppState, destination: String?, confidence: Stri
         state.realLiveConfidence >= 0.65 -> "Good signal" to TurnMint
         else -> "Low accuracy" to TurnAmber
     }
+    // The first row is all the collapsed sheet shows: where you are going, what is left, and a way to stop.
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.weight(1f)) {
+            Text(destination ?: "Live position", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val left = state.remainingDistanceMetres
+            if (destination != null && left != null) Text(remainingText(left), style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+        }
+        FilledTonalButton(onClick = onStop, enabled = !busy || state.liveCloseFailed, shape = CircleShape) {
+            Text(if (state.liveCloseFailed) "Retry saving" else if (state.liveStarting) "Starting…" else "End navigation")
+        }
+    }
+    state.floorPrompt?.let { FloorPromptCard(it, onPromptFloor, onPromptSame) }
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(destination ?: "Live position", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
-            modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
         val tokens = TurnColors.current
         val pillText = when (pillColor) { TurnMint -> tokens.success; TurnRed -> tokens.danger; else -> tokens.warning }
         Surface(shape = CircleShape, color = pillColor.copy(alpha = if (tokens.dark) 0.20f else 0.14f)) {
@@ -742,6 +837,7 @@ private fun LiveCard(state: TurnAppState, destination: String?, confidence: Stri
                 Text(pill, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = pillText)
             }
         }
+        Spacer(Modifier.weight(1f))
         state.liveFloorTracking?.let { Spacer(Modifier.width(6.dp)); FloorChip(it, onFloorPicked, onFloorViewed, state.activeProject?.floorId) }
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -754,7 +850,6 @@ private fun LiveCard(state: TurnAppState, destination: String?, confidence: Stri
     state.liveFloorRoute?.let { FloorLegList(floorLegRows(it, state.activeProject?.floorId)) }
     if (headingCheckHintVisible(state.liveStartedEpochMillis, now))
         Text(HEADING_CHECK_HINT, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
-    state.floorPrompt?.let { FloorPromptCard(it, onPromptFloor, onPromptSame) }
     if (state.floorChangePending) FloorQuickPick(state, onFloorPicked)
     if (state.liveFloorTracking != null) {
         val names: (String) -> String = { id -> state.liveFloorTracking?.sessionFloors?.firstOrNull { it.id == id }?.name ?: id }
@@ -774,13 +869,8 @@ private fun LiveCard(state: TurnAppState, destination: String?, confidence: Stri
     if (state.rawRecording) LiveMarkerStrip(state, onMarker, onHold)
     if (!state.realLiveInitialized || state.realWifiIssue != null || state.liveCloseFailed)
         Text(state.realWifiIssue ?: state.realLiveStatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        OutlinedButton(onClick = onDirection, enabled = !busy && state.liveRunning, modifier = Modifier.weight(1f), shape = CircleShape) {
-            Text("Adjust direction")
-        }
-        FilledTonalButton(onClick = onStop, enabled = !busy || state.liveCloseFailed, modifier = Modifier.weight(1f), shape = CircleShape) {
-            Text(if (state.liveCloseFailed) "Retry saving" else if (state.liveStarting) "Starting…" else "End navigation")
-        }
+    OutlinedButton(onClick = onDirection, enabled = !busy && state.liveRunning, modifier = Modifier.fillMaxWidth(), shape = CircleShape) {
+        Text("Adjust direction")
     }
 }
 
