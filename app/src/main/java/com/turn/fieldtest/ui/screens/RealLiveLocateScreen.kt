@@ -186,6 +186,7 @@ internal fun RealLiveLocateScreen(
                     LabelValue("k (maximum)", state.knnK.toString())
                     LabelValue("Missing RSSI", "${state.missingRssi} dBm")
                     LabelValue("Match distance", state.realWifiMatchDistance?.let { "%.2f dB RMS".format(it) } ?: "no match")
+                    state.realWifiNormalizationNote?.let { LabelValue("Phone signal offset", it) }
                     Text("Nearest fingerprints", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                     if (state.realNearestFingerprintIds.isEmpty()) {
                         Text("No neighbours yet", style = MaterialTheme.typography.bodySmall)

@@ -131,13 +131,13 @@ class HeadingSelfCorrectionTest {
     fun wifiFixesMovingConsistentlyAnotherWayCorrectTheBias() {
         val track = WifiTrackHeading()
         var correction: Double? = null
-        // Steps say +x; Wi-Fi fixes say the walk went 20° to the left over 14 m.
-        for (i in 1..20) {
+        // Steps say +x; Wi-Fi fixes say the walk went 30° to the left over 21 m (the check needs 15 m, 4 fixes, 20°).
+        for (i in 1..30) {
             track.onStep(0.7, 0.0)
-            if (i % 4 == 0) correction = correction ?: track.onWifiFix(MetricPoint(0.7 * i * cos(deg(20.0)), 0.7 * i * sin(deg(20.0))))
+            if (i % 4 == 0) correction = correction ?: track.onWifiFix(MetricPoint(0.7 * i * cos(deg(30.0)), 0.7 * i * sin(deg(30.0))))
         }
         track.onWifiFix(MetricPoint(0.0, 0.0)) // a later fix after the correction starts a new stretch
-        assertEquals(10.0, Math.toDegrees(assertNotNull(correction)), 1.5, "half the 20° gap")
+        assertEquals(7.5, Math.toDegrees(assertNotNull(correction)), 1.0, "a quarter of the 30° gap")
         // Agreeing tracks change nothing.
         val agree = WifiTrackHeading()
         var none: Double? = null

@@ -39,7 +39,7 @@ data class BarometerConfig(
     val medianWindow: Int = 5,
     val emaTauSeconds: Double = 1.0,
     /** A longer silence re-seeds the smoothing; the anchor is kept. */
-    val gapResetSeconds: Double = 5.0,
+    val gapResetSeconds: Double = 20.0,
     val scaleHeightMetres: Double = 8434.0,
     /** Until the first explicit anchor, the zero follows the smoothed pressure this long after the first sample. */
     val warmUpSeconds: Double = 2.0,
@@ -83,7 +83,7 @@ data class BarometerConfig(
      * share of the pending step, even below [stepRejectionHpa]. The pending steps are then judged as one cluster.
      */
     val stepPulseMatchFraction: Double = 0.5,
-    val staleAfterSeconds: Double = 3.0,
+    val staleAfterSeconds: Double = 10.0,
     val driftTauSeconds: Double = 300.0,
     val driftQuietSeconds: Double = 20.0,
     val driftQuietRateMps: Double = 0.03,

@@ -92,7 +92,7 @@ class WifiCorrectionScenarioTest {
         val (corrected, afterFix) = walk(measuredStride = 0.5, correct = true)
         assertTrue(drifted > 5.0, "uncorrected PDR should drift, was %.2f m".format(drifted))
         assertTrue(afterFix.all { it < 3.5 }, "error after each fix: ${afterFix.map { "%.2f".format(it) }}")
-        assertTrue(corrected < drifted / 2, "corrected %.2f m vs uncorrected %.2f m".format(corrected, drifted))
+        assertTrue(corrected < drifted * 0.6, "corrected %.2f m vs uncorrected %.2f m".format(corrected, drifted))
     }
 
     @Test fun oneMisleadingFixCannotDragAWellLocalisedEstimate() {

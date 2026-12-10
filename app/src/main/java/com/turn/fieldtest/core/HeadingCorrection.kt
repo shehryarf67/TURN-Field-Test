@@ -114,6 +114,42 @@ object CorridorAxes {
             }
         return axes
     }
+
+    /**
+     * The [near] axes that belong to a real corridor: the walkable width across the walking direction (wall or walkable
+     * edge on both sides of [point], measured perpendicular to the axis) is under [maxWidthMetres]. In a wide hall or
+     * open area the long edges are far away and walking straight says nothing about the building's axes, so none apply.
+     */
+    fun alignmentAxes(floor: MapFloor, point: MetricPoint, maxWidthMetres: Double = MAX_CORRIDOR_WIDTH_METRES): List<Double> =
+        near(floor, point).filter { axis -> (widthAcross(floor, point, axis) ?: Double.POSITIVE_INFINITY) < maxWidthMetres }
+
+    /** Distance to the nearest wall or walkable edge on each side of [point], perpendicular to [axisRadians], summed; null when a side is open. */
+    fun widthAcross(floor: MapFloor, point: MetricPoint, axisRadians: Double, searchMetres: Double = 6.0): Double? {
+        val segments = floor.walkableRegions.flatMap { it.edges } + floor.walls.map { it.segment }
+        val left = nearestHit(segments, point, axisRadians + PI / 2, searchMetres) ?: return null
+        val right = nearestHit(segments, point, axisRadians - PI / 2, searchMetres) ?: return null
+        return left + right
+    }
+
+    /** Distance along a ray from [origin] to the first segment it crosses, within [maxMetres]. */
+    private fun nearestHit(segments: List<MetricSegment>, origin: MetricPoint, angleRadians: Double, maxMetres: Double): Double? {
+        val rx = cos(angleRadians); val ry = sin(angleRadians)
+        var best: Double? = null
+        for (s in segments) {
+            val sx = s.end.x - s.start.x; val sy = s.end.y - s.start.y
+            val denominator = rx * sy - ry * sx
+            if (abs(denominator) < 1e-12) continue // parallel
+            val qx = s.start.x - origin.x; val qy = s.start.y - origin.y
+            val t = (qx * sy - qy * sx) / denominator
+            val u = (qx * ry - qy * rx) / denominator
+            if (t < 0.0 || t > maxMetres || u < 0.0 || u > 1.0) continue
+            if (best == null || t < best) best = t
+        }
+        return best
+    }
+
+    /** Corridor alignment applies only where the walkable width is under this. */
+    const val MAX_CORRIDOR_WIDTH_METRES = 3.0
 }
 
 /**
@@ -123,13 +159,13 @@ object CorridorAxes {
  * ([gain] of the gap) and starts over.
  */
 class WifiTrackHeading(
-    private val minimumWifiMetres: Double = 10.0,
+    private val minimumWifiMetres: Double = 15.0,
     private val minimumPdrMetres: Double = 6.0,
-    private val minimumFixes: Int = 3,
+    private val minimumFixes: Int = 4,
     private val minimumStraightness: Double = 0.7,
-    private val minimumErrorRadians: Double = 10.0 * PI / 180.0,
+    private val minimumErrorRadians: Double = 20.0 * PI / 180.0,
     private val maximumErrorRadians: Double = 90.0 * PI / 180.0,
-    private val gain: Double = 0.5,
+    private val gain: Double = 0.25,
 ) {
     private data class Fix(val wifi: MetricPoint, val pdrX: Double, val pdrY: Double, val pdrPath: Double)
     private val fixes = ArrayDeque<Fix>()

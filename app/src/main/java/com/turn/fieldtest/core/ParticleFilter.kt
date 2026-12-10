@@ -379,7 +379,7 @@ class ParticleFilter(
         }
 
         mutableParticles = if (survivors.size < config.particleCount) {
-            resample(normalizeWeights(survivors), config.particleCount)
+            replenishAfterWallHits(normalizeWeights(survivors), config.particleCount)
         } else {
             normalizeWeights(survivors)
         }
@@ -814,6 +814,7 @@ class ParticleFilter(
             direction = evidence.direction, candidates = evidence.floorCandidates, kind = evidence.kind,
             share = evidence.share, outOfPortalLikelihood = evidence.outOfPortalLikelihood,
             unverifiedFactor = evidence.unverifiedFactor, onlyPortals = null, allowChains = true, source = "vertical evidence",
+            minEligibleWeight = MIN_ELIGIBLE_WEIGHT,
         )
     }
 
@@ -1022,6 +1023,7 @@ class ParticleFilter(
         onlyPortals: Set<Int>?,
         allowChains: Boolean,
         source: String,
+        minEligibleWeight: Double = 0.0,
     ): FloorTransitionResult {
         if (mutableParticles.isEmpty()) {
             addEvent(FilterEventType.FLOOR_TRANSITION_REJECTED, detail = "Filter has no particles")
@@ -1055,6 +1057,20 @@ class ParticleFilter(
                 detail = "No particle was in a compatible floor link for $source",
             )
             return FloorTransitionResult(false, rejected, summary())
+        }
+        if (minEligibleWeight > 0.0) {
+            val totalWeight = plans.sumOf { it.particle.weight }
+            val eligibleShare = if (totalWeight > 0.0) plans.filter { it.starts.isNotEmpty() }.sumOf { it.particle.weight } / totalWeight
+                else plans.count { it.starts.isNotEmpty() }.toDouble() / plans.size
+            if (eligibleShare < minEligibleWeight) {
+                addEvent(
+                    FilterEventType.FLOOR_TRANSITION_REJECTED,
+                    rejectedParticleCount = rejected,
+                    detail = String.format(Locale.ROOT, "Only %.2f of the weight was in a compatible floor link for %s (need %.2f)",
+                        eligibleShare, source, minEligibleWeight),
+                )
+                return FloorTransitionResult(false, rejected, summary())
+            }
         }
 
         val next = mutableListOf<Particle>()
@@ -1112,6 +1128,43 @@ class ParticleFilter(
             detail = "Wi-Fi suggests floor $wifiFloor; cross-floor relocalization deferred",
         )
         return WifiCorrectionResult(WifiCorrectionKind.DEFERRED_CROSS_FLOOR, false, effectiveParticleCount(), summary())
+    }
+
+    /**
+     * Refills the particles a wall rejected. Survivors keep their own state; each missing particle splits a survivor
+     * chosen by weight (the pair shares that weight, so the distribution is unchanged) and is nudged by fresh noise so
+     * the copies do not stay on top of each other. A full resample happens only when the effective sample size of the
+     * survivors falls under [RESAMPLE_ESS_FRACTION] of the survivor count, where weights have collapsed onto a few particles.
+     */
+    private fun replenishAfterWallHits(survivors: List<Particle>, count: Int): List<Particle> {
+        val squaredWeightSum = survivors.sumOf { it.weight.squared() }
+        val effective = if (squaredWeightSum > 0.0) 1.0 / squaredWeightSum else 0.0
+        if (effective < RESAMPLE_ESS_FRACTION * survivors.size) return resample(survivors, count)
+        val sources = survivors.toMutableList()
+        val cumulative = DoubleArray(survivors.size)
+        var running = 0.0
+        survivors.forEachIndexed { i, p -> running += p.weight; cumulative[i] = running }
+        val extra = count - survivors.size
+        val clones = ArrayList<Particle>(extra)
+        val step = running / extra
+        var target = random.nextDouble() * step
+        var index = 0
+        repeat(extra) {
+            while (index < survivors.size - 1 && cumulative[index] < target) index++
+            val source = sources[index]
+            val half = source.weight / 2.0
+            sources[index] = source.copy(weight = half)
+            val candidate = MetricPoint(source.x + gaussian(REFILL_POSITION_STD_METRES), source.y + gaussian(REFILL_POSITION_STD_METRES))
+            val allowed = metricMap.movementConstraint(source.floorId, source.position, candidate) == MovementConstraint.ALLOWED
+            clones += source.copy(
+                x = if (allowed) candidate.x else source.x,
+                y = if (allowed) candidate.y else source.y,
+                headingOffsetRadians = normalizeRadians(source.headingOffsetRadians + gaussian(REFILL_HEADING_STD_RADIANS)),
+                weight = half,
+            )
+            target += step
+        }
+        return normalizeWeights(sources + clones)
     }
 
     private fun resample(input: List<Particle>, count: Int): List<Particle> =
@@ -1293,3 +1346,10 @@ class ParticleFilter(
         mutableEvents += FilterEvent(nextEventSequence++, type, rejectedParticleCount, detail)
     }
 }
+
+/** A wall hit refills rejected particles by splitting survivors; a full resample happens only below this effective-sample-size share. */
+private const val RESAMPLE_ESS_FRACTION = 0.55
+private const val REFILL_POSITION_STD_METRES = 0.15
+private const val REFILL_HEADING_STD_RADIANS = 0.02
+/** A vertical event moves the cloud only when at least this share of the weight sits in a compatible link; otherwise the nearest link is used. */
+const val MIN_ELIGIBLE_WEIGHT = 0.2

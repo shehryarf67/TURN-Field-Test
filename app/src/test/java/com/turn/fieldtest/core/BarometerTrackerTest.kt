@@ -35,14 +35,14 @@ class BarometerTrackerTest {
         val tracker = tracker()
         var t = 0.0
         repeat(50) { tracker.add(nanos(t), 945.0); t += 0.2 }
-        val afterGap = assertNotNull(tracker.add(nanos(t + 6.0), 944.6))
+        val afterGap = assertNotNull(tracker.add(nanos(t + 21.0), 944.6))
         assertEquals(944.6, afterGap.smoothedHpa, 1e-9)
         assertEquals(0.4 * 8434.0 / 944.6, afterGap.heightSinceAnchorMetres, 1e-6)
 
         val noGap = tracker()
         t = 0.0
         repeat(50) { noGap.add(nanos(t), 945.0); t += 0.2 }
-        val shortPause = assertNotNull(noGap.add(nanos(t + 4.0), 944.6))
+        val shortPause = assertNotNull(noGap.add(nanos(t + 19.0), 944.6))
         assertNotEquals(944.6, shortPause.smoothedHpa)
     }
 
@@ -106,12 +106,12 @@ class BarometerTrackerTest {
     }
 
     @Test
-    fun healthIsStaleAfterThreeSecondsAndUnavailableWithoutASensor() {
+    fun healthIsStaleAfterTenSecondsAndUnavailableWithoutASensor() {
         val tracker = tracker()
         assertEquals(BarometerHealth.STALE, tracker.health(0L), "no reading yet")
         tracker.add(nanos(1.0), 945.0)
-        assertEquals(BarometerHealth.OK, tracker.health(nanos(3.9)))
-        assertEquals(BarometerHealth.STALE, tracker.health(nanos(4.1)))
+        assertEquals(BarometerHealth.OK, tracker.health(nanos(10.9)))
+        assertEquals(BarometerHealth.STALE, tracker.health(nanos(11.1)))
 
         val absent = BarometerTracker(config, sensorPresent = false)
         assertNull(absent.add(nanos(1.0), 945.0))

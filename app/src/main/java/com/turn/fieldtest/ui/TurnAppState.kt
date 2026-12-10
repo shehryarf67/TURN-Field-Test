@@ -426,6 +426,8 @@ class TurnAppState {
     var realWifiNeighbourDetails by mutableStateOf<List<String>>(emptyList())
     var realWifiFixEpochMillis by mutableStateOf<Long?>(null)
     var realWifiMatchDistance by mutableStateOf<Double?>(null)
+    /** Last live match distance with raw and with device-offset readings, and which one the matcher used (diagnostics). */
+    var realWifiNormalizationNote by mutableStateOf<String?>(null)
     var realLiveMapRejectedCount by mutableIntStateOf(0)
     var realLastWifiCorrectionEpochMillis by mutableStateOf<Long?>(null)
     var realLiveSessionLabel by mutableStateOf("No physical positioning session")

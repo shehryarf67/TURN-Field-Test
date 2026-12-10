@@ -2795,15 +2795,33 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         removed.forEach { repositories.floorPlans.delete(it) }
     }
 
-    private fun liveMatcher() = WeightedKnnWifiMatcher(
+    private fun liveMatcher(deviceOffset: Boolean = appState.deviceOffsetNormalization) = WeightedKnnWifiMatcher(
         WifiMatcherConfig(
             k = appState.knnK,
             minimumSharedBssids = 3,
             ignoreUnknownLiveBssids = true,
             missingRssiDbm = appState.missingRssi.toDouble(),
-            normalization = if (appState.deviceOffsetNormalization) WifiNormalization.DEVICE_OFFSET else WifiNormalization.RAW,
+            normalization = if (deviceOffset) WifiNormalization.DEVICE_OFFSET else WifiNormalization.RAW,
         ),
     )
+
+    private var surveyModelsVenueId: String? = null
+    private var surveyDeviceModels: Set<String> = emptySet()
+
+    /**
+     * True when this phone's model differs from every phone that recorded the venue's fingerprints: its signal readings
+     * sit at a different level, so the device-offset matching is used automatically (the Settings switch forces it on).
+     */
+    private suspend fun phoneDiffersFromSurvey(): Boolean {
+        val venueId = (sessionContext ?: activeContext).venueId
+        if (surveyModelsVenueId != venueId) {
+            surveyDeviceModels = runCatching {
+                repositories.surveys.observeSessions(venueId).first().map { it.deviceModel.trim() }.filter { it.isNotEmpty() }.toSet()
+            }.getOrDefault(emptySet())
+            surveyModelsVenueId = venueId
+        }
+        return surveyDeviceModels.isNotEmpty() && surveyDeviceModels.none { it.equals(Build.MODEL.trim(), ignoreCase = true) }
+    }
 
     private suspend fun processLiveWifiBatch(batch: WifiScanBatch) {
         val positioningSession = activePositioningSession ?: return
@@ -2812,11 +2830,12 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         // the same readings and fingerprints.
         var presenceRssi: Map<String, Double>? = null
         var presenceMatch: WifiMatchResult? = null
+        val deviceOffset = appState.deviceOffsetNormalization || phoneDiffersFromSurvey()
         presence?.takeIf { batch.isIndependentFreshScan && it.active }?.let { tracker ->
             val aps = batch.accessPoints.map { it.bssid to it.rssiDbm }
             val best = runCatching {
                 val rssi = aps.associate { it.first.lowercase() to it.second.toDouble() }
-                val matcher = liveMatcher()
+                val matcher = liveMatcher(deviceOffset)
                 val fingerprints = cachedPilotFingerprints()
                 val result = withContext(Dispatchers.Default) { matcher.match(rssi, fingerprints, CoreWifiFreshness.FRESH) }
                 presenceRssi = rssi; presenceMatch = result
@@ -2838,7 +2857,8 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             appState.realLiveStatus = "No Wi-Fi recorded on this floor yet — record Wi-Fi at one or more spots first (Tools → Record Wi-Fi)"
             return
         }
-        val matcher = liveMatcher()
+        val matcher = liveMatcher(deviceOffset)
+        val otherMatcher = liveMatcher(!deviceOffset)
         val matchStarted = System.currentTimeMillis()
         val eligibleAps = liveWifiEvidence.consume(batch)
         if (freshness == CoreWifiFreshness.FRESH && eligibleAps.isEmpty()) {
@@ -2859,11 +2879,22 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         val reusable = presenceMatch?.takeIf { presenceRssi == liveRssi }
         val pilotMap = currentPilotMap()
         // The match and the walkability checks on its result are computed off the main thread.
-        val (match, meanWalkable) = withContext(Dispatchers.Default) {
+        val computed = withContext(Dispatchers.Default) {
             val result = reusable ?: matcher.match(liveRssiByBssid = liveRssi, fingerprints = fingerprints, freshness = freshness)
             val position = result.estimatedPosition
             val floorId = result.estimatedFloorId
-            result to (if (position != null && floorId != null) pilotMap.floors[floorId]?.isWalkable(position) == true else null)
+            val walkable = if (position != null && floorId != null) pilotMap.floors[floorId]?.isWalkable(position) == true else null
+            // Diagnostics always carry both distances: the other normalization is matched only to be logged.
+            val other = runCatching { otherMatcher.match(liveRssiByBssid = liveRssi, fingerprints = fingerprints, freshness = freshness) }.getOrNull()
+            Triple(result, walkable, other)
+        }
+        val match = computed.first
+        val meanWalkable = computed.second
+        run {
+            fun text(result: WifiMatchResult?) = result?.weightedMatchDistance?.takeIf(Double::isFinite)?.let { "%.2f dB".format(it) } ?: "no match"
+            val (raw, offset) = if (deviceOffset) computed.third to match else match to computed.third
+            appState.realWifiNormalizationNote = "raw ${text(raw)} · offset ${text(offset)} · using ${if (deviceOffset) "offset" else "raw"}" +
+                (if (deviceOffset && !appState.deviceOffsetNormalization) " (this phone differs from the survey phone)" else "")
         }
         // The "Wi-Fi" ghost marker: where this fresh match puts the user, on its floor.
         val ghostFloor = match.estimatedFloorId ?: match.floorEvidence?.floorId
@@ -4062,7 +4093,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             val summary = filter.summary() ?: return@withContext
             if (straightWalk.straight) {
                 val floor = currentPilotMap().floors[summary.floorId]
-                val axes = floor?.let { com.turn.fieldtest.core.CorridorAxes.near(it, summary.position) }.orEmpty()
+                val axes = floor?.let { com.turn.fieldtest.core.CorridorAxes.alignmentAxes(it, summary.position) }.orEmpty()
                 if (filter.alignHeadingToAxes(heading, axes, gain = CORRIDOR_ALIGN_GAIN) > 0) notes += "corridor"
             }
             if (!headingMirrored && offset != null && azimuth != null && compassOpen) {
