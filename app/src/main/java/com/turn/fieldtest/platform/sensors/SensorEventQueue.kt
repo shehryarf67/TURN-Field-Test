@@ -1,12 +1,37 @@
 package com.turn.fieldtest.platform.sensors
 
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.receiveAsFlow
+import java.util.concurrent.ConcurrentHashMap
 
-/** Single runtime consumer; foreground stop clears pending callbacks before another session starts. */
+/**
+ * Single runtime consumer; foreground stop clears pending callbacks before another session starts.
+ *
+ * Every event is kept in order (steps, accelerometer, gyroscope, pressure), except orientation snapshots
+ * (rotation vectors, gravity): only the newest of each sensor waits in the queue. Each one fully replaces the last, and
+ * at ~50 Hz they would otherwise pile up behind a busy consumer (large floor plans), until the heading handled is
+ * seconds old and live tracking shows "Heading paused" (C block field test).
+ */
 internal class SensorEventQueue {
     private val channel = Channel<SensorSample>(Channel.UNLIMITED)
-    val samples = channel.receiveAsFlow()
-    fun offer(sample: SensorSample) { check(channel.trySend(sample).isSuccess) }
-    fun clear() { while (channel.tryReceive().isSuccess) { /* Drain ended foreground session. */ } }
+    private val latest = ConcurrentHashMap<TurnSensorType, SensorSample>()
+
+    val samples = channel.receiveAsFlow().mapNotNull { sample ->
+        if (sample.coalesced()) latest.remove(sample.type) else sample
+    }
+
+    fun offer(sample: SensorSample) {
+        // A marker is already queued while the slot is full: it will deliver this newer sample instead.
+        if (sample.coalesced() && latest.put(sample.type, sample) != null) return
+        check(channel.trySend(sample).isSuccess)
+    }
+
+    fun clear() {
+        while (channel.tryReceive().isSuccess) { /* Drain ended foreground session. */ }
+        latest.clear()
+    }
+
+    private fun SensorSample.coalesced() = kind == SensorSampleKind.RELATIVE_ROTATION_VECTOR ||
+        kind == SensorSampleKind.ROTATION_VECTOR || kind == SensorSampleKind.GRAVITY
 }

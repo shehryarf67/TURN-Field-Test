@@ -604,8 +604,9 @@ internal fun NavigationMap(
                         if (state.showParticles) state.realParticleCloud.forEach { drawCircle(TurnCyan.copy(alpha = 0.6f), 2f / zoom, project(it)) }
                     }
                     // The "Wi-Fi" ghost: a hollow violet marker where the latest fresh scan puts the user, on this floor only,
-                    // fading over 20 s (drawn with the other markers; no extra layer or recomposition).
-                    if (showPosition && state.liveRunning && state.debugOverlays) {
+                    // fading over 20 s (drawn with the other markers; no extra layer or recomposition). Shown whenever
+                    // "Wi-Fi estimate" is on, not only with debug overlays: field testers rely on it (C block walk).
+                    if (showPosition && state.liveRunning) {
                         val ghost = state.wifiGhost
                         val nowMillis = System.currentTimeMillis()
                         if (ghost != null && com.turn.fieldtest.ui.wifiGhostVisible(ghost, state.activeProject?.floorId, nowMillis, state.showWifiEstimate)) {
