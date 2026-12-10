@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlin.math.max
@@ -77,6 +78,8 @@ data class WifiScannerState(
     val lastIssue: WifiScanIssue? = null,
     val scanThrottlingEnabled: Boolean? = null,
     val nextPermittedRequestAtEpochMillis: Long? = null,
+    /** Batches overwritten before the collector read them (the buffer holds the newest 8). */
+    val droppedBatches: Long = 0,
 )
 
 sealed interface WifiScanRequestResult {
@@ -122,7 +125,9 @@ class AndroidWifiScanner(
     private val throttlePolicy: WifiScanThrottlePolicy = WifiScanThrottlePolicy(),
 ) : WifiScanner {
     private val appContext = context.applicationContext
-    private val mutableBatches = MutableSharedFlow<WifiScanBatch>(extraBufferCapacity = 8)
+    private val mutableBatches = MutableSharedFlow<WifiScanBatch>(
+        extraBufferCapacity = BATCH_BUFFER, onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST,
+    )
     private val mutableState = MutableStateFlow(WifiScannerState())
     private var receiverRegistered = false
     private var lastNewestTimestampMicros: Long? = null
@@ -149,7 +154,24 @@ class AndroidWifiScanner(
         return true
     }
 
-    override val batches: SharedFlow<WifiScanBatch> = mutableBatches.asSharedFlow()
+    private val emittedBatches = java.util.concurrent.atomic.AtomicLong()
+    private val deliveredBatches = java.util.concurrent.atomic.AtomicLong()
+
+    /** Counts a drop when the buffer is already full of batches the collector has not read yet. */
+    private fun emitBatch(batch: WifiScanBatch) {
+        if (mutableBatches.subscriptionCount.value > 0) {
+            val unread = emittedBatches.getAndIncrement() - deliveredBatches.get()
+            if (unread >= BATCH_BUFFER) mutableState.update { it.copy(droppedBatches = it.droppedBatches + 1) }
+        }
+        mutableBatches.tryEmit(batch)
+    }
+
+    override val batches: SharedFlow<WifiScanBatch> = object : SharedFlow<WifiScanBatch> by mutableBatches {
+        override suspend fun collect(collector: kotlinx.coroutines.flow.FlowCollector<WifiScanBatch>): Nothing {
+            deliveredBatches.set(emittedBatches.get())
+            mutableBatches.collect { batch -> deliveredBatches.incrementAndGet(); collector.emit(batch) }
+        }
+    }
     override val state: StateFlow<WifiScannerState> = mutableState.asStateFlow()
 
     private val receiver = object : BroadcastReceiver() {
@@ -320,7 +342,7 @@ class AndroidWifiScanner(
             nextPermittedRequestAtEpochMillis = mutableState.value.nextPermittedRequestAtEpochMillis,
             issue = issue,
         )
-        mutableBatches.tryEmit(batch)
+        emitBatch(batch)
         mutableState.value = mutableState.value.copy(
             requestInFlight = false,
             lastBatchAtEpochMillis = epochNow,
@@ -332,7 +354,7 @@ class AndroidWifiScanner(
     }
 
     private fun emitFailureBatch(now: Long, issue: WifiScanIssue, resultsUpdated: Boolean) {
-        mutableBatches.tryEmit(
+        emitBatch(
             WifiScanBatch(
                 receivedAtEpochMillis = now,
                 receivedAtElapsedMillis = clock.elapsedRealtimeMillis(),
@@ -376,6 +398,7 @@ class AndroidWifiScanner(
     }
 
     companion object {
+        const val BATCH_BUFFER = 8
         const val DEFAULT_FRESHNESS_WINDOW_MILLIS = 15_000L
     }
 }

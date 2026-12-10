@@ -158,9 +158,9 @@ class WifiPullAndStationaryTest {
         val strong = MotionGate()
         strong.onAcceleration(0L, 0.0, 0.0, MotionGate.GRAVITY + 3.0)
         assertTrue(strong.onStepDetected(100_000_000L).isEmpty(), "an isolated step is held")
-        strong.onAcceleration(2_000_000_000L, 0.0, 0.0, MotionGate.GRAVITY + 3.0)
-        assertTrue(strong.onStepDetected(2_100_000_000L).isEmpty(), "two seconds later is not a cadence")
-        strong.onAcceleration(2_600_000_000L, 0.0, 0.0, MotionGate.GRAVITY + 3.0)
-        assertEquals(listOf(2_100_000_000L, 2_700_000_000L), strong.onStepDetected(2_700_000_000L), "a cadence releases the held step")
+        strong.onAcceleration(2_500_000_000L, 0.0, 0.0, MotionGate.GRAVITY + 3.0)
+        assertTrue(strong.onStepDetected(2_600_000_000L).isEmpty(), "two and a half seconds later is not a cadence")
+        strong.onAcceleration(3_100_000_000L, 0.0, 0.0, MotionGate.GRAVITY + 3.0)
+        assertEquals(listOf(2_600_000_000L, 3_200_000_000L), strong.onStepDetected(3_200_000_000L), "a cadence releases the held step")
     }
 }

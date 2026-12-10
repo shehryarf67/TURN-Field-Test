@@ -5,7 +5,7 @@ import kotlin.math.sqrt
 data class MotionGateConfig(
     /** A step must follow the previous detector event within this cadence window (seconds). */
     val minimumStepIntervalSeconds: Double = 0.3,
-    val maximumStepIntervalSeconds: Double = 1.2,
+    val maximumStepIntervalSeconds: Double = 2.0,
     /** Peak of |acceleration| − g within [peakWindowSeconds] before the step; a hand wobble stays under it. */
     val minimumPeakMs2: Double = 1.2,
     val peakWindowSeconds: Double = 0.6,
@@ -25,7 +25,7 @@ data class MotionGateConfig(
  * Steps: Android's step detector also fires on hand movements (picking the phone up, gesturing). A detector event
  * counts only when the accelerometer peaked at walking strength just before it (when the accelerometer is available)
  * and it belongs to a walking cadence: the first event after a pause is held until a second one follows within
- * 0.3–1.2 s, then both count; an isolated event never moves the dot.
+ * 0.3–2.0 s, then both count; an isolated event never moves the dot.
  *
  * Stationary: low accelerometer variance and no accepted step for 1.5 s. While stationary the caller applies no
  * displacement, accepts only confident and consistent Wi-Fi, and holds the drawn dot inside a 0.5 m deadband.

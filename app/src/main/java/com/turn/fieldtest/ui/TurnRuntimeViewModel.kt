@@ -2808,11 +2808,19 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
     private suspend fun processLiveWifiBatch(batch: WifiScanBatch) {
         val positioningSession = activePositioningSession ?: return
         // Building presence: until confirmed, or out of the building, scans neither correct nor re-fix.
+        // The k-NN match is computed off the main thread; the live match below reuses this result when it would use
+        // the same readings and fingerprints.
+        var presenceRssi: Map<String, Double>? = null
+        var presenceMatch: WifiMatchResult? = null
         presence?.takeIf { batch.isIndependentFreshScan && it.active }?.let { tracker ->
             val aps = batch.accessPoints.map { it.bssid to it.rssiDbm }
             val best = runCatching {
-                liveMatcher().match(aps.associate { it.first.lowercase() to it.second.toDouble() }, cachedPilotFingerprints(), CoreWifiFreshness.FRESH)
-                    .neighbours.minOfOrNull { it.distance }
+                val rssi = aps.associate { it.first.lowercase() to it.second.toDouble() }
+                val matcher = liveMatcher()
+                val fingerprints = cachedPilotFingerprints()
+                val result = withContext(Dispatchers.Default) { matcher.match(rssi, fingerprints, CoreWifiFreshness.FRESH) }
+                presenceRssi = rssi; presenceMatch = result
+                result.neighbours.minOfOrNull { it.distance }
             }.getOrNull()
             tracker.onScan(aps, best)?.let { applyPresence(it) }
             tracker.lastScan?.let { appState.presenceDetail = "Building Wi-Fi: ${it.describe()}" }
@@ -2847,11 +2855,16 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             appState.realLiveStatus = "Cached/stale Wi-Fi retained for diagnostics; fusion was not corrected"
             return
         }
-        val match = matcher.match(
-            liveRssiByBssid = eligibleAps.associate { it.bssid.lowercase() to it.rssiDbm.toDouble() },
-            fingerprints = fingerprints,
-            freshness = freshness,
-        )
+        val liveRssi = eligibleAps.associate { it.bssid.lowercase() to it.rssiDbm.toDouble() }
+        val reusable = presenceMatch?.takeIf { presenceRssi == liveRssi }
+        val pilotMap = currentPilotMap()
+        // The match and the walkability checks on its result are computed off the main thread.
+        val (match, meanWalkable) = withContext(Dispatchers.Default) {
+            val result = reusable ?: matcher.match(liveRssiByBssid = liveRssi, fingerprints = fingerprints, freshness = freshness)
+            val position = result.estimatedPosition
+            val floorId = result.estimatedFloorId
+            result to (if (position != null && floorId != null) pilotMap.floors[floorId]?.isWalkable(position) == true else null)
+        }
         // The "Wi-Fi" ghost marker: where this fresh match puts the user, on its floor.
         val ghostFloor = match.estimatedFloorId ?: match.floorEvidence?.floorId
         val ghostPosition = match.estimatedPosition
@@ -2868,7 +2881,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         // neighbours still say which of the current particles fit: reweight only. The gates below stay for init and relocalise.
         val tracking = particleFilter?.takeIf { !it.isLost && !userRelocalizePending }
         val meanOffMap = match.estimatedPosition != null && match.estimatedFloorId != null &&
-            currentPilotMap().floors[match.estimatedFloorId]?.isWalkable(match.estimatedPosition) != true
+            meanWalkable == false
         // No barometer: Wi-Fi floor identity is the main floor switch (two agreeing scans, or one after a stairs/lift cue).
         val switchCoordinator = floorCoordinator
         if (tracking != null && switchCoordinator != null && !match.unlikeDatabase) {
@@ -2949,7 +2962,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             return
         }
 
-        if (currentPilotMap().floors[match.estimatedFloorId]?.isWalkable(match.estimatedPosition) != true) {
+        if (meanWalkable != true) {
             appState.realWifiPosition = null
             appState.realWifiFixEpochMillis = null
             appState.realWifiEvidenceStatus = "Wi-Fi average falls outside walkable space · correction not applied"
@@ -3365,12 +3378,22 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
     private fun drawnPosition(estimate: MetricPoint): MetricPoint =
         com.turn.fieldtest.core.DisplayDeadband.apply(lastDrawnPosition, estimate, stationaryNow()).also { lastDrawnPosition = it }
 
-    private fun updateRealParticleUi(fresh: Boolean = true) {
+    private suspend fun updateRealParticleUi(fresh: Boolean = true) {
         // Keep the arrival view on its confirmed floor while the user decides what to do next.
         if (appState.arrival != null) return
         val filter = particleFilter ?: return
         floorCoordinator?.let { updateMultiFloorParticleUi(filter, it, fresh); return }
-        val summary = filter.summary()
+        // The summary and the cloud subset scan every particle: computed off the main thread (the caller holds
+        // eventMutex, so nothing else changes the filter meanwhile) and published here.
+        val (summary, headingBias, cloud) = withContext(Dispatchers.Default) {
+            val s = filter.summary()
+            val subset = if (s == null) emptyList() else filter.particles
+                .filterIndexed { index, _ -> index % (filter.particles.size / 100).coerceAtLeast(1) == 0 }
+                .take(100)
+                .map { it.position.toUiOffset() }
+            Triple(s, filter.headingBias(), subset)
+        }
+        if (particleFilter !== filter) return
         if (summary == null) {
             appState.realLiveInitialized = false
             appState.realLivePosition = null
@@ -3383,7 +3406,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             return
         }
         appState.realLiveInitialized = true
-        liveHeadingBiasRadians = filter.headingBias()
+        liveHeadingBiasRadians = headingBias
         appState.realLivePosition = drawnPosition(summary.position).toUiOffset()
         if (fresh) appState.liveEstimateEpochMillis = System.currentTimeMillis()
         appState.realLiveFloorId = summary.floorId; syncHeadingMirror(summary.floorId)
@@ -3391,10 +3414,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         appState.realLiveFloorConfidence = summary.floorConfidence
         appState.realLiveUncertaintyMetres = summary.uncertaintyRadiusMetres
         appState.realFusedTrail = (appState.realFusedTrail + summary.position.toUiOffset()).takeLast(MAX_TRAIL_POINTS)
-        appState.realParticleCloud = filter.particles
-            .filterIndexed { index, _ -> index % (filter.particles.size / 100).coerceAtLeast(1) == 0 }
-            .take(100)
-            .map { it.position.toUiOffset() }
+        appState.realParticleCloud = cloud
         updateRoute(checkFreshArrival = fresh)
     }
 
@@ -3402,14 +3422,28 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
      * Multi-floor branch of [updateRealParticleUi] (plan Step 8). The display shows only the confirmed floor of
      * [FloorTrackingCoordinator.decide] (invariant I3); position, cloud and trail come from that floor's particles.
      */
-    private fun updateMultiFloorParticleUi(
+    private suspend fun updateMultiFloorParticleUi(
         filter: ParticleFilter, coordinator: com.turn.fieldtest.core.FloorTrackingCoordinator, fresh: Boolean,
     ) {
-        val decision = coordinator.decide(filter, android.os.SystemClock.elapsedRealtimeNanos())
+        // The floor decision, the confirmed floor's summary and its cloud subset scan every particle: computed off the
+        // main thread (the caller holds eventMutex) and published here.
+        val computed = withContext(Dispatchers.Default) {
+            val decision = coordinator.decide(filter, android.os.SystemClock.elapsedRealtimeNanos())
+            // Only the confirmed floor's own estimate is shown: never another floor's position (D2).
+            val estimate = confirmedFloorEstimate(filter, decision.floorId)
+            val subset = if (estimate is ConfirmedFloorEstimate.OnFloor) {
+                val floorId = estimate.summary.floorId
+                val onFloor = filter.particles.filter { it.floorId == floorId }
+                onFloor.filterIndexed { index, _ -> index % (onFloor.size / 100).coerceAtLeast(1) == 0 }
+                    .take(100).map { it.position.toUiOffset() }
+            } else emptyList()
+            Triple(decision, estimate, subset) to filter.headingBias()
+        }
+        val (decision, estimate, cloud) = computed.first
+        val headingBias = computed.second
         drainFloorEvents()
         publishFloorDiagnostics()
-        // Only the confirmed floor's own estimate is shown: never another floor's position (D2).
-        val estimate = confirmedFloorEstimate(filter, decision.floorId)
+        if (particleFilter !== filter) return
         if (estimate == ConfirmedFloorEstimate.Lost) {
             appState.realLiveInitialized = false
             appState.realLivePosition = null
@@ -3453,7 +3487,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         }
         appState.liveLastKnown = false
         val summary = estimate.summary
-        liveHeadingBiasRadians = filter.headingBias()
+        liveHeadingBiasRadians = headingBias
         if (lastDrawnFloorId != summary.floorId) {
             lastDrawnPosition = null
             appState.liveEstimateEpochMillis = null
@@ -3473,11 +3507,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             liveTrailsByFloor[summary.floorId] = trails.copy(fused = fused)
             if (appState.activeProject?.floorId == summary.floorId) appState.realFusedTrail = fused
         }
-        val onFloor = filter.particles.filter { it.floorId == summary.floorId }
-        appState.realParticleCloud = onFloor
-            .filterIndexed { index, _ -> index % (onFloor.size / 100).coerceAtLeast(1) == 0 }
-            .take(100)
-            .map { it.position.toUiOffset() }
+        appState.realParticleCloud = cloud
         updateRoute(checkFreshArrival = fresh)
     }
 
@@ -3493,8 +3523,12 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
     fun navigateSomewhereElse() {
         arrivalAutoEnd?.cancel()
         selectNavigationDestination(null)
-        if (!appState.outOfBuilding) updateRealParticleUi(fresh = false)
-        appState.routeStatus = "Choose a destination"
+        viewModelScope.launch {
+            eventMutex.withLock {
+                if (!appState.outOfBuilding) updateRealParticleUi(fresh = false)
+                appState.routeStatus = "Choose a destination"
+            }
+        }
     }
 
     private var arrivalAutoEnd: Job? = null
@@ -3531,10 +3565,16 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                 ?: appState.buildingPlaces.firstOrNull { it.id == id }?.let { LiveDestination(it.id, it.floorId, it.name) }
         }
         appState.clearRoute()
-        updateRoute()
+        viewModelScope.launch { eventMutex.withLock { updateRoute() } }
     }
 
-    private fun updateRoute(checkFreshArrival: Boolean = true) {
+    private class RouteSearch(
+        val graph: com.turn.fieldtest.core.NavigationGraph, val nodeId: String, val floorId: String?, val stepFree: Boolean,
+        val start: MetricPoint, val found: SameFloorRoute,
+    )
+    private var lastRouteSearch: RouteSearch? = null
+
+    private suspend fun updateRoute(checkFreshArrival: Boolean = true) {
         val destination = appState.selectedDestinationId ?: return
         // Arrived: no route, no guidance and no re-route (even walking away) until the user taps the card.
         if (appState.arrival != null) return
@@ -3577,8 +3617,17 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                 ?.takeIf { floorCoordinator == null && appState.destinations.none { d -> d.id == destination } }
             appState.routeStatus = elsewhere?.let { noLinkedFloorText(it) } ?: "Connect this destination to the saved path graph"; return
         }
-        // Step-free applies on this floor too, including every reroute (D1).
-        val found = sameFloorRoute(graph, MetricPoint(position.x.toDouble(), position.y.toDouble()), node.id, appState.stepFreeRouting)
+        // Step-free applies on this floor too, including every reroute (D1). The route is searched off the main thread,
+        // and only again when the position moved more than 1 m, the floor, graph, destination or step-free setting
+        // changed; otherwise the 1 Hz tick and small jitter reuse the last route (the arrival check still runs).
+        val start = MetricPoint(position.x.toDouble(), position.y.toDouble())
+        val stepFree = appState.stepFreeRouting
+        val cached = lastRouteSearch?.takeIf {
+            it.graph === graph && it.nodeId == node.id && it.floorId == appState.realLiveFloorId && it.stepFree == stepFree &&
+                it.start.distanceTo(start) <= REROUTE_MIN_MOVE_METRES
+        }
+        val found = cached?.found ?: withContext(Dispatchers.Default) { sameFloorRoute(graph, start, node.id, stepFree) }
+            .also { lastRouteSearch = RouteSearch(graph, node.id, appState.realLiveFloorId, stepFree, start, it) }
         val route = found.route
         if (checkFreshArrival) {
             appState.checkArrival(destination, name, sessionFloorName(node.floorId),
@@ -3598,13 +3647,17 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     /** Phase 3: the live route to [destination] on another floor than the tracked one, from the session's router. */
-    private fun routeToOtherFloor(destination: LiveDestination, start: MetricPoint) {
+    private suspend fun routeToOtherFloor(destination: LiveDestination, start: MetricPoint) {
         val fromFloorId = appState.realLiveFloorId
         val building = sessionBuilding
         val floorName = sessionFloorName(destination.floorId)
+        val router = sessionRouter
+        val graphs = sessionGraphs
+        val stepFree = appState.stepFreeRouting
         val result = if (fromFloorId == null || building == null) MultiFloorRouteResult.Unreachable(RouteFailure.NO_FLOOR_LINK)
-            else routeToPlace(sessionRouter, building.floorIds, sessionGraphs, fromFloorId, start, destination.id, destination.floorId,
-                appState.stepFreeRouting)
+            else withContext(Dispatchers.Default) {
+                routeToPlace(router, building.floorIds, graphs, fromFloorId, start, destination.id, destination.floorId, stepFree)
+            }
         when (result) {
             is MultiFloorRouteResult.Found -> {
                 val route = FloorRouteUi(result.route, destination.id, destination.floorId, destination.name, building!!.names)
@@ -3855,7 +3908,8 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                 val gNorm = kotlin.math.sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2])
                 if (gNorm > 5.0) {
                     val along = (sample.values[0] * g[0] + sample.values[1] * g[1] + sample.values[2] * g[2]) / gNorm
-                    val result = withContext(Dispatchers.Default) { coordinator.onVerticalAcceleration(ts, along, filter) }
+                    // Inline: a thread hop per accelerometer sample costs more than the usual no-op check.
+                    val result = coordinator.onVerticalAcceleration(ts, along, filter)
                     drainFloorEvents()
                     if (result != null) updateRealParticleUi()
                 }
@@ -4253,6 +4307,8 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
     companion object {
 
         const val MAX_TRAIL_POINTS = 500
+        /** A route is searched again only after the position moves this far (or the floor, graph or destination changes). */
+        const val REROUTE_MIN_MOVE_METRES = 1.0
         /** "I'm on <floor>": a link this close to the estimate places you at its landing on the picked floor. */
         const val MANUAL_FLOOR_LINK_METRES = 15.0
         /** The route hint (one Wi-Fi scan at 0.6 switches) applies within this distance of the next link. */

@@ -117,6 +117,18 @@ class AndroidSensorSource(
 ) : SensorSource, SensorEventListener {
     private val permissions = TurnPermissionChecker(context)
     private val displays = context.applicationContext.getSystemService(DisplayManager::class.java)
+    // Sensor callbacks arrive on their own thread, so a slow main thread never delays reading or queueing them.
+    private var sensorThread: android.os.HandlerThread? = null
+    @Volatile private var cachedDisplayRotation: Int =
+        displays.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId == Display.DEFAULT_DISPLAY)
+                cachedDisplayRotation = displays.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: cachedDisplayRotation
+        }
+    }
     private val registeredTypes = mutableSetOf<Int>()
     private var liftMotionSampling = false
     // Non-blocking callbacks must not silently drop step events behind diagnostic/heading traffic.
@@ -136,6 +148,11 @@ class AndroidSensorSource(
     override fun start() {
         if (mutableState.value.running) return
         val selectedStep = selectedStepSource()
+        val thread = android.os.HandlerThread("turn-sensors").also { it.start() }
+        sensorThread = thread
+        val handler = android.os.Handler(thread.looper)
+        cachedDisplayRotation = displays.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
+        runCatching { displays.registerDisplayListener(displayListener, handler) }
         sensorsToRegister(selectedStep).forEach { sensor ->
             if (sensor.type in listOf(Sensor.TYPE_STEP_DETECTOR, Sensor.TYPE_STEP_COUNTER) &&
                 !permissions.isGranted(TurnCapability.PDR_MOTION)) return@forEach
@@ -148,7 +165,7 @@ class AndroidSensorSource(
                         turnType == TurnSensorType.ACCELEROMETER -> SensorManager.SENSOR_DELAY_UI
                     else -> SensorManager.SENSOR_DELAY_NORMAL
                 }
-                sensorManager.registerListener(this, sensor, period)
+                sensorManager.registerListener(this, sensor, period, handler)
             }.getOrDefault(false)
             if (registered) registeredTypes += sensor.type
         }
@@ -163,6 +180,9 @@ class AndroidSensorSource(
 
     override fun stop() {
         sensorManager.unregisterListener(this)
+        runCatching { displays.unregisterDisplayListener(displayListener) }
+        sensorThread?.quitSafely()
+        sensorThread = null
         registeredTypes.clear()
         pendingSamples.clear()
         mutableState.value = stateFromSensors(running = false)
@@ -179,7 +199,7 @@ class AndroidSensorSource(
                 receivedAtEpochMillis = clock.epochMillis(),
                 accuracy = event.accuracy,
                 simulated = false,
-                displayRotation = displays.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0,
+                displayRotation = cachedDisplayRotation,
             ),
         )
     }
@@ -195,7 +215,7 @@ class AndroidSensorSource(
                 receivedAtEpochMillis = clock.epochMillis(),
                 accuracy = accuracy,
                 simulated = false,
-                displayRotation = displays.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0,
+                displayRotation = cachedDisplayRotation,
             ),
         )
     }

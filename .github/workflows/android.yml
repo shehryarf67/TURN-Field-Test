@@ -51,18 +51,28 @@ jobs:
       contents: write
     concurrency:
       group: publish-latest-debug
-      cancel-in-progress: true
+      # A cancelled publish could leave the release without its APK, so a running upload is never cancelled.
+      cancel-in-progress: false
     steps:
       - uses: actions/download-artifact@v4
         with:
           name: turn-debug-apk
-      - name: Replace the latest-debug release
+      - name: Update the latest-debug release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           mv app-debug.apk turn-debug.apk
-          gh release delete latest-debug --cleanup-tag --yes || true
-          gh release create latest-debug turn-debug.apk --prerelease --target "$GITHUB_SHA" \
-            --title "Latest debug build (${GITHUB_SHA::7})" \
-            --notes "Debug APK built from ${GITHUB_SHA} on main. Replaced automatically on every push to main."
+          title="Latest debug build (${GITHUB_SHA::7})"
+          notes="Debug APK built from ${GITHUB_SHA} on main. Replaced automatically on every push to main."
+          if gh release view latest-debug > /dev/null 2>&1; then
+            # The release (and its download link) is never deleted: upload over the old APK, then update the text.
+            gh release upload latest-debug turn-debug.apk --clobber
+            gh release edit latest-debug --prerelease --target "$GITHUB_SHA" --title "$title" --notes "$notes"
+            # Move the tag to this build so the release points at the right commit.
+            gh api -X PATCH "repos/${GH_REPO}/git/refs/tags/latest-debug" -f sha="$GITHUB_SHA" -F force=true > /dev/null \
+              || echo "Could not move the latest-debug tag; the APK was still updated"
+          else
+            gh release create latest-debug turn-debug.apk --prerelease --target "$GITHUB_SHA" \
+              --title "$title" --notes "$notes"
+          fi

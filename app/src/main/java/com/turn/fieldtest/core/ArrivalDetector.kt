@@ -13,27 +13,39 @@ data class ArrivalInput(
     val insideDestinationRoom: Boolean = false,
 )
 
-/** Confirm on the first fresh estimate inside the room or within walking distance, then latch until reset. */
+/**
+ * Confirm after two consecutive fresh estimates, at least [CONFIRM_GAP_MILLIS] apart, inside the room or within
+ * walking distance, then latch until reset. Any non-qualifying update restarts the count.
+ */
 class ArrivalDetector {
     private var arrived = false
+    private var firstQualifyingMillis: Long? = null
 
-    fun reset() { arrived = false }
+    fun reset() { arrived = false; firstQualifyingMillis = null }
 
     fun update(input: ArrivalInput): ArrivalState {
         if (arrived) return ArrivalState.ARRIVED
-        if (input.trackingPaused || input.floorId != input.destinationFloorId) return ArrivalState.NONE
-        val estimateAt = input.estimateEpochMillis ?: return ArrivalState.NONE
-        if (input.nowMillis - estimateAt !in 0..FRESH_MILLIS) return ArrivalState.NONE
-        // Room membership is direct evidence of arrival. Outside the room, use the walkable route.
-        val nearOnRoute = input.remainingRouteMetres?.let { it in 0.0..ARRIVAL_ROUTE_METRES } == true
-        if (!input.insideDestinationRoom && !nearOnRoute) return ArrivalState.NONE
+        if (!qualifies(input)) { firstQualifyingMillis = null; return ArrivalState.NONE }
+        val first = firstQualifyingMillis
+        if (first == null) { firstQualifyingMillis = input.nowMillis; return ArrivalState.NONE }
+        if (input.nowMillis - first < CONFIRM_GAP_MILLIS) return ArrivalState.NONE
         arrived = true
         return ArrivalState.ARRIVED
+    }
+
+    private fun qualifies(input: ArrivalInput): Boolean {
+        if (input.trackingPaused || input.floorId != input.destinationFloorId) return false
+        val estimateAt = input.estimateEpochMillis ?: return false
+        if (input.nowMillis - estimateAt !in 0..FRESH_MILLIS) return false
+        // Room membership is direct evidence of arrival. Outside the room, use the walkable route.
+        val nearOnRoute = input.remainingRouteMetres?.let { it in 0.0..ARRIVAL_ROUTE_METRES } == true
+        return input.insideDestinationRoom || nearOnRoute
     }
 
     companion object {
         const val ARRIVAL_ROUTE_METRES = 3.0
         const val FRESH_MILLIS = 5_000L
+        const val CONFIRM_GAP_MILLIS = 1_000L
         const val AUTO_END_MILLIS = 30_000L
     }
 }

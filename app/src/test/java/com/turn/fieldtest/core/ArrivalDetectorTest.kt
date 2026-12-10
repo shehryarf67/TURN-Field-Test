@@ -9,65 +9,103 @@ class ArrivalDetectorTest {
         floor: String? = "f1", paused: Boolean = false, insideRoom: Boolean = false,
     ) = ArrivalInput(now, floor, "f1", estimateAt, remaining, paused, insideRoom)
 
-    @Test fun firstFreshEstimateWithinThreeWalkingMetresArrives() {
-        val detector = ArrivalDetector()
-        assertEquals(ArrivalState.NONE, detector.update(at(3.01)))
-        assertEquals(ArrivalState.ARRIVED, detector.update(at(3.0, now = 10_001)))
+    /** Two consecutive qualifying updates one second apart; returns the result of the second. */
+    private fun ArrivalDetector.twice(
+        remaining: Double?, now: Long = 10_000, insideRoom: Boolean = false, paused: Boolean = false,
+    ): ArrivalState {
+        update(at(remaining, now = now, insideRoom = insideRoom, paused = paused))
+        return update(at(remaining, now = now + 1_000, insideRoom = insideRoom, paused = paused))
     }
 
-    @Test fun startingAtTheDestinationAlsoConfirmsImmediately() {
-        assertEquals(ArrivalState.ARRIVED, ArrivalDetector().update(at(0.0)))
+    @Test fun twoFreshEstimatesWithinThreeWalkingMetresArrive() {
+        val detector = ArrivalDetector()
+        assertEquals(ArrivalState.NONE, detector.update(at(3.01)))
+        assertEquals(ArrivalState.NONE, detector.update(at(3.0, now = 10_001)))
+        assertEquals(ArrivalState.ARRIVED, detector.update(at(3.0, now = 11_001)))
+    }
+
+    @Test fun oneNoisyHitDoesNotLatch() {
+        val detector = ArrivalDetector()
+        assertEquals(ArrivalState.NONE, detector.update(at(1.0)))
+        assertEquals(ArrivalState.NONE, detector.update(at(9.0, now = 11_000)))
+        assertEquals(ArrivalState.NONE, detector.update(at(9.0, now = 20_000)))
+    }
+
+    @Test fun twoConsecutiveHitsLatch() {
+        assertEquals(ArrivalState.ARRIVED, ArrivalDetector().twice(0.0))
+    }
+
+    @Test fun hitsLessThanOneSecondApartDoNotCount() {
+        val detector = ArrivalDetector()
+        assertEquals(ArrivalState.NONE, detector.update(at(1.0)))
+        assertEquals(ArrivalState.NONE, detector.update(at(1.0, now = 10_900)))
+        assertEquals(ArrivalState.ARRIVED, detector.update(at(1.0, now = 11_000)))
+    }
+
+    @Test fun aMissBetweenHitsResetsTheCount() {
+        val detector = ArrivalDetector()
+        assertEquals(ArrivalState.NONE, detector.update(at(1.0)))
+        assertEquals(ArrivalState.NONE, detector.update(at(9.0, now = 11_000)))
+        assertEquals(ArrivalState.NONE, detector.update(at(1.0, now = 12_000)))
+        assertEquals(ArrivalState.ARRIVED, detector.update(at(1.0, now = 13_000)))
     }
 
     @Test fun beingInsideTheRoomArrivesEvenWithoutAPathBackToTheEntrance() {
-        assertEquals(ArrivalState.ARRIVED, ArrivalDetector().update(at(null, insideRoom = true)))
-        assertEquals(ArrivalState.ARRIVED, ArrivalDetector().update(at(7.0, insideRoom = true)))
+        assertEquals(ArrivalState.ARRIVED, ArrivalDetector().twice(null, insideRoom = true))
+        assertEquals(ArrivalState.ARRIVED, ArrivalDetector().twice(7.0, insideRoom = true))
     }
 
     @Test fun roomMembershipStillRequiresAFreshEstimateOnTheConfirmedFloor() {
         val detector = ArrivalDetector()
         assertEquals(ArrivalState.NONE, detector.update(at(null, floor = "f2", insideRoom = true)))
+        assertEquals(ArrivalState.NONE, detector.update(at(null, now = 11_000, floor = "f2", insideRoom = true)))
         assertEquals(ArrivalState.NONE, detector.update(at(null, estimateAt = 4_999L, insideRoom = true)))
-        assertEquals(ArrivalState.NONE, detector.update(at(null, paused = true, insideRoom = true)))
+        assertEquals(ArrivalState.NONE, detector.twice(null, paused = true, insideRoom = true))
     }
 
     @Test fun missingOrInvalidRouteCannotConfirmArrival() {
         val detector = ArrivalDetector()
         listOf(null, -1.0, Double.NaN, Double.POSITIVE_INFINITY).forEach {
-            assertEquals(ArrivalState.NONE, detector.update(at(it)))
+            assertEquals(ArrivalState.NONE, detector.twice(it))
         }
     }
 
     @Test fun aNearbyDestinationAcrossAWallIsNotArrivalWhenTheRouteIsLonger() {
         val detector = ArrivalDetector()
         assertEquals(ArrivalState.NONE, detector.update(at(9.0)))
-        assertEquals(ArrivalState.ARRIVED, detector.update(at(2.6, now = 12_000)))
+        assertEquals(ArrivalState.NONE, detector.update(at(2.6, now = 12_000)))
+        assertEquals(ArrivalState.ARRIVED, detector.update(at(2.6, now = 13_000)))
     }
 
     @Test fun wrongOrUnknownFloorDoesNotArrive() {
         val detector = ArrivalDetector()
         assertEquals(ArrivalState.NONE, detector.update(at(0.5, floor = "f2")))
+        assertEquals(ArrivalState.NONE, detector.update(at(0.5, now = 11_000, floor = "f2")))
         assertEquals(ArrivalState.NONE, detector.update(at(0.5, floor = null)))
+        assertEquals(ArrivalState.NONE, detector.update(at(0.5, now = 11_000, floor = null)))
     }
 
     @Test fun staleMissingAndFutureDatedEstimatesDoNotArrive() {
         val detector = ArrivalDetector()
         listOf(4_999L, null, 10_001L).forEach {
             assertEquals(ArrivalState.NONE, detector.update(at(1.0, estimateAt = it)))
+            assertEquals(ArrivalState.NONE, detector.update(at(1.0, now = 11_000, estimateAt = it)))
         }
     }
 
     @Test fun pausedTrackingMustResumeBeforeArrival() {
         val detector = ArrivalDetector()
         assertEquals(ArrivalState.NONE, detector.update(at(1.0, paused = true)))
-        assertEquals(ArrivalState.ARRIVED, detector.update(at(1.0, now = 10_001)))
+        assertEquals(ArrivalState.NONE, detector.update(at(1.0, now = 10_001)))
+        assertEquals(ArrivalState.ARRIVED, detector.update(at(1.0, now = 11_001)))
     }
 
     @Test fun arrivalStaysLatchedUntilResetForTheNextDestination() {
         val detector = ArrivalDetector()
-        assertEquals(ArrivalState.ARRIVED, detector.update(at(1.0)))
-        assertEquals(ArrivalState.ARRIVED, detector.update(at(10.0, now = 11_000)))
+        assertEquals(ArrivalState.ARRIVED, detector.twice(1.0))
+        assertEquals(ArrivalState.ARRIVED, detector.update(at(10.0, now = 13_000)))
         detector.reset()
-        assertEquals(ArrivalState.NONE, detector.update(at(10.0, now = 11_001)))
+        assertEquals(ArrivalState.NONE, detector.update(at(10.0, now = 13_001)))
+        assertEquals(ArrivalState.NONE, detector.update(at(1.0, now = 14_000)))
     }
 }

@@ -1,8 +1,18 @@
 package com.turn.fieldtest.platform.sensors
 
 import com.turn.fieldtest.platform.wifi.WifiScanBatch
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import java.io.Closeable
+import java.io.IOException
 import java.io.Writer
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Writes every raw motion, pressure and magnetic sample and every Wi-Fi scan result to one CSV, so stair
@@ -10,13 +20,43 @@ import java.io.Writer
  *
  * Columns: source, kind, sensor_time_ns, received_epoch_ms, accuracy, values (semicolon-separated).
  * Wi-Fi rows hold bssid;rssi_dbm;frequency_mhz;fresh. Network names are deliberately not recorded.
+ *
+ * Callers only queue a line; one writer coroutine on [dispatcher] drains the queue in order, so recording never
+ * blocks the sensor or UI thread on disk. [close] writes everything still queued, then flushes and closes the file.
  */
-class RawSensorRecorder(private val out: Writer, private val flushEvery: Int = 500) : Closeable {
-    var rows = 0L
-        private set
-    private var closed = false
+class RawSensorRecorder(
+    private val out: Writer,
+    private val flushEvery: Int = 500,
+    dispatcher: CoroutineDispatcher = Dispatchers.IO,
+) : Closeable {
+    private val rowCount = AtomicLong()
+
+    /** Rows queued so far (written by the time [close] returns). */
+    val rows: Long get() = rowCount.get()
+
+    @Volatile private var closed = false
+    @Volatile private var failure: IOException? = null
+    private val queue = Channel<String>(Channel.UNLIMITED)
+    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
 
     init { out.write(HEADER) }
+
+    private val writer = scope.launch {
+        var written = 0L
+        try {
+            for (line in queue) {
+                if (failure != null) continue
+                try {
+                    out.write(line)
+                    if (++written % flushEvery == 0L) out.flush()
+                } catch (error: IOException) {
+                    failure = error
+                }
+            }
+        } finally {
+            try { out.flush() } catch (error: IOException) { failure = failure ?: error }
+        }
+    }
 
     fun sensor(sample: SensorSample) {
         if (sample.simulated) return
@@ -37,17 +77,20 @@ class RawSensorRecorder(private val out: Writer, private val flushEvery: Int = 5
     fun marker(text: String, epochMillis: Long) =
         row("marker", "NOTE", "", epochMillis, "", text.replace(Regex("[,;\\r\\n]+"), " ").trim())
 
+    /** Queues one line. Throws the writer's [IOException] once a disk write has failed, so the caller can stop. */
     private fun row(source: String, kind: String, sensorTime: String, epochMillis: Long, accuracy: String, values: String) {
         if (closed) return
-        out.write("$source,$kind,$sensorTime,$epochMillis,$accuracy,$values\n")
-        rows++
-        if (rows % flushEvery == 0L) out.flush()
+        failure?.let { throw it }
+        if (queue.trySend("$source,$kind,$sensorTime,$epochMillis,$accuracy,$values\n").isSuccess) rowCount.incrementAndGet()
     }
 
     override fun close() {
         if (closed) return
         closed = true
-        out.flush(); out.close()
+        queue.close()
+        runBlocking { writer.join() }
+        scope.cancel()
+        try { out.flush() } finally { out.close() }
     }
 
     companion object {

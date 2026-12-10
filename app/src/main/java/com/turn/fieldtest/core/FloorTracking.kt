@@ -580,7 +580,7 @@ class FloorTrackingCoordinator(
         lastWifiEvidenceNanos = nowNanos
         if (!sources.wifi || !noBarometer(nowNanos)) return null
         wifiFloorVotes.addLast(evidence?.takeIf { it.clear && it.floorId in topology.levels }?.floorId)
-        while (wifiFloorVotes.size > WIFI_SWITCH_SCANS) wifiFloorVotes.removeFirst()
+        while (wifiFloorVotes.size > WIFI_SWITCH_SCANS_UNCUED) wifiFloorVotes.removeFirst()
         if (filter == null || filter.isLost) return null
         val current = decision.floorId
         val shares = evidence?.shares().orEmpty()
@@ -595,7 +595,15 @@ class FloorTrackingCoordinator(
         val fromLevel = topology.levels.getValue(near.floorId)
         val hinted = nowCueTargets(nowNanos) + listOfNotNull(routeTargetFloorId)
         val voted = wifiFloorVotes.lastOrNull()
-        val agreed = voted != null && voted != current && wifiFloorVotes.size == WIFI_SWITCH_SCANS && wifiFloorVotes.all { it == voted }
+        val lastVotes = wifiFloorVotes.toList().takeLast(WIFI_SWITCH_SCANS)
+        val twoAgree = voted != null && voted != current && lastVotes.size == WIFI_SWITCH_SCANS && lastVotes.all { it == voted }
+        val threeAgree = voted != null && voted != current && wifiFloorVotes.size == WIFI_SWITCH_SCANS_UNCUED && wifiFloorVotes.all { it == voted }
+        // Two scans switch the floor only with a reason to expect it: a cue or hold names that floor, or the cloud is
+        // near a link that leads there. Otherwise a stray pair of scans (a reflection, a stairwell AP) needs a third.
+        val corroborated = twoAgree && (
+            voted in hinted || voted in recentHoldTargets || near.floorId == voted ||
+                topology.portalsFrom(near.floorId).any { it.toFloorId == voted && it.fromCentre.distanceTo(near.position) <= WIFI_SWITCH_LINK_METRES })
+        val agreed = corroborated || threeAgree
         val currentLevel = topology.levels.getValue(current)
         // Use a hold started before this scan, even if PDR has already resumed after its timeout.
         // An intervening clear vote for a different floor still blocks this shortcut.
@@ -836,6 +844,10 @@ class FloorTrackingCoordinator(
         const val STAIRS_MIN_CONSECUTIVE_STEPS = 4
         /** No barometer: consecutive fresh scans that must clearly name another floor before Wi-Fi switches it. */
         const val WIFI_SWITCH_SCANS = 2
+        /** Scans that must agree when no cue, hold or nearby link supports the new floor. */
+        const val WIFI_SWITCH_SCANS_UNCUED = 3
+        /** Two agreeing scans switch the floor when the cloud is within this distance of a link to it. */
+        const val WIFI_SWITCH_LINK_METRES = 15.0
         /** No barometer: at most one Wi-Fi floor switch in this long. */
         const val WIFI_SWITCH_MIN_SECONDS = 15.0
         /** A stairs dwell cue or lift ride lets one agreeing scan switch the floor for this long. */
