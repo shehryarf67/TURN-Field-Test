@@ -54,14 +54,19 @@ class SafTransferService(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     private val resolver: ContentResolver = context.applicationContext.contentResolver
+    private val cacheDir: java.io.File = context.applicationContext.cacheDir
 
     suspend fun <T> export(uri: Uri, value: T, codec: TransferCodec<T>): TransferResult<Unit> =
         withContext(ioDispatcher) {
+            // Encode to a temporary file first: the chosen document is opened (and emptied) only once the whole
+            // backup exists, so a failure part-way never leaves a half-written or empty backup behind.
+            val temp = java.io.File.createTempFile("turn-export-", ".tmp", cacheDir)
             runCatching {
+                temp.outputStream().use { codec.encode(value, it) }
                 val output = resolver.openOutputStream(uri, "wt")
                     ?: error("The selected document cannot be opened for writing")
-                output.use { codec.encode(value, it) }
-            }.fold(
+                output.use { out -> temp.inputStream().use { it.copyTo(out) } }
+            }.also { temp.delete() }.fold(
                 onSuccess = { TransferResult.Success(Unit) },
                 onFailure = { TransferResult.Failure(it.message ?: "Export failed", it) },
             )
@@ -72,12 +77,20 @@ class SafTransferService(
             runCatching {
                 val input = resolver.openInputStream(uri)
                     ?: error("The selected document cannot be opened for reading")
-                input.use(codec::decode)
+                input.use { codec.decode(SizeLimitedInputStream(it, MAX_IMPORT_BYTES)) }
             }.fold(
                 onSuccess = { TransferResult.Success(it) },
-                onFailure = { TransferResult.Failure(it.message ?: "Import failed", it) },
+                onFailure = {
+                    val message = if (it is ImportTooLargeException) it.message else it.message ?: "Import failed"
+                    TransferResult.Failure(message ?: "Import failed", it)
+                },
             )
         }
+
+    companion object {
+        /** Largest file an import reads; bigger ones get a friendly message instead of running out of memory. */
+        const val MAX_IMPORT_BYTES = 200L * 1024 * 1024
+    }
 
     fun retainDocumentPermission(uri: Uri, intentFlags: Int): TransferResult<Unit> = runCatching {
         val allowed = intentFlags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
@@ -86,6 +99,32 @@ class SafTransferService(
         onSuccess = { TransferResult.Success(Unit) },
         onFailure = { TransferResult.Failure(it.message ?: "Could not retain document permission", it) },
     )
+}
+
+class ImportTooLargeException(limitBytes: Long) :
+    java.io.IOException("That file is larger than ${limitBytes / (1024 * 1024)} MB, which is more than TURN can import. Choose a smaller backup.")
+
+/** Fails with [ImportTooLargeException] once more than [limitBytes] have been read. */
+class SizeLimitedInputStream(private val source: InputStream, private val limitBytes: Long) : InputStream() {
+    private var total = 0L
+
+    private fun count(read: Int): Int {
+        if (read > 0) {
+            total += read
+            if (total > limitBytes) throw ImportTooLargeException(limitBytes)
+        }
+        return read
+    }
+
+    override fun read(): Int {
+        val b = source.read()
+        if (b >= 0) count(1)
+        return b
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int = count(source.read(buffer, offset, length))
+
+    override fun close() = source.close()
 }
 
 data class CsvTable(

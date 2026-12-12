@@ -57,9 +57,9 @@ class WalkMapperViewModel @JvmOverloads constructor(app: Application,state: Save
                     openFailed = true
                     return@launch
                 }
-                doc=saved?.afterReopen() ?: ScanDocument(venueId=venue,floorId=floor)
-                savedBuildingName=doc!!.publishedVenueId?.let { repository.venueName(it) }
-                currentRoomId=doc!!.rooms.lastOrNull()?.id.orEmpty()
+                val opened=saved?.afterReopen() ?: ScanDocument(venueId=venue,floorId=floor); doc=opened
+                savedBuildingName=opened.publishedVenueId?.let { repository.venueName(it) }
+                currentRoomId=opened.rooms.lastOrNull()?.id.orEmpty()
                 status=if(published!=null) "Your saved map is open — add or fix rooms, doorways or stairs, then save again" else if(saved==null) "Ready to start" else "Welcome back — your saved map is loaded"
                 if(saved!=null) scheduleSave()
             } catch(e: kotlinx.coroutines.CancellationException) {
@@ -149,10 +149,11 @@ class WalkMapperViewModel @JvmOverloads constructor(app: Application,state: Save
         }
         if(history.isEmpty() || busy) return
         val previous=history.peekLast() ?: return
-        if(activeSegment!=null && previous.segments.associate {it.id to it.alignment}!=doc!!.segments.associate {it.id to it.alignment}) {
+        val d=doc ?: return
+        if(activeSegment!=null && previous.segments.associate {it.id to it.alignment}!=d.segments.associate {it.id to it.alignment}) {
             status="Tap Pause first — undoing this changes how the camera lines up with the map"; return
         }
-        doc=doc!!.restoreGeometry(history.removeLast()).copy(updatedAt=System.currentTimeMillis(),status="DRAFT"); scheduleSave()
+        doc=d.restoreGeometry(history.removeLast()).copy(updatedAt=System.currentTimeMillis(),status="DRAFT"); scheduleSave()
     }
     fun newDraft(name: String = "Mapped floor") = manageDraft("Couldn't start a floor plan") { current ->
         val next=ScanDocument(venueId=current.venueId,floorId=current.floorId,name=name.trim().take(80).ifBlank { "Mapped floor" },
@@ -228,14 +229,16 @@ class WalkMapperViewModel @JvmOverloads constructor(app: Application,state: Save
     fun measuredPoint(x: Double,y: Double) {
         require(x.isFinite() && y.isFinite() && abs(x)<1000 && abs(y)<1000) { "Enter distances in metres (less than 1000)" }
         // Numeric input is already in the CURRENT map frame, never in a previously scaled AR frame.
-        val segment=doc!!.segments.lastOrNull {it.source=="MANUAL_MEASURED" && it.alignment==Alignment()}?.id ?: "manual:${scanId()}"
-        if(doc!!.segments.none { it.id==segment }) update(false) { it.copy(segments=it.segments+ScanSegment(segment,"MANUAL_MEASURED")) }
+        val d=doc ?: return
+        val segment=d.segments.lastOrNull {it.source=="MANUAL_MEASURED" && it.alignment==Alignment()}?.id ?: "manual:${scanId()}"
+        if(d.segments.none { it.id==segment }) update(false) { it.copy(segments=it.segments+ScanSegment(segment,"MANUAL_MEASURED")) }
         receivePoint(P2(x,y),scanId(),"MANUAL_MEASURED",System.currentTimeMillis(),segment)
     }
     private fun receivePoint(p: P2,id: String,source: String,time: Long,segment: String,height: Double?=null) {
         if(!p.finite) { status="That tap couldn't be measured — try again"; return }
         val r=room ?: run { status="Start a room first"; return }
-        val s=doc!!.segments.firstOrNull { it.id==segment } ?: return
+        val d=doc ?: return
+        val s=d.segments.firstOrNull { it.id==segment } ?: return
         if(!s.aligned || s.interrupted) { status="Finish setting the starting point and direction (steps 1 and 2) before marking corners"; return }
         val point=s.alignment.apply(p)
         when(tool) {
@@ -276,12 +279,12 @@ class WalkMapperViewModel @JvmOverloads constructor(app: Application,state: Save
                     update { it.copy(walls=it.walls+wall) }; selectedWallId=wall.id
                 } else {
                     // The doorway finds its own wall: the nearest room outline edge (finished or not) or added wall under both taps.
-                    val found=PlanTidy.attachDoor(doc!!,a,point,r.id,selectedWallId)
+                    val found=PlanTidy.attachDoor(d,a,point,r.id,selectedWallId)
                     if(found==null) { status="No room outline near those two taps. Mark the room's corners first, then tap the floor at each side of the opening, right on the line between the corners."; return }
                     val width=found.a.distance(found.b)
                     if(width !in 0.45..3.0) { status="That opening is %.2f m wide — a doorway must be 0.45–3 m. Tap the two sides of the opening again.".format(width); return }
                     update { it.copy(doors=it.doors+found.copy(endpointSources=sources)) }
-                    if(found.roomIds.size<2 && doc!!.rooms.size>1) { status="Doorway added. To connect it to the room on the other side, tap 'Square up and join rooms' when you check the outline."; return }
+                    if(found.roomIds.size<2 && (doc?.rooms?.size ?: 0)>1) { status="Doorway added. To connect it to the room on the other side, tap 'Square up and join rooms' when you check the outline."; return }
                 }
                 status=if(tool=="WALL") "Wall added" else "Doorway added"
             }
@@ -404,7 +407,7 @@ class WalkMapperViewModel @JvmOverloads constructor(app: Application,state: Save
         val s=doc?.segments?.firstOrNull { it.id==value.segmentId } ?: return@main
         if(!s.aligned || s.interrupted) return@main
         if(!value.position.finite || value.mapPoint?.finite!=true || value.quaternion.size!=4 || value.quaternion.any {!it.isFinite()} ||
-            value.timestamp<=0 || value.timestamp<=(doc!!.poses.lastOrNull {it.segmentId==s.id}?.timestamp ?: 0)) return@main
+            value.timestamp<=0 || value.timestamp<=(doc?.poses?.lastOrNull {it.segmentId==s.id}?.timestamp ?: 0)) return@main
         update(false) { it.copy(poses=(it.poses+value.copy(mapPoint=value.mapPoint?.let(s.alignment::apply))).takeLast(4000),
             segments=it.segments.map { seg->if(seg.id==s.id) seg.copy(frame=frame) else seg }) }
     }

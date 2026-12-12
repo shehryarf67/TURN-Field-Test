@@ -93,7 +93,7 @@ data class DestinationArea(val destinationId: String, val polygon: MetricPolygon
 /** Recover persisted mapper room outlines without treating rooms as walkable corridors. */
 fun SavedFloorMap.destinationAreas(): List<DestinationArea> = mapperDestinationAreas()
 
-class ProjectRepository(private val database: TurnDatabase) {
+class ProjectRepository(private val database: TurnDatabase, private val filesDir: java.io.File? = null) {
     private val repositories = RoomRepositories.from(database)
     fun observeProjects() = database.floorPlanDao().observeProjects()
 
@@ -148,24 +148,46 @@ class ProjectRepository(private val database: TurnDatabase) {
     }
 
     /** Remove the selected building and preserve any drafts backing floors in other buildings. */
-    suspend fun deleteBuilding(venueId: String) = database.withTransaction {
-        val venue = requireNotNull(repositories.venues.venue(venueId)) { "Saved building is unavailable" }
-        val floorIds = database.floorPlanDao().observeFloors(venueId).first().map { it.id }.toSet()
-        keepDraftOwnershipValid(floorIds)
-        database.evaluationDao().deleteSamplesForVenue(venueId)
-        repositories.venues.delete(venue)
+    suspend fun deleteBuilding(venueId: String) {
+        val images = mutableListOf<String>()
+        database.withTransaction {
+            val venue = requireNotNull(repositories.venues.venue(venueId)) { "Saved building is unavailable" }
+            val floorIds = database.floorPlanDao().observeFloors(venueId).first().map { it.id }.toSet()
+            floorIds.forEach { id -> database.floorPlanDao().observeAsset(id).first()?.contentUri?.let(images::add) }
+            keepDraftOwnershipValid(floorIds)
+            database.evaluationDao().deleteSamplesForVenue(venueId)
+            repositories.venues.delete(venue)
+        }
+        removeImages(images)
     }
 
-    suspend fun deleteFloor(context: ProjectContext) = database.withTransaction {
-        val plans = database.floorPlanDao()
-        val siblings = plans.observeFloors(context.venueId).first()
-        val floor = requireNotNull(siblings.firstOrNull { it.id == context.floorId }) { "Saved floor is unavailable" }
-        require(siblings.size > 1) { "Delete the building to remove its last floor" }
-        keepDraftOwnershipValid(setOf(floor.id))
-        siblings.filter { FloorAlignment.fromJsonOrNull(it.frameAlignmentJson)?.toFloorId == floor.id }
-            .forEach { plans.clearFrameAlignment(it.id) }
-        database.evaluationDao().deleteSamplesForFloor(floor.id)
-        plans.deleteFloor(floor)
+    /** Deletes the app-owned image files of removed floors, once the database change has committed. */
+    private suspend fun removeImages(uris: List<String>) {
+        val dir = filesDir ?: return
+        uris.distinct().forEach { uri ->
+            // An image another floor still points at stays.
+            val stillUsed = database.floorPlanDao().observeProjects().first().any { p ->
+                database.floorPlanDao().observeAsset(p.floorId).first()?.contentUri == uri
+            }
+            if (!stillUsed) deleteOwnedImage(dir, uri)
+        }
+    }
+
+    suspend fun deleteFloor(context: ProjectContext) {
+        var image: String? = null
+        database.withTransaction {
+            val plans = database.floorPlanDao()
+            val siblings = plans.observeFloors(context.venueId).first()
+            val floor = requireNotNull(siblings.firstOrNull { it.id == context.floorId }) { "Saved floor is unavailable" }
+            require(siblings.size > 1) { "Delete the building to remove its last floor" }
+            image = plans.observeAsset(floor.id).first()?.contentUri
+            keepDraftOwnershipValid(setOf(floor.id))
+            siblings.filter { FloorAlignment.fromJsonOrNull(it.frameAlignmentJson)?.toFloorId == floor.id }
+                .forEach { plans.clearFrameAlignment(it.id) }
+            database.evaluationDao().deleteSamplesForFloor(floor.id)
+            plans.deleteFloor(floor)
+        }
+        image?.let { removeImages(listOf(it)) }
     }
 
     private suspend fun keepDraftOwnershipValid(deletedFloors: Set<String>) {

@@ -124,7 +124,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
     private val wifiScanner = app.wifiScanner
     private val sensorSource = app.sensorSource
     private val repositories = app.repositories
-    private val projects = ProjectRepository(app.database)
+    private val projects = ProjectRepository(app.database, app.filesDir)
     private val eventMutex = Mutex()
     private var sessionMap: MetricMap? = null
     private var sessionGraph: NavigationGraph? = null
@@ -434,6 +434,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                 appState.realWifiThrottlingEnabled = scannerState.scanThrottlingEnabled
                 appState.realWifiLastBatchEpochMillis = scannerState.lastBatchAtEpochMillis
                 appState.realWifiNextPermittedRequestEpochMillis = scannerState.nextPermittedRequestAtEpochMillis
+                appState.wifiDroppedBatches = scannerState.droppedBatches
             }
         }
         viewModelScope.launch {
@@ -446,6 +447,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch {
             sensorSource.state.collectLatest { sourceState ->
                 appState.realSensorRunning = sourceState.running
+                appState.sensorRegistrationFailures = sourceState.registrationFailures
                 appState.magneticSensorStatus = when {
                     sourceState.availability.none { it.type == TurnSensorType.MAGNETOMETER && it.available } ->
                         "No magnetometer on this phone · Wi-Fi and step tracking continue without magnetic evidence"
@@ -3294,6 +3296,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         appState.liveCloseFailed = false
         appState.clearRoute(); appState.routeStatus = "Navigation stopped"
         appState.realLiveInitialized = false; appState.realLivePosition = null
+        resetLiveDisplayState()
         activeSensorSession = null
         activePositioningSession = null
         sessionMap = null
@@ -3311,6 +3314,16 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         } }
     }
 
+    /** Clears what a finished walk left on screen, so the next one never starts with the old trail, cloud or Wi-Fi marker. */
+    private fun resetLiveDisplayState() {
+        appState.realFusedTrail = emptyList()
+        appState.realParticleCloud = emptyList()
+        appState.wifiGhost = null
+        appState.realWifiPosition = null
+        appState.liveEstimateEpochMillis = null
+        appState.lastHeadingCorrection = null
+    }
+
     /** Forgets the frozen session building (also after a failed start); single-floor sessions only reset nulls. */
     private fun clearMultiFloorSession() {
         sessionBuilding = null
@@ -3320,6 +3333,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         sessionMagneticMaps = emptyMap()
         floorCoordinator = null
         floorEventLog.reset()
+        resetLiveDisplayState()
         sessionRouter = null
         liveTrailsByFloor.clear()
         multiFloorRawPdrTrail = emptyList()
@@ -3359,7 +3373,10 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         val dao = app.database.floorTransitionEventDao()
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { dao.insert(rows) }
-                .onFailure { android.util.Log.w("TURN", "Could not save ${rows.size} floor events", it) }
+                .onFailure {
+                    android.util.Log.w("TURN", "Could not save ${rows.size} floor events", it)
+                    withContext(Dispatchers.Main) { appState.floorEventSaveFailures += 1 }
+                }
         }
     }
 
@@ -4328,6 +4345,20 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
     override fun onCleared() {
         runCatching { rawRecorder?.close() }
         rawRecorder = null
+        // A live walk still running when the screen's owner goes away is ended in the database, even though this
+        // scope is being cancelled: the write runs on its own scope and cannot be cancelled part-way.
+        val sensorSession = activeSensorSession
+        val positioningSession = activePositioningSession
+        if (positioningSession != null) {
+            val endedAt = System.currentTimeMillis()
+            val repos = repositories
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO).launch(kotlinx.coroutines.NonCancellable) {
+                runCatching {
+                    sensorSession?.let { repos.positioning.saveSensorSession(it.copy(endedAtEpochMillis = endedAt)) }
+                    repos.positioning.saveSession(positioningSession.copy(endedAtEpochMillis = endedAt))
+                }
+            }
+        }
         surveyScanJob?.cancel()
         liveScanJob?.cancel()
         wifiScanner.stop()

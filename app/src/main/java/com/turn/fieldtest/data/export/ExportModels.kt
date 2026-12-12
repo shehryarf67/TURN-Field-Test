@@ -37,6 +37,9 @@ data class TurnDatabaseExport(
     val scanDrafts: List<com.turn.fieldtest.mapper.data.ScanDraftEntity> = emptyList(),
     /** Export schema 4: floor-tracking events of multi-floor sessions (empty in older exports). */
     val floorTransitionEvents: List<FloorTransitionEventEntity> = emptyList(),
+    /** Export schema 7: the magnetic map (cells) and the survey walks behind it (empty in older exports). */
+    val magneticCells: List<MagneticCellEntity> = emptyList(),
+    val magneticWalks: List<MagneticWalkEntity> = emptyList(),
 ) {
     /** Validate identity and ownership before any repository writes occur. */
     fun validationErrors(): List<String> = buildList {
@@ -106,6 +109,13 @@ data class TurnDatabaseExport(
         bleObservations.filter { it.surveySessionId !in surveyIds }.forEach { add("BLE observation ${it.id} references unknown survey") }
         aggregatedBleFingerprints.filter { it.surveySessionId !in surveyIds || it.referencePointId !in referenceIds }
             .forEach { add("BLE fingerprint ${it.id} has an invalid owner") }
+        checkUnique("magnetic walk", magneticWalks.map(MagneticWalkEntity::id))
+        checkUnique("magnetic cell", magneticCells.map { "${it.floorId}/${it.cellX}/${it.cellY}" })
+        magneticCells.filter { it.floorId !in floorIds || it.count < 0 || !it.cellSizeMetres.isFinite() || it.cellSizeMetres <= 0.0 ||
+            !it.meanMagnitude.isFinite() || !it.m2Magnitude.isFinite() || !it.meanVertical.isFinite() || !it.m2Vertical.isFinite() }
+            .forEach { add("Magnetic cell ${it.floorId}/${it.cellX}/${it.cellY} has an invalid floor or statistics") }
+        magneticWalks.filter { it.floorId !in floorIds || it.stepCount < 0 || it.readingCount < 0 || !it.lengthMetres.isFinite() }
+            .forEach { add("Magnetic walk ${it.id} has an invalid floor or counts") }
         checkUnique("floor transition event", floorTransitionEvents.map(FloorTransitionEventEntity::id))
         floorTransitionEvents.groupBy { it.positioningSessionId to it.sequence }.filterValues { it.size > 1 }.keys
             .forEach { (session, sequence) -> add("Duplicate floor transition event $sequence in session $session") }
@@ -123,8 +133,8 @@ data class TurnDatabaseExport(
     }
 
     companion object {
-        /** 5: floors carry elevationMetres and frameAlignmentJson (schema 8); 6: elevationSigmaMetres (schema 9). Older exports import with them null. */
-        const val CURRENT_EXPORT_SCHEMA = 6
+        /** 5: floors carry elevationMetres and frameAlignmentJson (schema 8); 6: elevationSigmaMetres (schema 9); 7: magneticCells and magneticWalks. Older exports import with them null. */
+        const val CURRENT_EXPORT_SCHEMA = 7
     }
 }
 

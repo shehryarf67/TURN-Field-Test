@@ -329,7 +329,8 @@ class AndroidWifiScanner(
         val isFresh = freshnessDecision == WifiFreshness.FRESH
         if (isFresh) lastNewestTimestampMicros = newestTimestamp
 
-        val issue = if (points.isEmpty()) WifiScanIssue.NO_ACCESS_POINTS else null
+        // Empty results with location turned off (or Wi-Fi off) are that problem, not "no access points".
+        val issue = if (points.isEmpty()) preflightIssue() ?: WifiScanIssue.NO_ACCESS_POINTS else null
         val batch = WifiScanBatch(
             receivedAtEpochMillis = epochNow,
             receivedAtElapsedMillis = clock.elapsedRealtimeMillis(),

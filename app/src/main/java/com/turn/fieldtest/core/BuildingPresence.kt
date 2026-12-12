@@ -62,7 +62,7 @@ data class PresenceScan(val strong: Int, val knownStrong: Int, val bestMatchDist
  * known networks (the caller then asks for a Wi-Fi recording first); an inactive tracker stays IN_BUILDING.
  */
 class BuildingPresenceTracker(knownBssids: Set<String>, private val config: PresenceConfig = PresenceConfig(), enabled: Boolean = true) {
-    private val known = knownBssids.map { it.lowercase() }.toSet()
+    private val known = knownBssids.map { it.trim().lowercase() }.toSet()
     val active: Boolean = enabled && known.size >= config.minimumKnownBssids
     val knownCount: Int get() = known.size
     var state: PresenceState = if (active) PresenceState.CHECKING else PresenceState.IN_BUILDING
@@ -74,7 +74,7 @@ class BuildingPresenceTracker(knownBssids: Set<String>, private val config: Pres
 
     /** Judges one fresh scan (BSSID, RSSI dBm) with its best fingerprint match distance (null: no match). */
     fun judge(accessPoints: List<Pair<String, Int>>, bestMatchDistanceDb: Double?): PresenceScan {
-        val strong = accessPoints.filter { it.second >= config.strongRssiDbm }.map { it.first.lowercase() }.toSet()
+        val strong = accessPoints.filter { it.second >= config.strongRssiDbm }.map { it.first.trim().lowercase() }.toSet()
         val knownStrong = strong.count { it in known }
         val share = if (strong.isEmpty()) 0.0 else knownStrong.toDouble() / strong.size
         val present = knownStrong >= config.sharedBssidsToReturn && share >= config.minimumKnownShare &&

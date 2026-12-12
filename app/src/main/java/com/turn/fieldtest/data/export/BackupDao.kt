@@ -40,6 +40,10 @@ interface BackupDao {
     @Query("SELECT * FROM ble_observations ORDER BY id") suspend fun bleObservations(): List<BleObservationEntity>
     @Query("SELECT * FROM aggregated_ble_fingerprints ORDER BY id") suspend fun aggregatedBleFingerprints(): List<AggregatedBleFingerprintEntity>
     @Query("SELECT * FROM floor_transition_events ORDER BY positioningSessionId, sequence") suspend fun floorTransitionEvents(): List<FloorTransitionEventEntity>
+    @Query("SELECT * FROM magnetic_cells ORDER BY floorId, cellX, cellY") suspend fun magneticCells(): List<MagneticCellEntity>
+    @Query("SELECT * FROM magnetic_walks ORDER BY id") suspend fun magneticWalks(): List<MagneticWalkEntity>
+    @Upsert suspend fun upsertMagneticCells(values: List<MagneticCellEntity>)
+    @Upsert suspend fun upsertMagneticWalks(values: List<MagneticWalkEntity>)
 
     @Upsert suspend fun upsertVenues(values: List<VenueEntity>)
     @Upsert suspend fun upsertFloors(values: List<FloorEntity>)
@@ -98,6 +102,8 @@ interface BackupDao {
         bleObservations = bleObservations(),
         aggregatedBleFingerprints = aggregatedBleFingerprints(),
         floorTransitionEvents = floorTransitionEvents(),
+        magneticCells = magneticCells(),
+        magneticWalks = magneticWalks(),
     )
 
     @Transaction
@@ -132,6 +138,8 @@ interface BackupDao {
         upsertBeaconDefinitions(value.beaconDefinitions)
         upsertBleObservations(value.bleObservations)
         upsertAggregatedBleFingerprints(value.aggregatedBleFingerprints)
+        upsertMagneticCells(value.magneticCells)
+        upsertMagneticWalks(value.magneticWalks)
     }
 }
 

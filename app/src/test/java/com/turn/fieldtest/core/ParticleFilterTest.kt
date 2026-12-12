@@ -194,6 +194,25 @@ class ParticleFilterTest {
         }
     }
 
+    @Test fun aWifiFixInsideAWallSnapsToTheNearestWalkableSpotInsteadOfFailing() {
+        val config = quietConfig(globalRelocalizationDistanceMetres = 5.0)
+        val filter = ParticleFilter(wideMap(), config, seed = 7L)
+        filter.initialize(AbsoluteFix(MetricPoint(1.0, 1.0), "F1", AbsoluteFixSource.MANUAL))
+        val correction = filter.correctWithWifi(exactWifiMatch(MetricPoint(21.0, 10.0), "F1")) // 1 m outside the plan
+        assertEquals(WifiCorrectionKind.GLOBAL_RELOCALIZATION, correction.kind)
+        assertTrue(wideMap().floors.getValue("F1").isWalkable(correction.summary!!.position))
+        assertTrue(correction.summary.position.x > 18.0, "near the spot the match pointed at")
+    }
+
+    @Test fun theEventLogKeepsOnlyTheNewestFiveHundredEntries() {
+        val filter = ParticleFilter(wideMap(), quietConfig(), seed = 3L)
+        filter.initialize(AbsoluteFix(MetricPoint(10.0, 10.0), "F1", AbsoluteFixSource.MANUAL))
+        repeat(700) { filter.predictStep(0.01, 0.0) }
+        assertTrue(filter.events.size <= MAX_FILTER_EVENTS)
+        assertEquals(filter.events.last(), filter.lastEvent)
+        assertTrue(filter.events.first().sequence > 1L, "old entries were dropped")
+    }
+
     @Test
     fun strongDistantWifiMatchTriggersExplicitGlobalRelocalization() {
         val config = quietConfig(

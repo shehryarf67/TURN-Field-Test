@@ -68,6 +68,8 @@ data class SensorSourceState(
     /** "uncalibrated", "calibrated" or null when the phone has no magnetometer. */
     val magnetometerMode: String? = null,
     val availability: List<SensorAvailability> = emptyList(),
+    /** Sensors Android refused to register at the last start (the walk runs without them). */
+    val registrationFailures: Int = 0,
 )
 
 data class SensorSample(
@@ -153,6 +155,7 @@ class AndroidSensorSource(
         val handler = android.os.Handler(thread.looper)
         cachedDisplayRotation = displays.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
         runCatching { displays.registerDisplayListener(displayListener, handler) }
+        var registrationFailures = 0
         sensorsToRegister(selectedStep).forEach { sensor ->
             if (sensor.type in listOf(Sensor.TYPE_STEP_DETECTOR, Sensor.TYPE_STEP_COUNTER) &&
                 !permissions.isGranted(TurnCapability.PDR_MOTION)) return@forEach
@@ -167,9 +170,9 @@ class AndroidSensorSource(
                 }
                 sensorManager.registerListener(this, sensor, period, handler)
             }.getOrDefault(false)
-            if (registered) registeredTypes += sensor.type
+            if (registered) registeredTypes += sensor.type else registrationFailures++
         }
-        mutableState.value = stateFromSensors(running = true)
+        mutableState.value = stateFromSensors(running = true).copy(registrationFailures = registrationFailures)
     }
 
     override fun setLiftMotionSampling(enabled: Boolean) {

@@ -73,7 +73,7 @@ class SchemaNineMigrationTest {
 
     @Test
     fun exportSchemaSixCarriesTheUncertaintyAndSchemaFiveStillImports() {
-        assertEquals(6, TurnDatabaseExport.CURRENT_EXPORT_SCHEMA)
+        assertEquals(7, TurnDatabaseExport.CURRENT_EXPORT_SCHEMA)
         val five = Json.decodeFromString<TurnDatabaseExport>("""{"schemaVersion":5,"exportedAtEpochMillis":1,"venues":[{"id":"v","name":"Home","createdAtEpochMillis":1,"updatedAtEpochMillis":1}],"floors":[{"id":"f","venueId":"v","name":"G","levelNumber":0,"widthMetres":10.0,"heightMetres":8.0,"createdAtEpochMillis":1,"updatedAtEpochMillis":1,"elevationMetres":0.0}]}""")
         assertTrue(five.validationErrors().isEmpty(), five.validationErrors().toString())
         assertNull(five.floors.single().elevationSigmaMetres)

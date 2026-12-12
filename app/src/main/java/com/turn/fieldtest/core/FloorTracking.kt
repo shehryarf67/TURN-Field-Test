@@ -727,7 +727,7 @@ class FloorTrackingCoordinator(
         decision.markChanging(tsNanos + nanos(config.decision.changingHoldSeconds))
         lastEventFloors = floors
         lastEventFloorsUntil = tsNanos + nanos(tracking.lastEventFloorsSeconds)
-        val detail = filter.events.lastOrNull()?.detail.orEmpty()
+        val detail = filter.lastEvent?.detail.orEmpty()
         val moved = Regex("Moved ([0-9.]+)").find(detail)?.groupValues?.get(1)?.toDoubleOrNull()
         emit(FloorTrackingEventType.APPLIED, tsNanos, fromFloorId = decision.floorId, movedShare = moved,
             heightDeltaMetres = heightDelta, detail = detail)

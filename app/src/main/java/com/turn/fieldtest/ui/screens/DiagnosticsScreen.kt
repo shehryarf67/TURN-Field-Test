@@ -126,6 +126,7 @@ fun DiagnosticsScreen(
             )
         }
 
+        if (!simulated) SystemHealthCard(state)
         DiagnosticsGroup("Wi-Fi")
         BoxWithMetrics(state = state, compact = compact, simulated = simulated)
 

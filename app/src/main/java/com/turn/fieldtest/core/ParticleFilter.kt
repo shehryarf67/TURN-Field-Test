@@ -299,6 +299,8 @@ class ParticleFilter(
 
     val particles: List<Particle> get() = mutableParticles.toList()
     val events: List<FilterEvent> get() = mutableEvents.toList()
+    /** The newest event (cheap; no list copy). */
+    val lastEvent: FilterEvent? get() = mutableEvents.lastOrNull()
     val isLost: Boolean get() = mutableParticles.isEmpty()
 
     fun initialize(
@@ -1292,9 +1294,29 @@ class ParticleFilter(
     private fun isFixSampleValid(floor: MapFloor, anchor: MetricPoint, sample: MetricPoint): Boolean =
         floor.isWalkable(sample) && (!config.wallAwareFixSampling || !floor.crossesWall(anchor, sample))
 
+    /** [point] when walkable, else the closest walkable point on expanding rings around it (up to 15 m); null when none. */
+    private fun nearestWalkable(floor: MapFloor, point: MetricPoint): MetricPoint? {
+        if (floor.isWalkable(point)) return point
+        var radius = 0.25
+        while (radius <= 15.0) {
+            for (i in 0 until 16) {
+                val a = i * (2 * PI / 16)
+                val candidate = MetricPoint(point.x + radius * cos(a), point.y + radius * sin(a))
+                if (floor.isWalkable(candidate)) return candidate
+            }
+            radius += if (radius < 2.0) 0.25 else 0.5
+        }
+        return null
+    }
+
     private fun relocateFromWifi(match: WifiMatchResult) {
-        val position = requireNotNull(match.estimatedPosition)
+        val rawPosition = requireNotNull(match.estimatedPosition)
         val floor = requireNotNull(match.estimatedFloorId)
+        // A Wi-Fi estimate can land in a wall or outside the plan: use the closest walkable spot instead of failing.
+        val position = metricMap.floors[floor]?.let { nearestWalkable(it, rawPosition) } ?: run {
+            addEvent(FilterEventType.GLOBAL_RELOCALIZED, detail = "Wi-Fi fix skipped: no walkable space near it")
+            return
+        }
         val std = (match.uncertaintyRadiusMetres / 2.0)
             .coerceIn(config.minimumRelocalizationStdMetres, config.maximumRelocalizationStdMetres)
         val bias = if (config.keepHeadingBiasOnRelocalization && mutableParticles.isNotEmpty()) headingBias() else 0.0
@@ -1344,6 +1366,8 @@ class ParticleFilter(
         detail: String,
     ) {
         mutableEvents += FilterEvent(nextEventSequence++, type, rejectedParticleCount, detail)
+        // Only the latest events are kept: a long walk must not grow this list without bound.
+        if (mutableEvents.size > MAX_FILTER_EVENTS) mutableEvents.removeAt(0)
     }
 }
 
@@ -1353,3 +1377,5 @@ private const val REFILL_POSITION_STD_METRES = 0.15
 private const val REFILL_HEADING_STD_RADIANS = 0.02
 /** A vertical event moves the cloud only when at least this share of the weight sits in a compatible link; otherwise the nearest link is used. */
 const val MIN_ELIGIBLE_WEIGHT = 0.2
+/** Most events a [ParticleFilter] remembers; older ones are dropped. */
+const val MAX_FILTER_EVENTS = 500

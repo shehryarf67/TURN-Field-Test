@@ -130,4 +130,9 @@ class BuildingPresenceTest {
         // Without a presence description the CONFIG row reads as before.
         assertFalse(requireNotNull(FloorTrackingCoordinator.createOrNull(topology, FloorDetectionConfig(), true, "G")).drainEvents().first().detail.contains("presence"))
     }
+
+    @Test fun spacesAroundAnAddressDoNotHideAKnownNetwork() {
+        val p = BuildingPresenceTracker(setOf(" aa:01 ", "AA:02", "aa:03"))
+        assertEquals(3, p.judge(listOf(" aa:01" to -50, "aa:02 " to -50, "aa:03" to -50), good).knownStrong)
+    }
 }

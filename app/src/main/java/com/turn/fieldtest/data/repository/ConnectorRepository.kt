@@ -91,7 +91,8 @@ class ConnectorRepository(private val database: TurnDatabase, private val projec
         val venueFloors = floors.observeFloors(venueId).first()
         val landings = venueFloors.mapNotNull { f ->
             // load() also gives mapper anchors their descriptive "Stairs landing, … (n)" names.
-            val saved = runCatching { projects.load(ProjectContext(venueId, f.id)) }.getOrNull() ?: return@mapNotNull null
+            val saved = runCatching { projects.load(ProjectContext(venueId, f.id), persistRepairs = false) }
+                .onFailure { android.util.Log.w("TURN", "Could not read floor ${f.id} for link suggestions", it) }.getOrNull() ?: return@mapNotNull null
             FloorLandings(f.id, f.levelNumber, saved.points.mapNotNull { p ->
                 StairLandingMatcher.landingNumber(p.name)?.let { it to MetricPoint(p.xMetres, p.yMetres) }
             }.toMap())
