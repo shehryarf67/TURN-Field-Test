@@ -167,10 +167,12 @@ class CanvasWorkflowTest {
             state.checkArrival("lab", "Lab 1", "Floor 4", "canvas-f", remaining, at)
         }
         assertNull(estimateAt(Offset(5f, 3f), 10.0, t0))
-        val confirmed = estimateAt(Offset(12.5f, 3f), 2.5, t0 + 1_000)
+        // Arrival needs two qualifying estimates at least a second apart: the first one only counts.
+        assertNull(estimateAt(Offset(12.5f, 3f), 2.5, t0 + 1_000))
+        val confirmed = estimateAt(Offset(15f, 3f), 0.0, t0 + 2_000)
         assertNotNull(confirmed)
-        assertNull(estimateAt(Offset(15f, 3f), 0.0, t0 + 2_000))
-        compose.runOnIdle { assertEquals(Offset(12.5f, 3f), state.arrival?.position) }
+        assertNull(estimateAt(Offset(15f, 3f), 0.0, t0 + 3_000))
+        compose.runOnIdle { assertEquals(Offset(15f, 3f), state.arrival?.position) }
         compose.onAllNodesWithText("You've arrived at Lab 1").onFirst().assertIsDisplayed()
         compose.onNodeWithText("Continue 10 m").assertDoesNotExist()
         compose.runOnIdle { assertTrue(state.routePoints.isEmpty()) }
