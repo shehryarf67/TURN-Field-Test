@@ -101,6 +101,9 @@ interface SensorSource {
      * even when it is neither the step nor the gravity source. Off by default.
      */
     fun setLiftMotionSampling(enabled: Boolean) {}
+
+    /** Readings waiting to be processed; 0 for sources that do not queue. Shown in Diagnostics. */
+    val queueDepth: Int get() = 0
 }
 
 /** Lifecycle adapter that keeps collection strictly foreground-only. */
@@ -141,6 +144,7 @@ class AndroidSensorSource(
     }
 
     override val samples: Flow<SensorSample> = pendingSamples.samples
+    override val queueDepth: Int get() = pendingSamples.depth
     override val state: StateFlow<SensorSourceState> = mutableState.asStateFlow()
 
     init {

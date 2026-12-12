@@ -734,6 +734,17 @@ class TurnAppState {
     var liveOffMap by mutableStateOf(false)
     /** True while the next map tap on Explore says where you are standing during a live session ("I'm here"). */
     var pickingHere by mutableStateOf(false)
+    /** True while the next map tap says where you truly are, to measure the error ("Mark true position"). */
+    var pickingTruth by mutableStateOf(false)
+    /** Scan, match, step and delay figures of the running walk (Diagnostics health strip); null before a walk. */
+    var liveHealth by mutableStateOf<com.turn.fieldtest.core.LiveHealthSnapshot?>(null)
+    var sensorQueueDepth by mutableIntStateOf(0)
+    /** Replay of a saved recording through the live pipeline (Diagnostics). */
+    var replayRunning by mutableStateOf(false)
+    var replayStatus by mutableStateOf("Pick a saved recording below to replay it through navigation")
+    /** "Share this session" in Diagnostics. */
+    var sessionShareStatus by mutableStateOf("One zip with build and phone details, your settings, the latest recording and the floor-change log")
+    var sessionSharing by mutableStateOf(false)
     /** The sources the running multi-floor session snapshotted at start; null when none runs. */
     var sessionFloorSources by mutableStateOf<com.turn.fieldtest.core.FloorSources?>(null)
     // Directions between floors (phase 3). Null or empty unless a destination lies on another floor.

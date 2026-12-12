@@ -40,6 +40,12 @@ data class TurnAppActions(
     val onRawRecordingFileSaveRequested: (String) -> Unit = {},
     val onRawRecordingShareRequested: (String) -> Unit = {},
     val onRawMarker: (String) -> Unit = {},
+    /** Item "Mark true position": the map point where the tester really stands. */
+    val onTruthPointTapped: (androidx.compose.ui.geometry.Offset) -> Unit = {},
+    /** Diagnostics: share the session zip (asks for a place to save it), replay a saved recording, stop the replay. */
+    val onSessionShareRequested: () -> Unit = {},
+    val onReplayRequested: (String) -> Unit = {},
+    val onReplayStopped: () -> Unit = {},
     /** Android's app details page (permissions), and the Location settings page. */
     val onOpenAppSettings: () -> Unit = {},
     val onOpenLocationSettings: () -> Unit = {},
@@ -133,6 +139,9 @@ internal fun TurnScreen(state: TurnAppState, actions: TurnAppActions, compact: B
             onSaveRawRecordingFile = actions.onRawRecordingFileSaveRequested,
             onShareRawRecording = actions.onRawRecordingShareRequested,
             onRawMarker = actions.onRawMarker,
+            onShareSession = actions.onSessionShareRequested,
+            onReplayRecording = actions.onReplayRequested,
+            onStopReplay = actions.onReplayStopped,
             onOpenAppSettings = actions.onOpenAppSettings,
             onOpenLocationSettings = actions.onOpenLocationSettings,
             onWifiSelfTest = actions.onWifiSelfTest,

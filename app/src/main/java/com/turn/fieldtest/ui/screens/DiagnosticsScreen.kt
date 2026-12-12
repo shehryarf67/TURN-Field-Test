@@ -61,6 +61,9 @@ fun DiagnosticsScreen(
     onOpenLocationSettings: () -> Unit = {},
     onSaveRawRecordingFile: (String) -> Unit = {},
     onShareRawRecording: (String) -> Unit = {},
+    onShareSession: () -> Unit = {},
+    onReplayRecording: (String) -> Unit = {},
+    onStopReplay: () -> Unit = {},
     onWifiSelfTest: () -> Unit = {},
 ) {
     val simulated = state.mode == DataMode.DEMO
@@ -127,6 +130,8 @@ fun DiagnosticsScreen(
         }
 
         if (!simulated) SystemHealthCard(state)
+        if (!simulated) WalkHealthCard(state)
+        if (!simulated) SessionToolsCard(state, onShareSession, onStopReplay)
         DiagnosticsGroup("Wi-Fi")
         BoxWithMetrics(state = state, compact = compact, simulated = simulated)
 
@@ -152,7 +157,7 @@ fun DiagnosticsScreen(
                 enabled = state.rawRecording,
                 onMarker = onRawMarker,
             )
-            RawRecordingList(state, onSaveRawRecordingFile, onShareRawRecording)
+            RawRecordingList(state, onSaveRawRecordingFile, onShareRawRecording, onReplayRecording)
         }
 
         if (!simulated) WifiSelfTestCard(state, onWifiSelfTest)
@@ -410,7 +415,7 @@ private fun FailureRow(label: String, healthy: Boolean, detail: String) {
 
 /** Recordings kept on the phone, newest first, each with its own Save… and Share (older ones are never overwritten). */
 @Composable
-private fun RawRecordingList(state: TurnAppState, onSave: (String) -> Unit, onShare: (String) -> Unit) {
+private fun RawRecordingList(state: TurnAppState, onSave: (String) -> Unit, onShare: (String) -> Unit, onReplay: (String) -> Unit) {
     if (state.rawRecordings.isEmpty()) return
     val format = remember { java.text.SimpleDateFormat("d MMM HH:mm", java.util.Locale.getDefault()) }
     Text("Recordings on this phone", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold,
@@ -424,6 +429,7 @@ private fun RawRecordingList(state: TurnAppState, onSave: (String) -> Unit, onSh
             if (!recording) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(onClick = { onSave(r.name) }, enabled = !state.rawRecordingSaving) { Text("Save…") }
                 TextButton(onClick = { onShare(r.name) }) { Text("Share") }
+                TextButton(onClick = { onReplay(r.name) }, enabled = !state.replayRunning && !state.liveRunning && !state.rawRecording) { Text("Replay") }
             }
         }
     }

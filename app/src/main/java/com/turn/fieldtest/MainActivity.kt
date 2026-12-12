@@ -38,6 +38,11 @@ class MainActivity : ComponentActivity() {
         if (uri != null) runtimeViewModel.saveRawRecording(uri, name)
     }
 
+    private val sessionZipLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        // A cancelled picker changes nothing.
+        if (uri != null) runtimeViewModel.saveSessionBundle(uri)
+    }
+
     private fun shareRawRecording(name: String) {
         val file = runtimeViewModel.rawRecordingFileFor(name) ?: return
         runCatching {
@@ -183,6 +188,12 @@ class MainActivity : ComponentActivity() {
                     // Raw recording does not need Physical activity: without it only step events are missing.
                     onRawRecordingToggled = runtimeViewModel::toggleRawRecording,
                     onRawMarker = runtimeViewModel::addRawMarker,
+                    onTruthPointTapped = runtimeViewModel::markTruePosition,
+                    onSessionShareRequested = {
+                        sessionZipLauncher.launch("turn-session-${java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(java.util.Date())}.zip")
+                    },
+                    onReplayRequested = runtimeViewModel::replayRecording,
+                    onReplayStopped = runtimeViewModel::stopReplay,
                     onOpenAppSettings = ::openAppSettings,
                     onOpenLocationSettings = ::openLocationSettings,
                     onRawRecordingSaveRequested = {

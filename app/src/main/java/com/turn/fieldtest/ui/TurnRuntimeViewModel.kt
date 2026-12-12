@@ -126,6 +126,13 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
     private val repositories = app.repositories
     private val projects = ProjectRepository(app.database, app.filesDir)
     private val eventMutex = Mutex()
+    private val liveHealth = com.turn.fieldtest.core.LiveHealthTracker()
+    /** True while a saved recording is replayed through the live pipeline: real sensor and Wi-Fi input is then ignored. */
+    @Volatile private var replaying = false
+    private var replayJob: Job? = null
+    private var replayLaunching = false
+    private var lastLiveSessionId: String? = null
+    private var lastHealthPublishNanos = Long.MIN_VALUE / 2
     private var sessionMap: MetricMap? = null
     private var sessionGraph: NavigationGraph? = null
     private var sessionInitialHeadingRadians = 0.0
@@ -326,6 +333,176 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    /**
+     * "Mark true position" during live navigation: the tester taps where they really stand. It reuses the independent
+     * checkpoint capture, so the row lands in `test_samples` (true point, the estimated points, error in metres, floor
+     * match) and shows in Diagnostics as the session's mean error; a TRUTH marker also goes into a running recording.
+     */
+    fun markTruePosition(point: Offset) {
+        appState.pickingTruth = false
+        if (!appState.liveRunning || activePositioningSession == null) return
+        val floorId = appState.activeProject?.floorId ?: return
+        val estimate = appState.realLivePosition
+        rawRecorder?.let { recorder ->
+            val error = estimate?.takeIf { appState.realLiveFloorId == floorId }?.let { kotlin.math.hypot((it.x - point.x).toDouble(), (it.y - point.y).toDouble()) }
+            val text = "TRUTH floor=$floorId x=%.2f y=%.2f".format(java.util.Locale.ROOT, point.x, point.y) +
+                (estimate?.let { " est_floor=${appState.realLiveFloorId} est_x=%.2f est_y=%.2f".format(java.util.Locale.ROOT, it.x, it.y) } ?: "") +
+                (error?.let { " error_m=%.2f".format(java.util.Locale.ROOT, it) } ?: "")
+            recordRaw { recorder.marker(text, System.currentTimeMillis()) }
+        }
+        // A fresh code each time: a checkpoint code may only ever name one spot.
+        val code = "TRUE-${java.text.SimpleDateFormat("yyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date())}-${appState.realTestSamples.size + 1}"
+        captureCheckpoint(CheckpointInput(code, point.x.toDouble(), point.y.toDouble(), floorId))
+    }
+
+    /**
+     * Replays a saved raw recording through the live pipeline (Diagnostics only): navigation starts as usual, real sensor
+     * and Wi-Fi input is ignored, and the recorded rows are fed in with their original spacing. Refused while a live
+     * session, a survey or a recording runs; live navigation refuses to start while a replay runs.
+     */
+    fun replayRecording(name: String) {
+        if (replaying) return
+        val blocked = when {
+            appState.mode != DataMode.REAL_DEVICE -> "Replay needs the real-device mode"
+            appState.liveRunning || appState.liveStarting || activePositioningSession != null || appState.sessionLocked ->
+                "Stop navigation before replaying a recording"
+            rawRecorder != null || appState.rawRecordingSaving -> "Stop the recording before replaying one"
+            appState.surveyRunning || activeSurvey != null -> "Finish recording Wi-Fi before replaying a recording"
+            appState.activeProject == null || !appState.realMapReady -> "Open the building and floor the recording was made on first"
+            else -> null
+        }
+        if (blocked != null) { appState.replayStatus = blocked; return }
+        val file = rawRecordingFileFor(name) ?: run { appState.replayStatus = "That recording is no longer on this phone"; return }
+        replaying = true
+        appState.replayRunning = true
+        appState.replayStatus = "Reading ${file.name}…"
+        replayJob = viewModelScope.launch {
+            var cancelled = false
+            var summary: String? = null
+            try {
+                val steps = runCatching {
+                    withContext(Dispatchers.IO) { com.turn.fieldtest.platform.sensors.TraceReplay.steps(file.reader().use(com.turn.fieldtest.platform.sensors.RawSensorTrace::parse)) }
+                }.getOrElse { appState.replayStatus = "Could not read ${file.name}: ${it.message}"; return@launch }
+                if (steps.none { it.row is com.turn.fieldtest.platform.sensors.TraceRow.Sensor }) {
+                    appState.replayStatus = "${file.name} has no sensor readings to replay"; return@launch
+                }
+                appState.replayStatus = "Starting navigation for the replay (same building, floor and start point as a normal walk)…"
+                replayLaunching = true
+                try { beginRealLive() } finally { replayLaunching = false }
+                val started = withTimeoutOrNull(20_000L) {
+                    while (!(appState.liveRunning && !appState.liveStarting && activePositioningSession != null)) {
+                        if (!appState.liveRunning && !appState.liveStarting) return@withTimeoutOrNull false
+                        delay(100)
+                    }
+                    true
+                } == true
+                if (!started) { appState.replayStatus = "Navigation could not start: ${appState.realLiveStatus}"; return@launch }
+                val base = android.os.SystemClock.elapsedRealtimeNanos()
+                var scans = 0
+                steps.forEachIndexed { index, step ->
+                    delay(step.delayMillis)
+                    if (!appState.liveRunning || activePositioningSession == null) { summary = "Replay stopped early: navigation ended"; return@forEachIndexed }
+                    eventMutex.withLock {
+                        val now = System.currentTimeMillis()
+                        try {
+                            when (step.row) {
+                                is com.turn.fieldtest.platform.sensors.TraceRow.Sensor ->
+                                    handleSensorSample(com.turn.fieldtest.platform.sensors.TraceReplay.sample(step, base, now))
+                                is com.turn.fieldtest.platform.sensors.TraceRow.WifiScan -> {
+                                    scans++
+                                    handleWifiBatch(com.turn.fieldtest.platform.sensors.TraceReplay.batch(step, base, now))
+                                }
+                                else -> Unit
+                            }
+                        } catch (error: kotlinx.coroutines.CancellationException) { throw error }
+                        catch (error: Exception) { stopAfterLiveFailure(error) }
+                    }
+                    if (index % 25 == 0) appState.replayStatus = "Replaying ${file.name}… ${index * 100 / steps.size}%"
+                }
+                if (summary == null) {
+                    val health = liveHealth.snapshot(System.currentTimeMillis())
+                    summary = "Replay finished: ${steps.size} rows, $scans Wi-Fi scans, ${appState.realLiveStepCount} steps counted" +
+                        (health.stepAcceptance?.let { " (${(it * 100).toInt()}% moved the position)" } ?: "") +
+                        " · the trail is on the Navigate screen until you start a new walk"
+                }
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                cancelled = true; throw error
+            } finally {
+                withContext(kotlinx.coroutines.NonCancellable) {
+                    eventMutex.withLock { finishActiveLive(if (cancelled) "Replay stopped" else "Replay finished") }
+                    replaying = false
+                    appState.replayRunning = false
+                    if (cancelled) appState.replayStatus = "Replay stopped"
+                    else summary?.let { appState.replayStatus = it }
+                }
+            }
+        }
+    }
+
+    fun stopReplay() { replayJob?.cancel() }
+
+    /**
+     * "Share this session": one zip with the build and phone, the settings, the latest raw recording, the floor-change
+     * log of the last walk and its true-position checks, written through the document picker's Uri.
+     */
+    fun saveSessionBundle(uri: android.net.Uri) {
+        if (appState.sessionSharing) return
+        appState.sessionSharing = true
+        appState.sessionShareStatus = "Saving the session zip…"
+        val recording = rawRecordingFileFor(null)
+        val sessionId = lastLiveSessionId
+        val samples = appState.realTestSamples.toList()
+        val now = System.currentTimeMillis()
+        val truth = com.turn.fieldtest.data.repository.TruthSummary.of(samples)
+        val info = buildString {
+            appendLine("TURN session bundle")
+            appendLine("Created: ${java.util.Date(now)}")
+            appendLine("Build: ${com.turn.fieldtest.BuildInfo.label}")
+            appendLine("Phone: ${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+            appendLine("Last walk session: ${sessionId ?: "none since TURN started"}")
+            appendLine("Building: ${appState.venueName} · floor ${appState.floorName}")
+            appendLine("Raw recording: ${recording?.name ?: "none saved yet (start a recording before the walk next time)"}")
+            appendLine("True-position checks: ${truth.count} · mean error ${truth.meanErrorMetres?.let { "%.2f m".format(java.util.Locale.ROOT, it) } ?: "-"} · floor matched ${truth.floorMatchShare?.let { "${(it * 100).toInt()}%" } ?: "-"}")
+            appState.liveHealth?.let { appendLine("Health: ${"%.1f".format(java.util.Locale.ROOT, it.scansPerMinute)} scans/min, ${it.freshScans} fresh, ${it.staleScans} stale, step acceptance ${it.stepAcceptance?.let { s -> "${(s * 100).toInt()}%" } ?: "-"}") }
+        }
+        val settings = buildString {
+            appendLine("floorSources=${appState.floorSources.describe()}")
+            appendLine("floorTrackingEnabled=${appState.floorTrackingEnabled}")
+            appendLine("useUncheckedFloorLinks=${appState.useUncheckedFloorLinks}")
+            appendLine("stepFreeRouting=${appState.stepFreeRouting}")
+            appendLine("magneticCorrectionsEnabled=${appState.magneticCorrectionsEnabled}")
+            appendLine("allowTrackingOutsideBuilding=${appState.allowTrackingOutsideBuilding}")
+            appendLine("deviceOffsetNormalization=${appState.deviceOffsetNormalization}")
+            appendLine("particleCount=${appState.particleCount}")
+            appendLine("strideMetres=${appState.strideMetres}")
+        }
+        fun csv(value: String) = "\"" + value.replace("\"", "\"\"") + "\""
+        viewModelScope.launch {
+            appState.sessionShareStatus = runCatching {
+                val events = sessionId?.let { app.database.floorTransitionEventDao().forSession(it) }.orEmpty()
+                val eventsCsv = buildString {
+                    appendLine("sequence,time_epoch_ms,type,from_floor,to_floor,link,moved_share,height_delta_m,barometer,detail")
+                    events.forEach { e -> appendLine(listOf(e.sequence, e.timestampEpochMillis, e.type, e.fromFloorId ?: "", e.toFloorId ?: "", e.linkId ?: "",
+                        e.movedShare ?: "", e.heightDeltaMetres ?: "", e.barometerHealth, csv(e.detail)).joinToString(",")) }
+                }
+                val truthCsv = buildString {
+                    appendLine("time_epoch_ms,true_floor,true_x,true_y,fused_error_m,fused_floor_correct,wifi_error_m,raw_pdr_error_m,steps")
+                    samples.forEach { s -> appendLine(listOf(s.timestampEpochMillis, s.trueFloorId, s.trueXMetres, s.trueYMetres, s.fusedHorizontalErrorMetres ?: "",
+                        s.fusedFloorCorrect ?: "", s.wifiOnlyHorizontalErrorMetres ?: "", s.rawPdrHorizontalErrorMetres ?: "", s.stepCount).joinToString(",")) }
+                }
+                val bundle = com.turn.fieldtest.platform.storage.SessionBundle(
+                    listOf("info.txt" to info, "settings.txt" to settings, "floor-events.csv" to eventsCsv, "true-positions.csv" to truthCsv),
+                    listOfNotNull(recording?.let { "recording.csv" to it }))
+                when (val result = app.safTransferService.export(uri, bundle, com.turn.fieldtest.platform.storage.SessionBundleCodec)) {
+                    is com.turn.fieldtest.platform.storage.TransferResult.Success ->
+                        "Saved the session zip (${events.size} floor events, ${samples.size} true-position checks${if (recording == null) ", no recording" else ""})"
+                    is com.turn.fieldtest.platform.storage.TransferResult.Failure -> "Could not save the session zip: ${result.message}"
+                }
+            }.getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it; "Could not save the session zip: ${it.message}" }
+            appState.sessionSharing = false
+        }
+    }
+
     init {
         viewModelScope.launch { upgradeCBlockLinksOnce() }
         viewModelScope.launch {
@@ -439,6 +616,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         }
         viewModelScope.launch {
             wifiScanner.batches.collect { batch -> eventMutex.withLock {
+                if (replaying) return@withLock
                 rawRecorder?.let { recorder -> recordRaw { recorder.wifi(batch) } }
                 try { handleWifiBatch(batch) }
                 catch (error: Exception) { stopAfterLiveFailure(error) }
@@ -465,6 +643,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         }
         viewModelScope.launch {
             sensorSource.samples.collect { sample -> eventMutex.withLock {
+                if (replaying) return@withLock
                 rawRecorder?.let { recorder -> recordRaw { recorder.sensor(sample) } }
                 try { handleSensorSample(sample) }
                 catch (error: Exception) { stopAfterLiveFailure(error) }
@@ -490,6 +669,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
 
     fun onBackground() {
         foreground = false
+        replayJob?.cancel()
         // Said on return, with Start again: sensors stop while TURN is not on screen.
         val navigationStopped = appState.liveRunning || activePositioningSession != null
         val recordingFile = if (rawRecorder != null)
@@ -1263,6 +1443,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
      */
     fun toggleRawRecording() {
         rawRecorder?.let { r -> stopRawRecording("Saved ${r.rows} rows as ${activeRawFile?.name} · use Save recording to copy the file"); return }
+        if (replaying) { appState.rawRecordingStatus = "A recording is being replayed; stop the replay before recording"; return }
         if (appState.mode != DataMode.REAL_DEVICE || appState.rawRecordingSaving) return
         // Physical activity only adds step events; barometer, motion, magnetic and Wi-Fi rows are recorded without it.
         val now = System.currentTimeMillis()
@@ -1393,6 +1574,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun beginRealSurvey(metadata: SurveyCaptureMetadata) {
+        if (replaying) { appState.surveyRuntimeStatus = "A recording is being replayed in Diagnostics; stop it before recording Wi-Fi"; return }
         if (appState.activeProject == null || appState.projectBusy || appState.startupLoading) return
         val context = activeContext
         if (appState.sessionLocked || activeSurvey != null || appState.surveyRunning || appState.surveyStarting) {
@@ -1973,6 +2155,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     private fun beginRealLive() {
+        if (replaying && !replayLaunching) { appState.realLiveStatus = "A recording is being replayed in Diagnostics; stop it before starting navigation"; return }
         if (appState.activeProject == null || appState.projectBusy || appState.startupLoading) return
         arrivalAutoEnd?.cancel(); appState.resetArrival()
         val context = activeContext
@@ -2150,6 +2333,8 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                 appState.liveStarting = false
                 activeSensorSession = sensorSession
                 activePositioningSession = positioningSession
+                lastLiveSessionId = positioningSession.id
+                liveHealth.reset(); appState.liveHealth = null; appState.sensorQueueDepth = 0
                 // The session row now exists: write the held CONFIG event (multi-floor sessions only).
                 eventMutex.withLock { drainFloorEvents() }
                 appState.mapHasMeasurements = true
@@ -2827,6 +3012,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
 
     private suspend fun processLiveWifiBatch(batch: WifiScanBatch) {
         val positioningSession = activePositioningSession ?: return
+        liveHealth.onScan(System.currentTimeMillis(), batch.isIndependentFreshScan)
         // Building presence: until confirmed, or out of the building, scans neither correct nor re-fix.
         // The k-NN match is computed off the main thread; the live match below reuses this result when it would use
         // the same readings and fingerprints.
@@ -2906,6 +3092,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             it.referencePointId.substringBefore("::")
         }.distinct()
         appState.realWifiMatchDistance = match.weightedMatchDistance.takeIf(Double::isFinite)
+        liveHealth.onMatch(System.currentTimeMillis(), match.neighbours.maxOfOrNull { it.sharedBssidCount } ?: 0, match.weightedMatchDistance)
         appState.realWifiNeighbourDetails = match.neighbours.map {
             "${it.referencePointId}: %.1f dB · %.0f%% weight · ${it.sharedBssidCount} shared APs".format(it.distance, it.weight * 100)
         }
@@ -3322,6 +3509,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         appState.realWifiPosition = null
         appState.liveEstimateEpochMillis = null
         appState.lastHeadingCorrection = null
+        appState.pickingTruth = false
     }
 
     /** Forgets the frozen session building (also after a failed start); single-floor sessions only reset nulls. */
@@ -3885,6 +4073,14 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
 
     private suspend fun handleSensorSample(sample: SensorSample) {
         if (appState.mode != DataMode.REAL_DEVICE || sample.simulated) return
+        if (appState.liveRunning) {
+            liveHealth.onProcessingDelay(System.currentTimeMillis() - sample.receivedAtEpochMillis)
+            if (sample.sensorTimestampNanos - lastHealthPublishNanos >= 1_000_000_000L) {
+                lastHealthPublishNanos = sample.sensorTimestampNanos
+                appState.liveHealth = liveHealth.snapshot(System.currentTimeMillis())
+                appState.sensorQueueDepth = sensorSource.queueDepth
+            }
+        }
         if (sample.sensorTimestampNanos - (lastDiagnosticValueNanos[sample.type] ?: 0L) >= 200_000_000L ||
             sample.kind == SensorSampleKind.STEP_DETECTED || sample.kind == SensorSampleKind.ACCURACY_CHANGED) {
             latestSensorValues[sample.type] = sample.displayValue()
@@ -4232,6 +4428,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             offMap -> "Step leaves the map · position held"
             else -> "Step recorded · fused position lost; request a fresh Wi-Fi fix"
         }
+        liveHealth.onStep(event.decision.acceptedForMovement)
         appState.realLiveStepCount = event.stateAfter.acceptedStepCount.toLong()
         appState.realLiveDistanceMetres = event.stateAfter.estimatedDistanceMetres
         appState.realRawPdrPosition = event.stateAfter.position.toUiOffset()

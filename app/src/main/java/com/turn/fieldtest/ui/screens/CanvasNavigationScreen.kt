@@ -107,6 +107,7 @@ import kotlin.math.sin
 /** "I'm here": re-seed the live position where you tap (also offered when the dot is off the map). */
 internal const val IM_HERE = "I'm here"
 internal const val IM_HERE_PROMPT = "Tap where you are standing"
+internal const val TRUE_POSITION_PROMPT = "Tap where you really are standing (this only measures the error; it does not move the dot)"
 internal const val OFF_MAP_NOTICE = "Off the map · dot held. Tap I'm here to set your position."
 
 /** Room types offered as search shortcuts (never "Other"); a type only appears when a place has it. */
@@ -276,7 +277,7 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
             state.realHeadingStatus = "Starting direction chosen · check the arrow before walking"
         }
     }
-    BackHandler(state.pickingStart || state.pickingHeading || state.pickingHere) { state.pickingStart = false; state.pickingHeading = false; state.pickingHere = false }
+    BackHandler(state.pickingStart || state.pickingHeading || state.pickingHere || state.pickingTruth) { state.pickingStart = false; state.pickingHeading = false; state.pickingHere = false; state.pickingTruth = false }
     if (details) {
         Dialog(onDismissRequest = { details = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             Surface(Modifier.fillMaxSize()) {
@@ -391,7 +392,7 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
         // planning keeps the open sheet's height, so moving the sheet never re-fits the camera.
         val cardHeight = with(density) { cardHeightPx.toDp() }
         val visibleCardHeight = with(density) { (cardHeightPx - (if (arrival == null) sheetDrag.coerceIn(0f, maxSheetDrag) else 0f)).coerceAtLeast(0f).toDp() }
-        val noticeShown = state.liveRunning && (state.pickingHere || state.liveOffMap || state.floorLinkNotice != null || state.viewingFloorId != null)
+        val noticeShown = state.liveRunning && (state.pickingHere || state.pickingTruth || state.liveOffMap || state.floorLinkNotice != null || state.viewingFloorId != null)
         val topInset = if (live) (if (floorBanner || connectorBanner != null || noticeShown) 168.dp else 104.dp) else if (state.pickingStart || state.pickingHeading) 76.dp else 124.dp
         val mapInsets = if (landscape) PaddingValues(start = cardWidth + 16.dp, top = topInset, end = 8.dp, bottom = 8.dp)
             else PaddingValues(top = topInset, bottom = (if (state.liveRunning) visibleCardHeight else cardHeight) + 8.dp,
@@ -403,11 +404,12 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
             focusDestination = !state.pickingStart && !state.pickingHeading,
             controlsPadding = if (landscape) PaddingValues(12.dp) else PaddingValues(end = 12.dp, bottom = visibleCardHeight + 16.dp),
             rotateToFit = true, roomLabels = true,
-            liveFollowView = true, holdCameraBearing = state.pickingHeading || state.pickingHere || sheet == "direction",
-            onDestinationTapped = if (state.pickingStart || state.pickingHeading || state.pickingHere) null else actions.onDestinationSelected,
+            liveFollowView = true, holdCameraBearing = state.pickingHeading || state.pickingHere || state.pickingTruth || sheet == "direction",
+            onDestinationTapped = if (state.pickingStart || state.pickingHeading || state.pickingHere || state.pickingTruth) null else actions.onDestinationSelected,
             onTap = { point, _ ->
                 when {
                     state.pickingHere && state.liveRunning -> { haptics.tick(); actions.onLiveHereTapped(point) }
+                    state.pickingTruth && state.liveRunning -> { haptics.tick(); actions.onTruthPointTapped(point) }
                     state.pickingStart && !state.sessionLocked -> selectStart(point, "Point on map")
                     state.pickingHeading -> {
                         val origin = if (state.liveRunning) state.realLivePosition else state.manualStartPoint
@@ -455,6 +457,7 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
                 if (viewing != null && tracking != null) LiveNoticeBanner(viewingFloorBannerText(
                     tracking.sessionFloors.firstOrNull { it.id == viewing }?.name ?: viewing, tracking.floorName), "Back") { actions.onLiveFloorViewed(tracking.floorId) }
                 else if (state.pickingHere && state.liveRunning) LiveNoticeBanner(IM_HERE_PROMPT, "Cancel") { state.pickingHere = false }
+                else if (state.pickingTruth && state.liveRunning) LiveNoticeBanner(TRUE_POSITION_PROMPT, "Cancel") { state.pickingTruth = false }
                 else if (presence != null) PresenceBanner(presence, state.outOfBuilding, state.presenceRetry, actions.onPresenceRetry, actions.onRealLiveRelocalizationRequested)
                 else if (state.liveOffMap && state.liveRunning) LiveNoticeBanner(OFF_MAP_NOTICE, IM_HERE) { state.pickingHere = true }
                 else if (floorBanner && tracking != null) LiveFloorBanner(tracking, actions.onRealLiveRelocalizationRequested)
@@ -539,6 +542,7 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
                 else if (live) LiveCard(state, selectedName, confidence, age, busy, onDirection = { sheet = "direction" },
                     onDestination = { openDestinations() }, onStop = actions.onRealLiveToggled,
                     onImHere = { state.pickingHere = true; sheetSnap = SheetSnap.PEEK },
+                    onMarkTruth = { state.pickingHere = false; state.pickingTruth = true; sheetSnap = SheetSnap.PEEK },
                     onMarker = actions.onRawMarker, onFloorPicked = actions.onLiveFloorPicked, now = now,
                     onFloorViewed = actions.onLiveFloorViewed, onPromptFloor = actions.onFloorPromptAnswered,
                     onPromptSame = actions.onFloorPromptSameFloor, onHold = actions.onFloorHoldMarker)
@@ -802,7 +806,7 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
 @Composable
 @OptIn(ExperimentalLayoutApi::class)
 private fun LiveCard(state: TurnAppState, destination: String?, confidence: String, age: Long?, busy: Boolean,
-    onDirection: () -> Unit, onDestination: () -> Unit, onStop: () -> Unit, onImHere: () -> Unit, onMarker: (String) -> Unit = {}, onFloorPicked: (String) -> Unit = {},
+    onDirection: () -> Unit, onDestination: () -> Unit, onStop: () -> Unit, onImHere: () -> Unit, onMarkTruth: () -> Unit = {}, onMarker: (String) -> Unit = {}, onFloorPicked: (String) -> Unit = {},
     now: Long = System.currentTimeMillis(), onFloorViewed: (String) -> Unit = {}, onPromptFloor: (String) -> Unit = {},
     onPromptSame: () -> Unit = {}, onHold: (com.turn.fieldtest.core.ConnectorKind, Boolean) -> Unit = { _, _ -> }) {
     val (pill, pillColor) = when {
@@ -865,7 +869,17 @@ private fun LiveCard(state: TurnAppState, destination: String?, confidence: Stri
         TextButton(onClick = onImHere, enabled = state.liveRunning && !state.liveStarting, contentPadding = PaddingValues(0.dp)) {
             Icon(Icons.Outlined.TouchApp, null); Spacer(Modifier.width(6.dp)); Text(IM_HERE)
         }
+        // Test tool: says where you really are, to measure the error (nothing moves).
+        TextButton(onClick = onMarkTruth, enabled = state.liveRunning && !state.liveStarting, contentPadding = PaddingValues(0.dp)) {
+            Icon(Icons.Outlined.MyLocation, null); Spacer(Modifier.width(6.dp)); Text("Mark true position")
+        }
     }
+    if (state.realTestSamples.isNotEmpty()) {
+        val truth = com.turn.fieldtest.data.repository.TruthSummary.of(state.realTestSamples.toList())
+        Text("True-position checks: ${truth.count} · mean error ${truth.meanErrorMetres?.let { "%.1f m".format(it) } ?: "-"}",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    if (state.realEvaluationStatus.startsWith("Capture rejected")) Text(state.realEvaluationStatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
     if (state.rawRecording) LiveMarkerStrip(state, onMarker, onHold)
     if (!state.realLiveInitialized || state.realWifiIssue != null || state.liveCloseFailed)
         Text(state.realWifiIssue ?: state.realLiveStatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
