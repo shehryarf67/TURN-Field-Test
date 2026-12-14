@@ -40,4 +40,20 @@ class RawSensorRecorderQueueTest {
         assertEquals("disk full", error?.message)
         assertEquals(0L, recorder.rows, "rows that never reached the file are not counted")
     }
+
+    @Test fun flushWaitsForEveryRowQueuedBeforeIt() = kotlinx.coroutines.runBlocking {
+        val seen = StringBuilder()
+        val flushed = java.util.concurrent.atomic.AtomicInteger()
+        val out = object : java.io.Writer() {
+            override fun write(cbuf: CharArray, off: Int, len: Int) { seen.append(cbuf, off, len) }
+            override fun flush() { flushed.incrementAndGet() }
+            override fun close() {}
+        }
+        val recorder = RawSensorRecorder(out, flushEvery = 100_000)
+        repeat(1_000) { recorder.marker("row $it", it.toLong()) }
+        recorder.flush()
+        assertEquals(1_001, seen.toString().trim().lines().size, "header plus every row is already written when flush returns")
+        assertEquals(true, flushed.get() >= 1)
+        recorder.close()
+    }
 }

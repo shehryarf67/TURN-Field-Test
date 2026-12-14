@@ -272,6 +272,9 @@ interface PositioningDao {
     suspend fun upsertEstimate(estimate: PositionEstimateEntity)
 
     @Query("SELECT * FROM position_estimates WHERE positioningSessionId = :sessionId ORDER BY sequence, method")
+    suspend fun estimatesForSession(sessionId: String): List<PositionEstimateEntity>
+
+    @Query("SELECT * FROM position_estimates WHERE positioningSessionId = :sessionId ORDER BY sequence, method")
     fun observeEstimates(sessionId: String): Flow<List<PositionEstimateEntity>>
 
     @Query("SELECT * FROM position_estimates WHERE positioningSessionId = :sessionId AND method = :method ORDER BY sequence DESC LIMIT 1")

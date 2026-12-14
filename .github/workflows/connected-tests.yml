@@ -2,6 +2,7 @@ name: On-phone tests (emulator)
 
 # Runs the instrumented tests (Room migrations, mapper workflow, persistence) on an Android emulator.
 # Separate from android.yml on purpose: it is slow, never blocks a merge, and never touches the APK publish job.
+# A failure shows as a red run (no continue-on-error) so a broken on-phone test is visible.
 on:
   push:
     branches: [main]
@@ -18,7 +19,6 @@ jobs:
   connected:
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4

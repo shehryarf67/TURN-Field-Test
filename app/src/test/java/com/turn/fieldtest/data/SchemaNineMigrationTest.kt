@@ -38,7 +38,7 @@ class SchemaNineMigrationTest {
 
     @Test
     fun schemaNineOnlyAddsTheNullableElevationUncertainty() {
-        assertEquals(9, TurnDatabase.SCHEMA_VERSION)
+        assertTrue(TurnDatabase.SCHEMA_VERSION >= 9)
         val eight = entities(8); val nine = entities(9)
         assertEquals(eight.keys, nine.keys, "no table added or removed")
         eight.keys.filter { it != "floors" && it != "venues" }.forEach { table -> assertEquals(eight.getValue(table), nine.getValue(table), "$table is unchanged") }
@@ -68,7 +68,7 @@ class SchemaNineMigrationTest {
         assertTrue(statements.none { it.contains("NOT NULL") || it.contains("DROP") || it.contains("UPDATE") })
         assertEquals(8, TurnDatabaseMigrations.FROM_8_TO_9.startVersion)
         assertEquals(9, TurnDatabaseMigrations.FROM_8_TO_9.endVersion)
-        assertTrue(TurnDatabaseMigrations.ALL.last() === TurnDatabaseMigrations.FROM_8_TO_9)
+        assertTrue(TurnDatabaseMigrations.FROM_8_TO_9 in TurnDatabaseMigrations.ALL)
     }
 
     @Test

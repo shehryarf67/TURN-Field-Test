@@ -36,7 +36,9 @@ class RawSensorRecorder(
 
     @Volatile private var closed = false
     @Volatile private var failure: IOException? = null
-    private val queue = Channel<String>(Channel.UNLIMITED)
+    /** Rows (String) and flush requests, in order: a flush is answered only after every row queued before it was written. */
+    private val queue = Channel<Any>(Channel.UNLIMITED)
+    private class FlushRequest { val done = kotlinx.coroutines.CompletableDeferred<Unit>() }
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
 
     init { out.write(HEADER) }
@@ -44,7 +46,13 @@ class RawSensorRecorder(
     private val writer = scope.launch {
         var written = 0L
         try {
-            for (line in queue) {
+            for (item in queue) {
+                if (item is FlushRequest) {
+                    try { out.flush() } catch (error: IOException) { failure = failure ?: error }
+                    item.done.complete(Unit)
+                    continue
+                }
+                val line = item as String
                 if (failure != null) continue
                 try {
                     out.write(line)
@@ -83,6 +91,13 @@ class RawSensorRecorder(
         if (closed) return
         failure?.let { throw it }
         queue.trySend("$source,$kind,$sensorTime,$epochMillis,$accuracy,$values\n")
+    }
+
+    /** Waits until every row queued so far is on disk (the file stays open), so a copy of the file is complete up to now. */
+    suspend fun flush() {
+        if (closed) return
+        val request = FlushRequest()
+        if (queue.trySend(request).isSuccess) request.done.await()
     }
 
     /** Blocking close for callers that cannot suspend; the VM uses [closeSuspending] so the main thread never waits on disk. */

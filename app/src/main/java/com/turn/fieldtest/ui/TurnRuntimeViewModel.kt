@@ -296,6 +296,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                 "matchDistance" to (appState.realWifiMatchDistance?.let(::JsonPrimitive) ?: kotlinx.serialization.json.JsonNull),
                 "candidateDetails" to JsonArray(appState.realWifiNeighbourDetails.map(::JsonPrimitive)),
                 "evidenceStatus" to JsonPrimitive(appState.realWifiEvidenceStatus),
+                "headingDegrees" to (appState.realLiveHeadingDegrees.takeIf { it.isFinite() }?.let(::JsonPrimitive) ?: kotlinx.serialization.json.JsonNull),
                 "usableFixEpochMillis" to (appState.realWifiFixEpochMillis?.let(::JsonPrimitive) ?: kotlinx.serialization.json.JsonNull),
             )).toString(),
             mapConstraintEventsJson = JsonObject(mapOf("rejectedParticleMoves" to JsonPrimitive(appState.realLiveMapRejectedCount))).toString(),
@@ -450,61 +451,69 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
 
     fun stopReplay() { replayJob?.cancel() }
 
+    /** The settings that shape a walk, as name to value, for the session record and the session zip. */
+    private fun sessionSettings(): List<Pair<String, String>> = listOf(
+        "floorSources" to appState.floorSources.describe(),
+        "floorTrackingEnabled" to appState.floorTrackingEnabled.toString(),
+        "useUncheckedFloorLinks" to appState.useUncheckedFloorLinks.toString(),
+        "stepFreeRouting" to appState.stepFreeRouting.toString(),
+        "magneticCorrectionsEnabled" to appState.magneticCorrectionsEnabled.toString(),
+        "allowTrackingOutsideBuilding" to appState.allowTrackingOutsideBuilding.toString(),
+        "deviceOffsetNormalization" to appState.deviceOffsetNormalization.toString(),
+        "particleCount" to appState.particleCount.toString(),
+        "strideMetres" to appState.strideMetres.toString(),
+        "knnK" to appState.knnK.toString(),
+        "missingRssi" to appState.missingRssi.toString(),
+    )
+
+    private fun sessionSettingsJson(): String =
+        JsonObject(sessionSettings().associate { (k, v) -> k to JsonPrimitive(v) }).toString()
+
     /**
      * "Share this session": one zip with the build and phone, the settings, the latest raw recording, the floor-change
-     * log of the last walk and its true-position checks, written through the document picker's Uri.
+     * log, the position track of the last walk and its true-position checks, written through the document picker's Uri.
      */
     fun saveSessionBundle(uri: android.net.Uri) {
         if (appState.sessionSharing) return
         appState.sessionSharing = true
         appState.sessionShareStatus = "Saving the session zip…"
-        val recording = rawRecordingFileFor(null)
         val sessionId = lastLiveSessionId
         val samples = appState.realTestSamples.toList()
         val now = System.currentTimeMillis()
         val truth = com.turn.fieldtest.data.repository.TruthSummary.of(samples)
-        val info = buildString {
-            appendLine("TURN session bundle")
-            appendLine("Created: ${java.util.Date(now)}")
-            appendLine("Build: ${com.turn.fieldtest.BuildInfo.label}")
-            appendLine("Phone: ${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
-            appendLine("Last walk session: ${sessionId ?: "none since TURN started"}")
-            appendLine("Building: ${appState.venueName} · floor ${appState.floorName}")
-            appendLine("Raw recording: ${recording?.name ?: "none saved yet (start a recording before the walk next time)"}")
-            appendLine("True-position checks: ${truth.count} · mean error ${truth.meanErrorMetres?.let { "%.2f m".format(java.util.Locale.ROOT, it) } ?: "-"} · floor matched ${truth.floorMatchShare?.let { "${(it * 100).toInt()}%" } ?: "-"}")
-            appState.liveHealth?.let { appendLine("Health: ${it.scansPerMinute?.let { r -> "%.1f".format(java.util.Locale.ROOT, r) } ?: "-"} scans/min, ${it.freshScans} fresh, ${it.staleScans} stale, step acceptance ${it.stepAcceptance?.let { s -> "${(s * 100).toInt()}%" } ?: "-"}") }
-        }
-        val settings = buildString {
-            appendLine("floorSources=${appState.floorSources.describe()}")
-            appendLine("floorTrackingEnabled=${appState.floorTrackingEnabled}")
-            appendLine("useUncheckedFloorLinks=${appState.useUncheckedFloorLinks}")
-            appendLine("stepFreeRouting=${appState.stepFreeRouting}")
-            appendLine("magneticCorrectionsEnabled=${appState.magneticCorrectionsEnabled}")
-            appendLine("allowTrackingOutsideBuilding=${appState.allowTrackingOutsideBuilding}")
-            appendLine("deviceOffsetNormalization=${appState.deviceOffsetNormalization}")
-            appendLine("particleCount=${appState.particleCount}")
-            appendLine("strideMetres=${appState.strideMetres}")
-        }
-        fun csv(value: String) = "\"" + value.replace("\"", "\"\"") + "\""
         viewModelScope.launch {
             appState.sessionShareStatus = runCatching {
+                // The recording must be complete on disk before it is copied: finish a close that is still running, or
+                // flush a recording that is still going (its file then holds every row up to this moment).
+                val running = rawRecorder
+                val recording = if (running != null) { running.flush(); activeRawFile } else { rawCloseJob?.join(); rawRecordingFileFor(null) }
+                val info = buildString {
+                    appendLine("TURN session bundle")
+                    appendLine("Created: ${java.util.Date(now)}")
+                    appendLine("Build: ${com.turn.fieldtest.BuildInfo.label}")
+                    appendLine("Phone: ${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+                    appendLine("Last walk session: ${sessionId ?: "none since TURN started"}")
+                    appendLine("Building: ${appState.venueName} · floor ${appState.floorName}")
+                    appendLine("Raw recording: ${recording?.name ?: "none saved yet (start a recording before the walk next time)"}${if (running != null) " (still recording: rows up to now)" else ""}")
+                    appendLine("True-position checks: ${truth.count} · mean error ${truth.meanErrorMetres?.let { "%.2f m".format(java.util.Locale.ROOT, it) } ?: "-"} · floor matched ${truth.floorMatchShare?.let { "${(it * 100).toInt()}%" } ?: "-"}")
+                    appState.liveHealth?.let { appendLine("Health: ${it.scansPerMinute?.let { r -> "%.1f".format(java.util.Locale.ROOT, r) } ?: "-"} scans/min, ${it.freshScans} fresh, ${it.staleScans} stale, step acceptance ${it.stepAcceptance?.let { s -> "${(s * 100).toInt()}%" } ?: "-"}") }
+                }
+                val settings = sessionSettings().joinToString("") { (k, v) -> "$k=$v\n" }
                 val events = sessionId?.let { app.database.floorTransitionEventDao().forSession(it) }.orEmpty()
+                val estimates = sessionId?.let { app.database.positioningDao().estimatesForSession(it) }.orEmpty()
+                val csv = com.turn.fieldtest.platform.storage.SessionCsv
                 val eventsCsv = buildString {
                     appendLine("sequence,time_epoch_ms,type,from_floor,to_floor,link,moved_share,height_delta_m,barometer,detail")
                     events.forEach { e -> appendLine(listOf(e.sequence, e.timestampEpochMillis, e.type, e.fromFloorId ?: "", e.toFloorId ?: "", e.linkId ?: "",
-                        e.movedShare ?: "", e.heightDeltaMetres ?: "", e.barometerHealth, csv(e.detail)).joinToString(",")) }
-                }
-                val truthCsv = buildString {
-                    appendLine("time_epoch_ms,true_floor,true_x,true_y,fused_error_m,fused_floor_correct,wifi_error_m,raw_pdr_error_m,steps")
-                    samples.forEach { s -> appendLine(listOf(s.timestampEpochMillis, s.trueFloorId, s.trueXMetres, s.trueYMetres, s.fusedHorizontalErrorMetres ?: "",
-                        s.fusedFloorCorrect ?: "", s.wifiOnlyHorizontalErrorMetres ?: "", s.rawPdrHorizontalErrorMetres ?: "", s.stepCount).joinToString(",")) }
+                        e.movedShare ?: "", e.heightDeltaMetres ?: "", e.barometerHealth, csv.field(e.detail)).joinToString(",")) }
                 }
                 val bundle = com.turn.fieldtest.platform.storage.SessionBundle(
-                    listOf("info.txt" to info, "settings.txt" to settings, "floor-events.csv" to eventsCsv, "true-positions.csv" to truthCsv),
+                    listOf("info.txt" to info, "settings.txt" to settings, "floor-events.csv" to eventsCsv,
+                        "true-positions.csv" to csv.truePositions(samples), "track.csv" to csv.track(estimates)),
                     listOfNotNull(recording?.let { "recording.csv" to it }))
                 when (val result = app.safTransferService.export(uri, bundle, com.turn.fieldtest.platform.storage.SessionBundleCodec)) {
                     is com.turn.fieldtest.platform.storage.TransferResult.Success ->
-                        "Saved the session zip (${events.size} floor events, ${samples.size} true-position checks${if (recording == null) ", no recording" else ""})"
+                        "Saved the session zip (${events.size} floor events, ${estimates.size} track points, ${samples.size} true-position checks${if (recording == null) ", no recording" else ""})"
                     is com.turn.fieldtest.platform.storage.TransferResult.Failure -> "Could not save the session zip: ${result.message}"
                 }
             }.getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it; "Could not save the session zip: ${it.message}" }
@@ -1475,6 +1484,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         appState.rawRecordingStatus = "Recording to ${file.name} · navigation can run at the same time"
         recordRaw { rawRecorder?.marker("Build: ${com.turn.fieldtest.BuildInfo.label}", now) }
         recordRaw { rawRecorder?.marker("Floor sources: ${appState.floorSources.describe()}", now) }
+        startBatteryNotes()
         if (missingMotionPermissions().isNotEmpty()) {
             recordRaw { rawRecorder?.marker("No Physical activity permission: no step events", now) }
             // Say so where the tester looks, not only in the CSV.
@@ -1511,6 +1521,27 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    private var rawBatteryJob: kotlinx.coroutines.Job? = null
+
+    /** While a recording runs: one BATTERY row now and then one every minute (level, temperature, charging). */
+    private fun startBatteryNotes() {
+        rawBatteryJob?.cancel()
+        rawBatteryJob = viewModelScope.launch {
+            while (isActive && rawRecorder != null) {
+                val intent = runCatching {
+                    app.registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
+                }.getOrNull()
+                if (intent != null) {
+                    val text = com.turn.fieldtest.platform.sensors.BatteryMarker.text(
+                        intent.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1), intent.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, -1),
+                        intent.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE), intent.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0))
+                    rawRecorder?.let { r -> recordRaw { r.marker(text, System.currentTimeMillis()) } }
+                }
+                delay(com.turn.fieldtest.platform.sensors.BatteryMarker.INTERVAL_MILLIS)
+            }
+        }
+    }
+
     /** True while a stopped recording is still being flushed and closed off the main thread. */
     @Volatile private var rawClosing = false
     private var rawCloseJob: kotlinx.coroutines.Job? = null
@@ -1529,6 +1560,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         appState.rawMarkerFeedback = null
         appState.rawRecordingStatus = "Saving the recording…"
         rawClosing = true
+        rawBatteryJob?.cancel()
         rawCloseJob = viewModelScope.launch {
             val failure = withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
                 runCatching { recorder.closeSuspending() }.exceptionOrNull()
@@ -2356,6 +2388,10 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                     dataMode = DataMode.REAL_DEVICE.name,
                     particleCount = appState.particleCount,
                     startedAtEpochMillis = now,
+                    appVersion = com.turn.fieldtest.BuildInfo.appVersion,
+                    gitSha = com.turn.fieldtest.BuildConfig.GIT_SHA,
+                    deviceModel = "${Build.MANUFACTURER} ${Build.MODEL}",
+                    settingsJson = sessionSettingsJson(),
                 )
                 app.database.withTransaction {
                     repositories.positioning.saveSensorSession(sensorSession)
@@ -2527,7 +2563,15 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
 
     private suspend fun requestRealScan(source: String) {
         if (replaying) return // a replay feeds its own recorded scans; never ask Android for real ones meanwhile
-        when (val result = wifiScanner.requestScan()) {
+        val result = wifiScanner.requestScan()
+        // Every request is noted in a running recording, so a missing scan can be traced to Android's throttle or to TURN.
+        rawRecorder?.let { recorder ->
+            val throttled = (result as? WifiScanRequestResult.Rejected)?.issue.let {
+                it == WifiScanIssue.CLIENT_RATE_LIMITED || it == WifiScanIssue.REQUEST_REJECTED_OR_THROTTLED }
+            val next = wifiScanner.state.value.nextPermittedRequestAtEpochMillis
+            recordRaw { recorder.marker("SCAN_REQ source=${source.replace(' ', '_')} accepted=${result is WifiScanRequestResult.Accepted} throttled=$throttled nextPermitted=${next ?: "none"}", System.currentTimeMillis()) }
+        }
+        when (result) {
             is WifiScanRequestResult.Accepted -> {
                 appState.realWifiRequestAccepted = true
                 if (activeSurvey != null) appState.surveyRuntimeStatus = "$source request accepted; waiting for Android's result broadcast"

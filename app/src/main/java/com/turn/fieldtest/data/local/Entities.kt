@@ -375,6 +375,11 @@ data class PositioningSessionEntity(
     val startedAtEpochMillis: Long,
     val endedAtEpochMillis: Long? = null,
     val failureReason: String? = null,
+    /** Schema 10: which build and phone made the session, and the settings it ran with (null on older sessions). */
+    val appVersion: String? = null,
+    val gitSha: String? = null,
+    val deviceModel: String? = null,
+    val settingsJson: String? = null,
 )
 
 @Entity(
