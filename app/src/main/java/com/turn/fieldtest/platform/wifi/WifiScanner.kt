@@ -131,7 +131,12 @@ class AndroidWifiScanner(
     private val mutableState = MutableStateFlow(WifiScannerState())
     private var receiverRegistered = false
     private var lastNewestTimestampMicros: Long? = null
+    /** Accepted request times on the monotonic clock (elapsed millis): a wall-clock change must not stretch or skip the throttle. */
     private val acceptedRequests = ArrayDeque<Long>()
+    /** The pacing deadline on the same monotonic clock; the state exposes it as epoch time for display and waiting. */
+    @Volatile private var nextPermittedElapsed: Long? = null
+
+    private fun elapsedToEpoch(elapsedMillis: Long): Long = clock.epochMillis() + (elapsedMillis - clock.elapsedRealtimeMillis())
     @Volatile private var fastPacing = false
 
     override fun setFastPacing(enabled: Boolean) { fastPacing = enabled }
@@ -147,10 +152,11 @@ class AndroidWifiScanner(
 
     override fun allowBurst(): Boolean {
         val history = synchronized(acceptedRequests) { acceptedRequests.toList() }
-        val current = mutableState.value.nextPermittedRequestAtEpochMillis ?: return true
+        val current = nextPermittedElapsed ?: return true
         val burst = throttlePolicy.burstPermittedEpochMillis(history, readThrottleSetting()) ?: return true
         if (burst >= current) return false
-        mutableState.value = mutableState.value.copy(nextPermittedRequestAtEpochMillis = burst)
+        nextPermittedElapsed = burst
+        mutableState.value = mutableState.value.copy(nextPermittedRequestAtEpochMillis = elapsedToEpoch(burst))
         return true
     }
 
@@ -211,8 +217,9 @@ class AndroidWifiScanner(
         val now = clock.epochMillis()
         val preflightIssue = preflightIssue()
         if (preflightIssue != null) return reject(preflightIssue, now)
-        val nextPermitted = mutableState.value.nextPermittedRequestAtEpochMillis
-        if (nextPermitted != null && now < nextPermitted) {
+        val nowElapsed = clock.elapsedRealtimeMillis()
+        val nextPermitted = nextPermittedElapsed
+        if (nextPermitted != null && nowElapsed < nextPermitted) {
             return reject(WifiScanIssue.CLIENT_RATE_LIMITED, now)
         }
 
@@ -230,15 +237,17 @@ class AndroidWifiScanner(
             return reject(WifiScanIssue.HARDWARE_OR_API_FAILURE, now)
         }
 
+        val nextElapsed = throttlePolicy.nextPermittedEpochMillis(nowElapsed,
+            synchronized(acceptedRequests) { acceptedRequests.toList() }, readThrottleSetting(), fastPacing, urgentPacing)
+        nextPermittedElapsed = nextElapsed
         mutableState.value = mutableState.value.copy(
             requestInFlight = accepted,
             lastRequestAccepted = accepted,
             lastIssue = if (accepted) null else WifiScanIssue.REQUEST_REJECTED_OR_THROTTLED,
             scanThrottlingEnabled = readThrottleSetting(),
-            nextPermittedRequestAtEpochMillis = throttlePolicy.nextPermittedEpochMillis(now,
-                synchronized(acceptedRequests) { acceptedRequests.toList() }, readThrottleSetting(), fastPacing, urgentPacing),
+            nextPermittedRequestAtEpochMillis = now + (nextElapsed - nowElapsed),
         )
-        if (accepted) synchronized(acceptedRequests) { acceptedRequests.addLast(now); while (acceptedRequests.size > 8) acceptedRequests.removeFirst() }
+        if (accepted) synchronized(acceptedRequests) { acceptedRequests.addLast(nowElapsed); while (acceptedRequests.size > 8) acceptedRequests.removeFirst() }
         return if (accepted) {
             WifiScanRequestResult.Accepted(now)
         } else {

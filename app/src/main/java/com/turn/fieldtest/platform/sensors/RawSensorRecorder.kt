@@ -31,7 +31,7 @@ class RawSensorRecorder(
 ) : Closeable {
     private val rowCount = AtomicLong()
 
-    /** Rows queued so far (written by the time [close] returns). */
+    /** Rows actually written to the file so far (all queued rows once [close] returns). */
     val rows: Long get() = rowCount.get()
 
     @Volatile private var closed = false
@@ -48,6 +48,7 @@ class RawSensorRecorder(
                 if (failure != null) continue
                 try {
                     out.write(line)
+                    rowCount.incrementAndGet()
                     if (++written % flushEvery == 0L) out.flush()
                 } catch (error: IOException) {
                     failure = error
@@ -81,16 +82,24 @@ class RawSensorRecorder(
     private fun row(source: String, kind: String, sensorTime: String, epochMillis: Long, accuracy: String, values: String) {
         if (closed) return
         failure?.let { throw it }
-        if (queue.trySend("$source,$kind,$sensorTime,$epochMillis,$accuracy,$values\n").isSuccess) rowCount.incrementAndGet()
+        queue.trySend("$source,$kind,$sensorTime,$epochMillis,$accuracy,$values\n")
     }
 
-    override fun close() {
+    /** Blocking close for callers that cannot suspend; the VM uses [closeSuspending] so the main thread never waits on disk. */
+    override fun close() = runBlocking { closeSuspending() }
+
+    /**
+     * Writes everything still queued, flushes and closes the file. Rethrows the first write failure (after the file is
+     * closed), so the caller can report the recording as interrupted instead of silently saving a truncated file.
+     */
+    suspend fun closeSuspending() {
         if (closed) return
         closed = true
         queue.close()
-        runBlocking { writer.join() }
+        writer.join()
         scope.cancel()
         try { out.flush() } finally { out.close() }
+        failure?.let { throw it }
     }
 
     companion object {

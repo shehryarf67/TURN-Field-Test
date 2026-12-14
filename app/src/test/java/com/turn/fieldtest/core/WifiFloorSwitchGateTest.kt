@@ -19,7 +19,8 @@ class WifiFloorSwitchGateTest {
 
     private fun cloudAt(x: Double) = ParticleFilter(map, ParticleFilterConfig(particleCount = 200), 3L, topology)
         .apply { initialize(AbsoluteFix(MetricPoint(x, 5.0), "F3", AbsoluteFixSource.MANUAL), 0.3) }
-    private fun vote() = WifiFloorEvidence("F4", mapOf("F4" to 5.0), 0.95, true, 0.8)
+    /** Default 0.8: clear, but below the 0.9 that lets two scans switch the floor without a cue. */
+    private fun vote(share: Double = 0.8) = WifiFloorEvidence("F4", mapOf("F4" to 5.0), share, true, 0.8)
     private fun coordinator() = FloorTrackingCoordinator(topology, barometerPresent = false, startFloorId = "F3")
 
     @Test fun twoClearScansFarFromAnyLinkDoNotSwitch() {
@@ -48,5 +49,26 @@ class WifiFloorSwitchGateTest {
         val filter = cloudAt(25.0); val c = coordinator()
         assertNull(c.onWifiFloorEvidence(vote(), filter, 10 * s))
         assertNull(c.onWifiFloorEvidence(vote(), filter, 20 * s))
+    }
+
+    @Test fun twoVeryStrongScansSwitchEvenFarFromAnyLinkWithNoCue() {
+        val filter = cloudAt(80.0); val c = coordinator()
+        assertNull(c.onWifiFloorEvidence(vote(0.95), filter, 10 * s))
+        assertTrue(assertNotNull(c.onWifiFloorEvidence(vote(0.95), filter, 20 * s)).accepted)
+        assertEquals("F4", assertNotNull(filter.summary()).floorId)
+    }
+
+    @Test fun twoScansJustBelowTheStrongShareStillNeedACue() {
+        val filter = cloudAt(80.0); val c = coordinator()
+        assertNull(c.onWifiFloorEvidence(vote(0.89), filter, 10 * s))
+        assertNull(c.onWifiFloorEvidence(vote(0.95), filter, 20 * s))
+    }
+
+    @Test fun aSkippedScanBreaksTheAgreeingRun() {
+        val filter = cloudAt(80.0); val c = coordinator()
+        assertNull(c.onWifiFloorEvidence(vote(0.95), filter, 10 * s))
+        c.onWifiScanSkipped()
+        assertNull(c.onWifiFloorEvidence(vote(0.95), filter, 20 * s), "one strong scan after a skipped one is not two in a row")
+        assertEquals("F3", assertNotNull(filter.summary()).floorId)
     }
 }

@@ -38,7 +38,7 @@ internal fun WalkHealthCard(state: TurnAppState) {
             if (health == null) {
                 Text("Nothing yet", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
-                LabelValue("Wi-Fi scans per minute", "%.1f (%d fresh, %d old)".format(Locale.ROOT, health.scansPerMinute, health.freshScans, health.staleScans))
+                LabelValue("Wi-Fi scans per minute", (health.scansPerMinute?.let { "%.1f".format(Locale.ROOT, it) } ?: "measuring…") + " (${health.freshScans} fresh, ${health.staleScans} old)")
                 LabelValue("Wi-Fi networks matched", health.meanMatchedAccessPoints?.let { "%.1f on average".format(Locale.ROOT, it) } ?: "-")
                 LabelValue("How well Wi-Fi matches (lower is better)", health.meanMatchDistanceDb?.let { "%.1f dB".format(Locale.ROOT, it) } ?: "-")
                 LabelValue("Steps that moved you", health.stepAcceptance?.let { "${(it * 100).toInt()}% of ${health.stepsSeen}" } ?: "-")

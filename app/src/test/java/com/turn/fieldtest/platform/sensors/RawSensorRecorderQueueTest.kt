@@ -9,8 +9,8 @@ class RawSensorRecorderQueueTest {
         val out = StringWriter()
         val recorder = RawSensorRecorder(out, flushEvery = 7)
         repeat(20_000) { recorder.marker("row $it", it.toLong()) }
-        assertEquals(20_000L, recorder.rows)
         recorder.close()
+        assertEquals(20_000L, recorder.rows, "rows are counted as they are written")
         val lines = out.toString().trim().lines()
         assertEquals(RawSensorRecorder.HEADER.trim(), lines[0])
         assertEquals(20_001, lines.size)
@@ -25,5 +25,19 @@ class RawSensorRecorderQueueTest {
         recorder.marker("b", 2L)
         assertEquals(2, out.toString().trim().lines().size)
         assertEquals(1L, recorder.rows)
+    }
+
+    @Test fun aWriteFailureIsRethrownOnCloseAndOnlyWrittenRowsAreCounted() {
+        val broken = object : java.io.Writer() {
+            var calls = 0
+            override fun write(cbuf: CharArray, off: Int, len: Int) { if (calls++ >= 1) throw java.io.IOException("disk full") }
+            override fun flush() {}
+            override fun close() {}
+        }
+        val recorder = RawSensorRecorder(broken)
+        repeat(5) { recorder.marker("row $it", it.toLong()) }
+        val error = runCatching { recorder.close() }.exceptionOrNull()
+        assertEquals("disk full", error?.message)
+        assertEquals(0L, recorder.rows, "rows that never reached the file are not counted")
     }
 }

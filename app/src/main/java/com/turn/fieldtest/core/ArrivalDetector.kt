@@ -21,6 +21,9 @@ class ArrivalDetector {
     private var arrived = false
     private var firstQualifyingMillis: Long? = null
 
+    /** True once a first qualifying estimate was seen and arrival is not yet confirmed: the 1 Hz tick may then confirm it. */
+    val hasPendingHit: Boolean get() = !arrived && firstQualifyingMillis != null
+
     fun reset() { arrived = false; firstQualifyingMillis = null }
 
     fun update(input: ArrivalInput): ArrivalState {

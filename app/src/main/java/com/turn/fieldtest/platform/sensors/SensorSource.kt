@@ -124,6 +124,7 @@ class AndroidSensorSource(
     private val displays = context.applicationContext.getSystemService(DisplayManager::class.java)
     // Sensor callbacks arrive on their own thread, so a slow main thread never delays reading or queueing them.
     private var sensorThread: android.os.HandlerThread? = null
+    @Volatile private var startedAtNanos = Long.MIN_VALUE
     @Volatile private var cachedDisplayRotation: Int =
         displays.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
     private val displayListener = object : DisplayManager.DisplayListener {
@@ -153,6 +154,8 @@ class AndroidSensorSource(
 
     override fun start() {
         if (mutableState.value.running) return
+        // Events stamped before this moment belong to an earlier session (queued on the old thread) and are dropped.
+        startedAtNanos = clock.elapsedRealtimeNanos()
         val selectedStep = selectedStepSource()
         val thread = android.os.HandlerThread("turn-sensors").also { it.start() }
         sensorThread = thread
@@ -188,7 +191,7 @@ class AndroidSensorSource(
     override fun stop() {
         sensorManager.unregisterListener(this)
         runCatching { displays.unregisterDisplayListener(displayListener) }
-        sensorThread?.quitSafely()
+        sensorThread?.quit() // after unregistering: drop whatever is still queued instead of delivering it later
         sensorThread = null
         registeredTypes.clear()
         pendingSamples.clear()
@@ -196,6 +199,7 @@ class AndroidSensorSource(
     }
 
     override fun onSensorChanged(event: SensorEvent) {
+        if (event.timestamp < startedAtNanos) return
         val mapped = event.sensor.type.toTurnSensorAndKind() ?: return
         pendingSamples.offer(
             SensorSample(

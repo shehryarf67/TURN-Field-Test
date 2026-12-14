@@ -242,7 +242,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
     /** Numbers and holds coordinator events until the session row exists (CONFIG is emitted before it is saved). */
     private val floorEventLog = com.turn.fieldtest.data.repository.FloorEventLog()
 
-    fun captureCheckpoint(input: CheckpointInput) {
+    fun captureCheckpoint(input: CheckpointInput, onSaved: (() -> Unit)? = null) {
         val context = appState.activeProject ?: return
         val session = activePositioningSession ?: return
         if (appState.mode != DataMode.REAL_DEVICE || !appState.liveRunning || appState.realEvaluationBusy) return
@@ -304,7 +304,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         appState.realEvaluationBusy = true
         viewModelScope.launch {
             try {
-                app.database.withTransaction {
+                val saved = app.database.withTransaction {
                     val existing = repositories.evaluation.observeCheckpoints(context.venueId).first().firstOrNull { it.checkpointCode == input.code }
                     require(existing == null || (existing.floorId == trueFloorId && existing.xMetres == input.x && existing.yMetres == input.y)) {
                         "Checkpoint code already belongs to a different coordinate"
@@ -320,10 +320,11 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                         appVersion = com.turn.fieldtest.BuildInfo.appVersion, startedAtEpochMillis = now,
                     ))
                     if (existing == null) repositories.evaluation.saveCheckpoint(TestCheckpointEntity(
-                        checkpointId, context.venueId, trueFloorId, input.code, input.x, input.y))
-                    repositories.evaluation.saveSample(sample.copy(checkpointId = existing?.id ?: checkpointId))
+                        checkpointId, context.venueId, trueFloorId, input.code, input.x, input.y, enabled = !input.auto))
+                    sample.copy(checkpointId = existing?.id ?: checkpointId).also { repositories.evaluation.saveSample(it) }
                 }
-                appState.realTestSamples.add(sample)
+                appState.realTestSamples.add(saved)
+                onSaved?.invoke()
                 appState.realEvaluationStatus = "Saved ${input.code}: ${appState.realTestSamples.size} independent capture(s) this session"
             } catch (error: Exception) {
                 appState.realEvaluationStatus = "Capture rejected: ${error.message}"
@@ -343,16 +344,17 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         if (!appState.liveRunning || activePositioningSession == null) return
         val floorId = appState.activeProject?.floorId ?: return
         val estimate = appState.realLivePosition
-        rawRecorder?.let { recorder ->
-            val error = estimate?.takeIf { appState.realLiveFloorId == floorId }?.let { kotlin.math.hypot((it.x - point.x).toDouble(), (it.y - point.y).toDouble()) }
-            val text = "TRUTH floor=$floorId x=%.2f y=%.2f".format(java.util.Locale.ROOT, point.x, point.y) +
-                (estimate?.let { " est_floor=${appState.realLiveFloorId} est_x=%.2f est_y=%.2f".format(java.util.Locale.ROOT, it.x, it.y) } ?: "") +
-                (error?.let { " error_m=%.2f".format(java.util.Locale.ROOT, it) } ?: "")
-            recordRaw { recorder.marker(text, System.currentTimeMillis()) }
-        }
+        val estimateFloor = appState.realLiveFloorId
+        // Frozen at the tap; the recorder marker is written only once the database save has succeeded.
+        val error = estimate?.takeIf { estimateFloor == floorId }?.let { kotlin.math.hypot((it.x - point.x).toDouble(), (it.y - point.y).toDouble()) }
+        val text = "TRUTH floor=$floorId x=%.2f y=%.2f".format(java.util.Locale.ROOT, point.x, point.y) +
+            (estimate?.let { " est_floor=$estimateFloor est_x=%.2f est_y=%.2f".format(java.util.Locale.ROOT, it.x, it.y) } ?: "") +
+            (error?.let { " error_m=%.2f".format(java.util.Locale.ROOT, it) } ?: "")
         // A fresh code each time: a checkpoint code may only ever name one spot.
         val code = "TRUE-${java.text.SimpleDateFormat("yyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date())}-${appState.realTestSamples.size + 1}"
-        captureCheckpoint(CheckpointInput(code, point.x.toDouble(), point.y.toDouble(), floorId))
+        captureCheckpoint(CheckpointInput(code, point.x.toDouble(), point.y.toDouble(), floorId, auto = true)) {
+            rawRecorder?.let { recorder -> recordRaw { recorder.marker(text, System.currentTimeMillis()) } }
+        }
     }
 
     /**
@@ -366,7 +368,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             appState.mode != DataMode.REAL_DEVICE -> "Replay needs the real-device mode"
             appState.liveRunning || appState.liveStarting || activePositioningSession != null || appState.sessionLocked ->
                 "Stop navigation before replaying a recording"
-            rawRecorder != null || appState.rawRecordingSaving -> "Stop the recording before replaying one"
+            rawRecorder != null || appState.rawRecordingSaving || rawClosing -> "Stop the recording before replaying one"
             appState.surveyRunning || activeSurvey != null -> "Finish recording Wi-Fi before replaying a recording"
             appState.activeProject == null || !appState.realMapReady -> "Open the building and floor the recording was made on first"
             else -> null
@@ -399,9 +401,16 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                 if (!started) { appState.replayStatus = "Navigation could not start: ${appState.realLiveStatus}"; return@launch }
                 val base = android.os.SystemClock.elapsedRealtimeNanos()
                 var scans = 0
-                steps.forEachIndexed { index, step ->
-                    delay(step.delayMillis)
-                    if (!appState.liveRunning || activePositioningSession == null) { summary = "Replay stopped early: navigation ended"; return@forEachIndexed }
+                // Replayed scans carry replay-clock timestamps: start the evidence gate at the first one, not at the real clock.
+                steps.firstOrNull { it.row is com.turn.fieldtest.platform.sensors.TraceRow.WifiScan }?.let { first ->
+                    val firstBatch = com.turn.fieldtest.platform.sensors.TraceReplay.batch(first, base, System.currentTimeMillis())
+                    liveWifiEvidence.reset(firstBatch.accessPoints.minOfOrNull { it.scanTimestampMicros } ?: (base / 1_000L))
+                }
+                for ((index, step) in steps.withIndex()) {
+                    // Wait for an absolute deadline so the time spent handling rows does not push the replay behind the recording.
+                    val waitMillis = (base + step.offsetNanos - android.os.SystemClock.elapsedRealtimeNanos()) / 1_000_000L
+                    if (waitMillis > 0) delay(waitMillis)
+                    if (!appState.liveRunning || activePositioningSession == null) { summary = "Replay stopped early: navigation ended"; break }
                     eventMutex.withLock {
                         val now = System.currentTimeMillis()
                         try {
@@ -463,7 +472,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             appendLine("Building: ${appState.venueName} · floor ${appState.floorName}")
             appendLine("Raw recording: ${recording?.name ?: "none saved yet (start a recording before the walk next time)"}")
             appendLine("True-position checks: ${truth.count} · mean error ${truth.meanErrorMetres?.let { "%.2f m".format(java.util.Locale.ROOT, it) } ?: "-"} · floor matched ${truth.floorMatchShare?.let { "${(it * 100).toInt()}%" } ?: "-"}")
-            appState.liveHealth?.let { appendLine("Health: ${"%.1f".format(java.util.Locale.ROOT, it.scansPerMinute)} scans/min, ${it.freshScans} fresh, ${it.staleScans} stale, step acceptance ${it.stepAcceptance?.let { s -> "${(s * 100).toInt()}%" } ?: "-"}") }
+            appState.liveHealth?.let { appendLine("Health: ${it.scansPerMinute?.let { r -> "%.1f".format(java.util.Locale.ROOT, r) } ?: "-"} scans/min, ${it.freshScans} fresh, ${it.staleScans} stale, step acceptance ${it.stepAcceptance?.let { s -> "${(s * 100).toInt()}%" } ?: "-"}") }
         }
         val settings = buildString {
             appendLine("floorSources=${appState.floorSources.describe()}")
@@ -1442,9 +1451,9 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
      * timestamped file, so starting a new one never overwrites one that has not been saved yet.
      */
     fun toggleRawRecording() {
-        rawRecorder?.let { r -> stopRawRecording("Saved ${r.rows} rows as ${activeRawFile?.name} · use Save recording to copy the file"); return }
+        rawRecorder?.let { r -> stopRawRecording("Saved {rows} rows as ${activeRawFile?.name} · use Save recording to copy the file"); return }
         if (replaying) { appState.rawRecordingStatus = "A recording is being replayed; stop the replay before recording"; return }
-        if (appState.mode != DataMode.REAL_DEVICE || appState.rawRecordingSaving) return
+        if (appState.mode != DataMode.REAL_DEVICE || appState.rawRecordingSaving || rawClosing) return
         // Physical activity only adds step events; barometer, motion, magnetic and Wi-Fi rows are recorded without it.
         val now = System.currentTimeMillis()
         val file = runCatching { com.turn.fieldtest.platform.sensors.RawRecordingFiles.newFile(rawRecordingDir, now) }.getOrElse {
@@ -1502,19 +1511,35 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    /** Finishes the running recording; [interrupted] marks one cut short because TURN left the screen. Returns its file. */
+    /** True while a stopped recording is still being flushed and closed off the main thread. */
+    @Volatile private var rawClosing = false
+    private var rawCloseJob: kotlinx.coroutines.Job? = null
+
+    /**
+     * Finishes the running recording; [interrupted] marks one cut short because TURN left the screen. Returns its file.
+     * The file is flushed and closed on the IO dispatcher (never blocking the main thread); "{rows}" in [status] becomes
+     * the number of rows actually written. A write failure while closing marks the recording as interrupted.
+     */
     private fun stopRawRecording(status: String, interrupted: Boolean = false): java.io.File? {
         val recorder = rawRecorder ?: return null
         val file = activeRawFile
         rawRecorder = null
         activeRawFile = null
-        appState.rawRecordingRows = recorder.rows
-        val closed = runCatching { recorder.close() }.isSuccess
-        file?.let { runCatching { com.turn.fieldtest.platform.sensors.RawRecordingFiles.markFinished(it, interrupted || !closed) } }
         appState.rawRecording = false
         appState.rawMarkerFeedback = null
-        appState.rawRecordingStatus = if (closed) status else "Recording stopped but the file could not be finished"
-        refreshRawRecordings()
+        appState.rawRecordingStatus = "Saving the recording…"
+        rawClosing = true
+        rawCloseJob = viewModelScope.launch {
+            val failure = withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                runCatching { recorder.closeSuspending() }.exceptionOrNull()
+            }
+            file?.let { runCatching { com.turn.fieldtest.platform.sensors.RawRecordingFiles.markFinished(it, interrupted || failure != null) } }
+            appState.rawRecordingRows = recorder.rows
+            appState.rawRecordingStatus = if (failure == null) status.replace("{rows}", recorder.rows.toString())
+                else "Recording interrupted — file may be incomplete"
+            rawClosing = false
+            refreshRawRecordings()
+        }
         return file
     }
 
@@ -2043,12 +2068,16 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
      * tap sets the position there ("Manual floor + position"); viewing the tracked floor again follows tracking.
      */
     fun viewLiveFloor(floorId: String) {
-        val coordinator = floorCoordinator ?: return
-        if (!appState.liveRunning || appState.arrival != null || floorId !in coordinator.topology.levels) return
-        val tracked = coordinator.confirmedFloorId
-        appState.viewingFloorId = floorId.takeIf { it != tracked }
-        appState.pickingHere = appState.viewingFloorId != null
-        followLiveFloor(floorId)
+        viewModelScope.launch {
+            eventMutex.withLock {
+                val coordinator = floorCoordinator ?: return@withLock
+                if (!appState.liveRunning || appState.arrival != null || floorId !in coordinator.topology.levels) return@withLock
+                val tracked = coordinator.confirmedFloorId
+                appState.viewingFloorId = floorId.takeIf { it != tracked }
+                appState.pickingHere = appState.viewingFloorId != null
+                followLiveFloor(floorId)
+            }
+        }
     }
 
     /** "Did you change floors?" → Up/Down: the same as "I'm on", logged "Manual (prompt)". */
@@ -2056,9 +2085,13 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
 
     /** "Same floor": resume from the landing; no prompt again until the user leaves the stairs area and comes back. */
     fun answerSameFloor() {
-        floorCoordinator?.stayOnCurrentFloor()
-        appState.floorPrompt = null
-        publishFloorDiagnostics()
+        viewModelScope.launch {
+            eventMutex.withLock {
+                floorCoordinator?.stayOnCurrentFloor()
+                appState.floorPrompt = null
+                publishFloorDiagnostics()
+            }
+        }
     }
 
     /**
@@ -2329,17 +2362,18 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                     repositories.positioning.saveSession(positioningSession)
                 }
                 sensorSession to positioningSession
-            }.onSuccess { (sensorSession, positioningSession) ->
+            }.onSuccess { (sensorSession, positioningSession) -> eventMutex.withLock {
+                // Held across the whole block so a queued Wi-Fi batch cannot build a filter that is then discarded below.
                 appState.liveStarting = false
                 activeSensorSession = sensorSession
                 activePositioningSession = positioningSession
                 lastLiveSessionId = positioningSession.id
                 liveHealth.reset(); appState.liveHealth = null; appState.sensorQueueDepth = 0
                 // The session row now exists: write the held CONFIG event (multi-floor sessions only).
-                eventMutex.withLock { drainFloorEvents() }
+                drainFloorEvents()
                 appState.mapHasMeasurements = true
                 if (!foreground || appState.mode != DataMode.REAL_DEVICE || !appState.liveRunning) {
-                    eventMutex.withLock { finishActiveLive("Stopped because TURN left the foreground while starting") }
+                    finishActiveLive("Stopped because TURN left the foreground while starting")
                     return@onSuccess
                 }
                 particleFilter = null; lastLiveMagneticObservation = null
@@ -2397,10 +2431,11 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                         ?: appState.selectedPlaceOnOtherFloor()?.let { LiveDestination(it.id, it.floorId, it.name) }
                 } else { appState.liveSessionKey = null; appState.liveDestination = null }
                 if (chosenStart != null) {
-                    try { eventMutex.withLock { initializeManual(chosenStart, context.floorId) } }
+                    try { initializeManual(chosenStart, context.floorId) }
                     catch (error: Exception) { appState.realLiveStatus = "Known start could not initialize tracking: ${error.message}. Stop and choose another point." }
                 }
                 startLiveScanLoop()
+            }
             }.onFailure { failure ->
                 appState.liveRunning = false
                 appState.liveStarting = false
@@ -2491,6 +2526,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     private suspend fun requestRealScan(source: String) {
+        if (replaying) return // a replay feeds its own recorded scans; never ask Android for real ones meanwhile
         when (val result = wifiScanner.requestScan()) {
             is WifiScanRequestResult.Accepted -> {
                 appState.realWifiRequestAccepted = true
@@ -3121,7 +3157,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                 updateRealParticleUi()
                 return
             }
-        }
+        } else switchCoordinator?.onWifiScanSkipped() // a scan the floor vote cannot use breaks any run of agreeing scans
         // Few spots per floor: the spots look alike, so the position is ambiguous, but the floor can still be clear.
         // That floor is Wi-Fi floor evidence (through the coordinator's usual gates and the Wi-Fi floor switch); the
         // position is only reweighted within the floor, never jumped.
@@ -3624,7 +3660,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         val (summary, headingBias, cloud) = withContext(Dispatchers.Default) {
             val s = filter.summary()
             val subset = if (s == null) emptyList() else filter.particles
-                .filterIndexed { index, _ -> index % (filter.particles.size / 100).coerceAtLeast(1) == 0 }
+                .let { all -> all.filterIndexed { index, _ -> index % (all.size / 100).coerceAtLeast(1) == 0 } }
                 .take(100)
                 .map { it.position.toUiOffset() }
             Triple(s, filter.headingBias(), subset)
@@ -3865,7 +3901,8 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         val found = cached?.found ?: withContext(Dispatchers.Default) { sameFloorRoute(graph, start, node.id, stepFree) }
             .also { lastRouteSearch = RouteSearch(graph, node.id, appState.realLiveFloorId, stepFree, start, it) }
         val route = found.route
-        if (checkFreshArrival) {
+        // With a first hit already seen, the 1 Hz tick may confirm it even if the user stopped walking (no fresh estimate).
+        if (checkFreshArrival || appState.arrivalDetector.hasPendingHit) {
             appState.checkArrival(destination, name, sessionFloorName(node.floorId),
                 node.floorId, route?.distanceMetres, now)
                 ?.let { onArrived(it); return }
@@ -4322,7 +4359,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         val sensorSession = activeSensorSession ?: return
         val positioningSession = activePositioningSession ?: return
         // Not in the building: the dot stays where it was (no drift over a map you are not on).
-        if (appState.outOfBuilding) { appState.realLiveStepStatus = "Step ignored · not in ${venueDisplayName()}"; return }
+        if (appState.outOfBuilding) { liveHealth.onStep(false, System.currentTimeMillis()); appState.realLiveStepStatus = "Step ignored · not in ${venueDisplayName()}"; return }
         appState.realLiveDetectedSteps += 1
         val stepHeading = stepHeadingHistory.headingForStep(sample.sensorTimestampNanos)
         val tracker = rawPdrTracker
@@ -4334,6 +4371,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             else -> null
         }
         if (rejection != null) {
+            liveHealth.onStep(false, System.currentTimeMillis())
             val sequence = livePdrSequence++
             repositories.positioning.savePdrEvent(PdrEventEntity(
                 id = "PDR-${sensorSession.id}-$sequence", sensorSessionId = sensorSession.id,
@@ -4379,6 +4417,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             ),
         )
         if (!event.decision.acceptedForMovement) {
+            liveHealth.onStep(false, System.currentTimeMillis())
             appState.realLiveStepStatus = "Step ignored: ${event.decision.reason}"
             appState.realLiveRecordingStatus = "Rejected step saved"
             lastLiveMagneticObservation = null
@@ -4428,7 +4467,8 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             offMap -> "Step leaves the map · position held"
             else -> "Step recorded · fused position lost; request a fresh Wi-Fi fix"
         }
-        liveHealth.onStep(event.decision.acceptedForMovement)
+        // "Moved you" means the filter really moved: a held, off-map or lost step counts as not accepted.
+        liveHealth.onStep(prediction?.accepted == true, System.currentTimeMillis())
         appState.realLiveStepCount = event.stateAfter.acceptedStepCount.toLong()
         appState.realLiveDistanceMetres = event.stateAfter.estimatedDistanceMetres
         appState.realRawPdrPosition = event.stateAfter.position.toUiOffset()
@@ -4540,7 +4580,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     override fun onCleared() {
-        runCatching { rawRecorder?.close() }
+        rawRecorder?.let { r -> kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO).launch { runCatching { r.closeSuspending() } } }
         rawRecorder = null
         // A live walk still running when the screen's owner goes away is ended in the database, even though this
         // scope is being cancelled: the write runs on its own scope and cannot be cancelled part-way.

@@ -480,6 +480,17 @@ class FloorTrackingCoordinator(
 
     /** Clear Wi-Fi floor votes of the latest fresh scans (null = no clear floor), newest last. */
     private val wifiFloorVotes = ArrayDeque<String?>()
+    /** The winning floor's share in each vote above (0 for no clear floor), kept in step with [wifiFloorVotes]. */
+    private val wifiVoteShares = ArrayDeque<Double>()
+    private fun clearWifiVotes() { wifiFloorVotes.clear(); wifiVoteShares.clear() }
+    private fun addWifiVote(floorId: String?, share: Double) {
+        wifiFloorVotes.addLast(floorId); wifiVoteShares.addLast(share)
+        while (wifiFloorVotes.size > WIFI_SWITCH_SCANS_UNCUED) { wifiFloorVotes.removeFirst(); wifiVoteShares.removeFirst() }
+    }
+
+    /** A fresh scan that could not be judged (no usable match or tracking): it breaks any run of agreeing scans. */
+    fun onWifiScanSkipped() { if (sources.wifi) addWifiVote(null, 0.0) }
+
     /** Floors a recent stairs dwell cue or lift ride may have led to, until [cueUntilNanos]. */
     private var cueTargets: Set<String> = emptySet()
     private var cueUntilNanos = Long.MIN_VALUE
@@ -508,7 +519,7 @@ class FloorTrackingCoordinator(
     fun stayOnCurrentFloor() {
         hold.answerSameFloor()
         resetStairCues()
-        wifiFloorVotes.clear()
+        clearWifiVotes()
     }
 
     private fun resetStairCues() {
@@ -559,7 +570,7 @@ class FloorTrackingCoordinator(
 
     /** A manual floor switch (prompt answer, "I'm on", tap on another floor): the hold and prompt end. */
     fun onManualFloorSwitch(nowNanos: Long) {
-        hold.onFloorSwitched(nowNanos); lastWifiSwitchNanos = nowNanos; wifiFloorVotes.clear(); resetStairCues()
+        hold.onFloorSwitched(nowNanos); lastWifiSwitchNanos = nowNanos; clearWifiVotes(); resetStairCues()
     }
 
     /**
@@ -579,8 +590,8 @@ class FloorTrackingCoordinator(
         lastWifiEvidence = evidence
         lastWifiEvidenceNanos = nowNanos
         if (!sources.wifi || !noBarometer(nowNanos)) return null
-        wifiFloorVotes.addLast(evidence?.takeIf { it.clear && it.floorId in topology.levels }?.floorId)
-        while (wifiFloorVotes.size > WIFI_SWITCH_SCANS_UNCUED) wifiFloorVotes.removeFirst()
+        val clearEvidence = evidence?.takeIf { it.clear && it.floorId in topology.levels }
+        addWifiVote(clearEvidence?.floorId, clearEvidence?.share ?: 0.0)
         if (filter == null || filter.isLost) return null
         val current = decision.floorId
         val shares = evidence?.shares().orEmpty()
@@ -603,7 +614,9 @@ class FloorTrackingCoordinator(
         val corroborated = twoAgree && (
             voted in hinted || voted in recentHoldTargets || near.floorId == voted ||
                 topology.portalsFrom(near.floorId).any { it.toFloorId == voted && it.fromCentre.distanceTo(near.position) <= WIFI_SWITCH_LINK_METRES })
-        val agreed = corroborated || threeAgree
+        // Two scans that both name the floor with a very high share switch it even with no cue (a clear, repeated answer).
+        val strongTwo = twoAgree && wifiVoteShares.toList().takeLast(WIFI_SWITCH_SCANS).all { it >= WIFI_STRONG_SHARE - 1e-9 }
+        val agreed = corroborated || threeAgree || strongTwo
         val currentLevel = topology.levels.getValue(current)
         // Use a hold started before this scan, even if PDR has already resumed after its timeout.
         // An intervening clear vote for a different floor still blocks this shortcut.
@@ -627,7 +640,7 @@ class FloorTrackingCoordinator(
             return result
         }
         lastWifiSwitchNanos = nowNanos
-        wifiFloorVotes.clear()
+        clearWifiVotes()
         val source = when {
             agreed -> FloorChangeSource.WIFI_NEAREST_LINK
             target in nowCueTargets(nowNanos) -> FloorChangeSource.WIFI_CUE_NEAREST_LINK
@@ -762,7 +775,7 @@ class FloorTrackingCoordinator(
         pendingSource = null
         lift.reset()
         resetWifiCounts()
-        wifiFloorVotes.clear()
+        clearWifiVotes()
         cueTargets = emptySet()
         stairsSteps = 0
         stairsAreaSteps = 0
@@ -856,6 +869,8 @@ class FloorTrackingCoordinator(
         const val STAIRS_CUE_EXTRA_METRES = 3.0
         /** One fresh scan with at least this share for the cue or route floor switches it (no barometer). */
         const val WIFI_HINT_SHARE = 0.6
+        /** Two agreeing scans each with at least this share switch the floor without any cue. */
+        const val WIFI_STRONG_SHARE = 0.9
         /** During a floor-change hold, one scan with at least this share for one of the held link's floors confirms it. */
         const val WIFI_HOLD_SHARE = 0.7
         private const val SAME_FLOOR_ROOM_SHARE = 0.75

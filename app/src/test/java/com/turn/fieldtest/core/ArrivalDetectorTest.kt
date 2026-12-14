@@ -108,4 +108,22 @@ class ArrivalDetectorTest {
         assertEquals(ArrivalState.NONE, detector.update(at(10.0, now = 13_001)))
         assertEquals(ArrivalState.NONE, detector.update(at(1.0, now = 14_000)))
     }
+
+    @Test fun stoppingTwoStepsInsideTheZoneConfirmsFromTheTickWithinTwoSeconds() {
+        val detector = ArrivalDetector()
+        // The last fresh estimate lands at t=10 s (a first hit); the user then stops, so no newer estimate arrives.
+        assertEquals(ArrivalState.NONE, detector.update(at(2.0, now = 10_000, estimateAt = 10_000)))
+        assertEquals(true, detector.hasPendingHit)
+        // The 1 Hz tick reuses that estimate (under 5 s old): confirm once a second has passed.
+        assertEquals(ArrivalState.NONE, detector.update(at(2.0, now = 10_500, estimateAt = 10_000)))
+        assertEquals(ArrivalState.ARRIVED, detector.update(at(2.0, now = 11_500, estimateAt = 10_000)))
+        assertEquals(false, detector.hasPendingHit)
+    }
+
+    @Test fun anEstimateOlderThanFiveSecondsDoesNotConfirmTheTickHit() {
+        val detector = ArrivalDetector()
+        detector.update(at(2.0, now = 10_000, estimateAt = 10_000))
+        assertEquals(ArrivalState.NONE, detector.update(at(2.0, now = 15_500, estimateAt = 10_000)))
+        assertEquals(false, detector.hasPendingHit)
+    }
 }

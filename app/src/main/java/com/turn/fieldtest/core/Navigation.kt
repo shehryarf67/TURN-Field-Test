@@ -10,7 +10,10 @@ data class NavigationRoute(val points: List<MetricPoint>, val distanceMetres: Do
 /** Metric A* with a bounded, wall-checked attachment to a mapped path. No blue-dot snapping. */
 class NavigationGraph(val floor: MapFloor, val nodes: List<NavigationNode>, val edges: List<NavigationEdge>) {
     private val byId = nodes.associateBy { it.id }
-    fun validationErrors(): List<String> = buildList {
+    /** Built once per graph on first use (the nodes, edges and floor never change); route() asks for it on every call. */
+    private val cachedValidationErrors: List<String> by lazy(LazyThreadSafetyMode.PUBLICATION) { computeValidationErrors() }
+    fun validationErrors(): List<String> = cachedValidationErrors
+    private fun computeValidationErrors(): List<String> = buildList {
         if (byId.size != nodes.size) add("Duplicate navigation node IDs")
         if (edges.map { it.id }.distinct().size != edges.size) add("Duplicate path IDs")
         nodes.forEach {

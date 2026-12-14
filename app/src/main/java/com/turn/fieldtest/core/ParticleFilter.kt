@@ -694,30 +694,48 @@ class ParticleFilter(
         nudgeHeadingBias(measuredHeadingRadians, gain, maxErrorRadians) { targetHeadingRadians }
 
     /**
-     * Corridor alignment while walking straight: each particle's heading ([measuredHeadingRadians] plus its bias) is
-     * pulled by [gain] toward the nearest of [axesRadians] (an axis runs both ways) when within [maxErrorRadians].
+     * Corridor alignment while walking straight: the cloud's mean heading ([measuredHeadingRadians] plus the weighted
+     * mean bias) is compared with the nearest of [axesRadians] (an axis runs both ways); when within [maxErrorRadians],
+     * every particle's bias shifts by [gain] times that one error. The particles keep their different bias guesses
+     * (walls and Wi-Fi still choose between them). Returns how many particles moved.
      */
     fun alignHeadingToAxes(measuredHeadingRadians: Double, axesRadians: List<Double>, gain: Double,
                            maxErrorRadians: Double = 20.0 * PI / 180.0): Int {
-        if (axesRadians.isEmpty()) return 0
-        val directions = axesRadians.flatMap { listOf(it, it + PI) }
-        return nudgeHeadingBias(measuredHeadingRadians, gain, maxErrorRadians) { heading ->
-            directions.minBy { abs(normalizeRadians(it - heading)) }
-        }
+        require(gain in 0.0..1.0 && measuredHeadingRadians.isFinite())
+        if (axesRadians.isEmpty() || mutableParticles.isEmpty() || gain == 0.0) return 0
+        val meanHeading = normalizeRadians(measuredHeadingRadians + headingBias())
+        val target = axesRadians.flatMap { listOf(it, it + PI) }.minBy { abs(normalizeRadians(it - meanHeading)) }
+        val error = normalizeRadians(target - meanHeading)
+        if (abs(error) > maxErrorRadians) return 0
+        shiftHeadingBiasKeepingSummary(gain * error)
+        return mutableParticles.size
     }
 
     /** Wi-Fi track heading: shifts every particle's bias by [deltaRadians]. */
     fun shiftHeadingBias(deltaRadians: Double) {
         require(deltaRadians.isFinite())
+        shiftHeadingBiasKeepingSummary(deltaRadians)
+    }
+
+    /** A bias change does not move any particle, so the position summaries stay valid and are kept. */
+    private fun shiftHeadingBiasKeepingSummary(deltaRadians: Double) {
         if (mutableParticles.isEmpty() || deltaRadians == 0.0) return
-        mutableParticles = mutableParticles.map { it.copy(headingOffsetRadians = normalizeRadians(it.headingOffsetRadians + deltaRadians)) }
+        replaceHeadingsKeepingSummaries(mutableParticles.map { it.copy(headingOffsetRadians = normalizeRadians(it.headingOffsetRadians + deltaRadians)) })
+    }
+
+    private fun replaceHeadingsKeepingSummaries(next: List<Particle>) {
+        val summary = cachedSummary
+        val perFloor = cachedFloorSummaries.toMap()
+        mutableParticles = next
+        cachedSummary = summary
+        cachedFloorSummaries.putAll(perFloor)
     }
 
     private fun nudgeHeadingBias(measured: Double, gain: Double, maxError: Double, target: (Double) -> Double): Int {
         require(gain in 0.0..1.0 && measured.isFinite())
         if (mutableParticles.isEmpty() || gain == 0.0) return 0
         var moved = 0
-        mutableParticles = mutableParticles.map { p ->
+        val next = mutableParticles.map { p ->
             val heading = normalizeRadians(measured + p.headingOffsetRadians)
             val error = normalizeRadians(target(heading) - heading)
             if (abs(error) > maxError) p else {
@@ -725,6 +743,7 @@ class ParticleFilter(
                 p.copy(headingOffsetRadians = normalizeRadians(p.headingOffsetRadians + gain * error))
             }
         }
+        if (moved > 0) replaceHeadingsKeepingSummaries(next)
         return moved
     }
 
@@ -1302,7 +1321,8 @@ class ParticleFilter(
             for (i in 0 until 16) {
                 val a = i * (2 * PI / 16)
                 val candidate = MetricPoint(point.x + radius * cos(a), point.y + radius * sin(a))
-                if (floor.isWalkable(candidate)) return candidate
+                // A spot on the far side of a wall is another room, not "nearby": same wall test as the fix sampling.
+                if (isFixSampleValid(floor, point, candidate)) return candidate
             }
             radius += if (radius < 2.0) 0.25 else 0.5
         }

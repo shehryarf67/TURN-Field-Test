@@ -28,7 +28,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.material3.FilterChip
 
 /** [floorId] is the researcher's truth floor in multi-floor sessions; null means the session's start floor. */
-data class CheckpointInput(val code: String, val x: Double, val y: Double, val floorId: String? = null)
+/** [auto] marks a checkpoint made by "Mark true position": it is saved disabled so it never shows as a planned checkpoint. */
+data class CheckpointInput(val code: String, val x: Double, val y: Double, val floorId: String? = null, val auto: Boolean = false)
 
 @Composable
 fun RealEvaluateScreen(state: TurnAppState, compact: Boolean, onCapture: (CheckpointInput) -> Unit) {
