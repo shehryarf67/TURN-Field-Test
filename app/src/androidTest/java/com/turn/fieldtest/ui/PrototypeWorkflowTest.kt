@@ -94,7 +94,7 @@ class PrototypeWorkflowTest {
         compose.onNodeWithText("Lab 1").performClick()
         compose.onNodeWithText("At a reference point").performScrollTo().performClick()
         compose.onNodeWithText("I am at RP-01").performClick()
-        compose.onNodeWithText("Up", useUnmergedTree = true).performScrollTo().performClick()
+        compose.onNodeWithText("Up").performScrollTo().performClick()
         compose.runOnIdle {
             assertEquals("lab", state.selectedDestinationId)
             assertEquals(Offset(2f, 2f), state.manualStartPoint)

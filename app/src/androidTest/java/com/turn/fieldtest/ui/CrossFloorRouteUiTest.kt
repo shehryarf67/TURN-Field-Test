@@ -81,7 +81,7 @@ class CrossFloorRouteUiTest {
     @Test fun searchListsOtherFloorsGroupedByFloor() {
         val state = withOtherFloors(fixture())
         compose.setContent { TurnApp(state, TurnAppActions(onDestinationSelected = { state.selectedDestinationId = it })) }
-        compose.onNodeWithText("Search places").performClick()
+        compose.onNodeWithText("Search places", useUnmergedTree = true).performClick()
         compose.onNodeWithText("Floor 4 · this floor").assertExists()
         compose.onNodeWithText("5 · Floor 5").assertExists()
         compose.onNodeWithText("3 · Floor 3").performScrollTo().assertExists()
@@ -94,7 +94,7 @@ class CrossFloorRouteUiTest {
     @Test fun oneFloorBuildingSearchIsUnchanged() {
         val state = fixture()
         compose.setContent { TurnApp(state) }
-        compose.onNodeWithText("Search places").performClick()
+        compose.onNodeWithText("Search places", useUnmergedTree = true).performClick()
         compose.onNodeWithText("Lab 1").assertExists()
         compose.onNodeWithText("Floor 4 · this floor").assertDoesNotExist()
         compose.onNodeWithText("directions between floors", substring = true).assertDoesNotExist()
