@@ -176,7 +176,10 @@ class BuildingFloorsUiTest {
     @Test fun floorSwitcherIsLockedWhileASessionIsRecording() {
         val s = state().apply { sessionLocked = true; surveyRunning = true }
         compose.setContent { com.turn.fieldtest.ui.theme.TurnTheme { com.turn.fieldtest.ui.screens.FloorSwitcher(s, TurnAppActions()) } }
-        compose.onNodeWithContentDescription("Floor C-F4, change floor").assertIsNotEnabled()
+        // Locked: the chip stays tappable but only says why floors cannot be opened now.
+        compose.onNodeWithContentDescription("Floor C-F4. Finish recording Wi-Fi to open another floor").performClick()
+        compose.onNodeWithText("Finish recording Wi-Fi to open another floor").assertExists()
+        compose.onNodeWithText("All buildings").assertDoesNotExist()
         compose.runOnIdle { s.sessionLocked = false; s.surveyRunning = false }
         compose.onNodeWithContentDescription("Floor C-F4, change floor").assertIsEnabled()
     }

@@ -66,16 +66,17 @@ private const val ANNOUNCE_VOTE = 0.8
 private fun percent(value: Double) = (value.coerceIn(0.0, 1.0) * 100).roundToInt()
 
 /** Chip text: "Floor 4 · 92%", "Changing floor…" or "Floor uncertain". */
-fun floorChipText(floor: LiveFloorUi): String = when (floor.state) {
+/** [testerTools] off: plain floor name, no vote percentage. */
+fun floorChipText(floor: LiveFloorUi, testerTools: Boolean = true): String = when (floor.state) {
     FloorState.CHANGING -> "Changing floor…"
     FloorState.UNCERTAIN -> "Floor uncertain"
-    FloorState.CONFIRMED -> "${floor.floorName} · ${percent(floor.confidence)}%"
+    FloorState.CONFIRMED -> if (testerTools) "${floor.floorName} · ${percent(floor.confidence)}%" else floor.floorName
 }
 
 /** Banner text after a change or while uncertain (the Relocalize action is a separate button). */
-fun floorBannerText(floor: LiveFloorUi): String = when {
+fun floorBannerText(floor: LiveFloorUi, testerTools: Boolean = true): String = when {
     floor.state == FloorState.UNCERTAIN -> "Not sure which floor"
-    floor.confidence >= ANNOUNCE_VOTE -> "You're on ${floor.floorName}" + (floor.detectedBy?.let { " · detected by $it" } ?: "")
+    floor.confidence >= ANNOUNCE_VOTE -> "You're on ${floor.floorName}" + (floor.detectedBy?.takeIf { testerTools }?.let { " · detected by $it" } ?: "")
     else -> "Probably on ${floor.floorName} · Not right?"
 }
 
@@ -92,7 +93,7 @@ fun floorBannerVisible(floor: LiveFloorUi?, nowEpochMillis: Long): Boolean {
 }
 
 /** Full-screen header suffix: " · floor 92%". */
-fun fullscreenFloorSuffix(floor: LiveFloorUi?): String = floor?.let { " · floor ${percent(it.confidence)}%" } ?: ""
+fun fullscreenFloorSuffix(floor: LiveFloorUi?, testerTools: Boolean = true): String = floor?.takeIf { testerTools }?.let { " · floor ${percent(it.confidence)}%" } ?: ""
 
 /** "Barometer: ready / not on this phone / no recent readings". */
 fun barometerStatusText(health: BarometerHealth): String = "Barometer: " + when (health) {

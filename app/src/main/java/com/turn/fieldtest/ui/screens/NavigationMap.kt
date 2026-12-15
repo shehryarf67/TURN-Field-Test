@@ -32,8 +32,10 @@ import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.LayoutDirection
 import com.turn.fieldtest.core.MetricPoint
 import com.turn.fieldtest.core.RoomType
@@ -96,6 +98,13 @@ internal fun NavigationMap(
             }
         }) else emptyMap()
     }
+    // For screen readers: where you are and how far the destination is ("You are near C-307, 12 m to Stairs 1").
+    val mapDescription = if (showPosition && state.liveRunning) {
+        val here = state.realLivePosition
+        val near = if (here == null) null else destinations.minByOrNull { (Offset(it.xMetres.toFloat(), it.yMetres.toFloat()) - here).getDistance() }?.name
+        val goingTo = destinations.firstOrNull { it.id == state.selectedDestinationId }?.name
+        com.turn.fieldtest.ui.mapStateDescription(near, goingTo, state.remainingDistanceMetres)
+    } else null
     val reducedMotion = com.turn.fieldtest.ui.components.rememberReducedMotion()
     // Floor changes cross-fade in; the system "Remove animations" setting skips it.
     val floorFade = remember { Animatable(1f) }
@@ -110,6 +119,13 @@ internal fun NavigationMap(
         } else pinDrop.snapTo(1f)
     }
     val pinPath = remember { Path() }
+    // Reused every frame instead of allocating paints, text paints and paths inside the draw loop.
+    val labelPaint = remember { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG) }
+    val labelBackground = remember { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG) }
+    val ellipsizePaint = remember { android.text.TextPaint() }
+    val roomLabelPaint = remember { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG) }
+    val badgePaint = remember { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG) }
+    val scratchPath = remember { Path() }
     val pinColor = if (tokens.dark) Color(0xFFFF453A) else Color(0xFFFF3B30)
     // The position dot glides between estimates; large jumps (a relocalisation) snap instead of sliding across walls.
     val arrival = state.arrival
@@ -126,7 +142,10 @@ internal fun NavigationMap(
         rememberInfiniteTransition(label = "dot").animateFloat(0f, 1f,
             infiniteRepeatable(tween(1800, easing = LinearOutSlowInEasing), RepeatMode.Restart), label = "pulse")
         else remember { mutableFloatStateOf(0f) }
-    BoxWithConstraints(modifier.semantics { contentDescription = "Floor map" }.clipToBounds()
+    BoxWithConstraints(modifier.semantics {
+        contentDescription = "Floor map"
+        mapDescription?.let { stateDescription = it }
+    }.clipToBounds()
         .background(if (tokens.dark) Color.Black else Color(0xFFE8E8ED))) {
         val density = LocalDensity.current
         val width = with(density) { maxWidth.toPx() }; val height = with(density) { maxHeight.toPx() }
@@ -315,10 +334,12 @@ internal fun NavigationMap(
                         val floor = area.polygon.vertices.map { project(Offset(it.x.toFloat(), it.y.toFloat())) }
                         if (roomLift != Offset.Zero) floor.forEachIndexed { index, a ->
                             val b = floor[(index + 1) % floor.size]
-                            drawPath(Path().apply {
+                            scratchPath.rewind()
+                            scratchPath.apply {
                                 moveTo(a.x, a.y); lineTo(b.x, b.y)
                                 lineTo(b.x, b.y + roomLift.y); lineTo(a.x, a.y + roomLift.y); close()
-                            }, palette.outlineVariant)
+                            }
+                            drawPath(scratchPath, palette.outlineVariant)
                         }
                         val path = Path().apply {
                             floor.forEachIndexed { i, point ->
@@ -423,13 +444,14 @@ internal fun NavigationMap(
                     val labelPan = cameraPan()
                     fun label(text: String, p: Offset, color: Color, priority: Boolean = false) {
                         if (!state.labelsLayerVisible) return
-                        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        // Sized in sp, so map labels follow the system font size.
+                        val paint = labelPaint.apply {
                             this.color = (if (color == Color.White) palette.onSurface else color).toArgb()
-                            textSize = 11f * density.density / zoom
+                            textSize = 11.sp.toPx() / zoom
                         }
                         val pad = 4f * density.density / zoom
                         val maxTextWidth = 112f * density.density / zoom
-                        val displayed = android.text.TextUtils.ellipsize(text, android.text.TextPaint(paint),
+                        val displayed = android.text.TextUtils.ellipsize(text, ellipsizePaint.apply { set(paint) },
                             maxTextWidth, android.text.TextUtils.TruncateAt.END).toString()
                         val textWidth = paint.measureText(displayed)
                         val gap = 10f / zoom
@@ -453,7 +475,7 @@ internal fun NavigationMap(
                         val rect = android.graphics.RectF(x - pad, y + paint.fontMetrics.ascent - pad,
                             x + textWidth + pad, y + paint.fontMetrics.descent + pad)
                         labelBounds += rect
-                        val background = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { this.color = palette.surface.copy(alpha = 0.96f).toArgb() }
+                        val background = labelBackground.apply { this.color = palette.surface.copy(alpha = 0.96f).toArgb() }
                         drawContext.canvas.nativeCanvas.drawRoundRect(rect, pad, pad, background)
                         drawContext.canvas.nativeCanvas.drawText(displayed, x, y, paint)
                     }
@@ -477,9 +499,9 @@ internal fun NavigationMap(
                         val name = state.destinations.firstOrNull { it.id == area.destinationId }?.name ?: return@mapNotNull null
                         val corners = area.polygon.vertices.map { project(Offset(it.x.toFloat(), it.y.toFloat())) }
                         val c = area.polygon.centroid().let { project(Offset(it.x.toFloat(), it.y.toFloat())) } + roomLift
-                        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        val paint = roomLabelPaint.apply {
                             color = (if (area.destinationId == state.selectedDestinationId) TurnBlue else palette.onSurfaceVariant).toArgb()
-                            textSize = 10f * density.density / zoom
+                            textSize = 10.sp.toPx() / zoom
                             textAlign = android.graphics.Paint.Align.CENTER
                             isFakeBoldText = area.destinationId == state.selectedDestinationId
                         }
@@ -549,8 +571,8 @@ internal fun NavigationMap(
                         drawCircle(if (e.verifiedOnSite) TurnMint else TurnAmber, r, p)
                         if (!e.verifiedOnSite) drawCircle(TurnAmber, r + 4f * density.density / zoom, p, style = Stroke(1.5f * density.density / zoom,
                             pathEffect = PathEffect.dashPathEffect(floatArrayOf(3f * density.density / zoom, 3f * density.density / zoom))))
-                        val badge = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                            color = Color.White.toArgb(); textSize = 10f * density.density / zoom
+                        val badge = badgePaint.apply {
+                            color = Color.White.toArgb(); textSize = 10.sp.toPx() / zoom
                             textAlign = android.graphics.Paint.Align.CENTER; isFakeBoldText = true
                         }
                         drawContext.canvas.nativeCanvas.drawText(c.kind.badge, p.x, p.y - (badge.fontMetrics.ascent + badge.fontMetrics.descent) / 2, badge)
@@ -664,7 +686,9 @@ internal fun NavigationMap(
                     val dotColor = if (arrival == null && (state.outOfBuilding || state.liveLastKnown)) palette.outline else accent
                     dotPosition?.let {
                         val p = project(displayedPosition(it))
-                        state.realLiveUncertaintyMetres?.takeIf { state.liveRunning && arrival == null && it.isFinite() }?.let { u ->
+                        state.realLiveUncertaintyMetres?.takeIf { state.liveRunning && arrival == null && it.isFinite() }?.let { u0 ->
+                            // A huge circle (lost position) would cover the map; it is drawn at most 12 m across on screen.
+                            val u = u0.coerceAtMost(12.0)
                             val radii = Offset(u.toFloat() * scale, u.toFloat() * scale * depthScale)
                             val bounds = Size(radii.x * 2, radii.y * 2)
                             drawOval(dotColor.copy(alpha = 0.12f), p - radii, bounds)

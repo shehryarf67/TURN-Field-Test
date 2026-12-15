@@ -70,7 +70,7 @@ class CanvasWorkflowTest {
         compose.runOnIdle { assertEquals("lab", state.selectedDestinationId) }
         // Choosing a destination without a start asks where you are next.
         compose.onNodeWithText("Where are you now?").assertExists()
-        compose.onNodeWithText("Show survey points (1)").performScrollTo().performClick()
+        compose.onNodeWithText("Show Wi-Fi spots (1)").performScrollTo().performClick()
         compose.onNodeWithText("RP-01").performScrollTo().performClick()
         compose.onNodeWithText("12 m").assertExists()
         compose.onNodeWithText("Walking distance").assertExists()
@@ -223,7 +223,7 @@ class CanvasWorkflowTest {
         compose.setContent {TurnApp(state,TurnAppActions(onDestinationSelected={state.selectedDestinationId=it},onRealLiveToggled={starts++}))}
         compose.onNodeWithText("Where are you?").performClick()
         compose.onNodeWithText("RP-01").assertDoesNotExist()
-        compose.onNodeWithText("Show survey points (1)").performScrollTo().performClick()
+        compose.onNodeWithText("Show Wi-Fi spots (1)").performScrollTo().performClick()
         compose.onNodeWithText("RP-01").performScrollTo().performClick()
         compose.onNodeWithText("Where to?").assertExists()
         compose.onNodeWithText("Start set. Now choose where you want to go.").assertExists()
@@ -242,7 +242,7 @@ class CanvasWorkflowTest {
         compose.setContent {TurnApp(state,TurnAppActions(onDestinationSelected={state.selectedDestinationId=it}))}
         compose.onNodeWithContentDescription("Clear start").assertDoesNotExist()
         compose.onNodeWithText("Where are you?").performClick()
-        compose.onNodeWithText("Show survey points (1)").performScrollTo().performClick()
+        compose.onNodeWithText("Show Wi-Fi spots (1)").performScrollTo().performClick()
         compose.onNodeWithText("RP-01").performScrollTo().performClick()
         compose.onAllNodesWithText("Lab 1").onLast().performClick()
         compose.onNodeWithText("12 m").assertExists()
@@ -260,7 +260,7 @@ class CanvasWorkflowTest {
         val state=fixture()
         compose.setContent {TurnApp(state,TurnAppActions(onDestinationSelected={state.selectedDestinationId=it}))}
         compose.onNodeWithText("Where are you?").performClick()
-        compose.onNodeWithText("Detect with Wi-Fi").performScrollTo().performClick()
+        compose.onNodeWithText("Use Wi-Fi to find me").performScrollTo().performClick()
         compose.onNodeWithText("Where to?").assertExists()
         compose.onAllNodesWithText("Lab 1").onLast().performClick()
         compose.onNodeWithText("The route appears once Wi-Fi finds you.").assertExists()
@@ -275,7 +275,7 @@ class CanvasWorkflowTest {
         compose.onNodeWithText("Choose a destination").performClick()
         compose.onNodeWithText("Just show my position").performScrollTo().performClick()
         compose.onNodeWithText("Where are you now?").assertExists()
-        compose.onNodeWithText("Show survey points (1)").performScrollTo().performClick()
+        compose.onNodeWithText("Show Wi-Fi spots (1)").performScrollTo().performClick()
         compose.onNodeWithText("RP-01").performScrollTo().performClick()
         compose.onNodeWithText("Just my position").assertExists()
         compose.onNodeWithText("Start navigation").performClick()

@@ -39,7 +39,7 @@ import com.turn.fieldtest.ui.theme.TurnMint
 /** The confirmed floor in the live card's pill row (multi-floor sessions only); amber while uncertain. */
 @Composable
 internal fun FloorChip(floor: LiveFloorUi, onFloorPicked: ((String) -> Unit)? = null, onFloorViewed: ((String) -> Unit)? = null,
-    displayedFloorId: String? = null) {
+    displayedFloorId: String? = null, testerTools: Boolean = true) {
     val colour = when (floor.state) {
         FloorState.CONFIRMED -> TurnMint
         FloorState.CHANGING, FloorState.UNCERTAIN -> TurnAmber
@@ -50,11 +50,11 @@ internal fun FloorChip(floor: LiveFloorUi, onFloorPicked: ((String) -> Unit)? = 
     Box {
         Surface(onClick = { open = true }, enabled = onFloorPicked != null, shape = CircleShape,
             color = colour.copy(alpha = if (TurnColors.current.dark) 0.20f else 0.14f),
-            modifier = Modifier.semantics { contentDescription = "Floor ${floor.floorName}, tap if you are on another floor" }) {
+            modifier = Modifier.minimumInteractiveComponentSize().semantics { contentDescription = "Floor ${floor.floorName}, tap if you are on another floor" }) {
             Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Surface(Modifier.size(7.dp), shape = CircleShape, color = tone) {}
-                Text(floorChipText(floor), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1, color = tone)
+                Text(floorChipText(floor, testerTools), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1, color = tone)
             }
         }
         if (onFloorPicked != null) DropdownMenu(open, { open = false }, shape = RoundedCornerShape(16.dp), containerColor = TurnColors.current.raised) {
@@ -76,7 +76,7 @@ internal fun FloorChip(floor: LiveFloorUi, onFloorPicked: ((String) -> Unit)? = 
 
 /** Announces a floor change for a few seconds, and stays while the floor is uncertain with a Relocalize action. */
 @Composable
-internal fun LiveFloorBanner(floor: LiveFloorUi, onRelocalize: () -> Unit) {
+internal fun LiveFloorBanner(floor: LiveFloorUi, onRelocalize: () -> Unit, testerTools: Boolean = true) {
     val uncertain = floor.state == FloorState.UNCERTAIN
     // Amber banner text is always near-black so it keeps AA contrast in light and dark mode.
     val ink = if (uncertain) Color(0xFF1C1C1E) else MaterialTheme.colorScheme.onSurface
@@ -85,10 +85,10 @@ internal fun LiveFloorBanner(floor: LiveFloorUi, onRelocalize: () -> Unit) {
         Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)
             .semantics { liveRegion = LiveRegionMode.Polite }, verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Outlined.Layers, null, tint = if (uncertain) ink else MaterialTheme.colorScheme.primary)
-            Text(floorBannerText(floor), Modifier.weight(1f).padding(horizontal = 12.dp), style = MaterialTheme.typography.bodyMedium,
+            Text(floorBannerText(floor, testerTools), Modifier.weight(1f).padding(horizontal = 12.dp), style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.SemiBold, color = ink)
             if (floorBannerOffersRelocalize(floor)) TextButton(onClick = onRelocalize,
-                colors = if (uncertain) ButtonDefaults.textButtonColors(contentColor = ink) else ButtonDefaults.textButtonColors()) { Text("Relocalize") }
+                colors = if (uncertain) ButtonDefaults.textButtonColors(contentColor = ink) else ButtonDefaults.textButtonColors()) { Text("Find me again") }
         }
     }
 }
@@ -114,8 +114,8 @@ internal fun LiveNoticeBanner(text: String, actionLabel: String, onAction: () ->
 
 /**
  * Building presence: while tracking is blocked ([out]), an amber banner, with "Retry" when [retry] (you don't seem to be
- * in the building; never an "I'm here anyway" override); once back and waiting for a Wi-Fi fix, "Set my position"
- * (Relocalize) in case nothing matches.
+ * in the building; never an "I'm here anyway" override); once back and waiting for a Wi-Fi fix, "Find me again"
+ * (re-scan) in case nothing matches.
  */
 @Composable
 internal fun PresenceBanner(text: String, out: Boolean, retry: Boolean, onRetry: () -> Unit, onSetPosition: () -> Unit) {
@@ -127,7 +127,7 @@ internal fun PresenceBanner(text: String, out: Boolean, retry: Boolean, onRetry:
             Icon(Icons.Outlined.WifiOff, null, tint = if (out) ink else MaterialTheme.colorScheme.primary)
             Text(text, Modifier.weight(1f).padding(horizontal = 12.dp), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = ink)
             if (out && retry) TextButton(onClick = onRetry, colors = ButtonDefaults.textButtonColors(contentColor = ink)) { Text("Retry") }
-            else if (!out) TextButton(onClick = onSetPosition) { Text("Set my position") }
+            else if (!out) TextButton(onClick = onSetPosition) { Text("Find me again") }
         }
     }
 }

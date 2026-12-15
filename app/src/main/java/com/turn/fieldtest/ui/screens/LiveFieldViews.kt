@@ -61,6 +61,7 @@ internal fun FloorDiagnosticsLines(state: TurnAppState, wifiThinks: String?) {
 }
 
 /** "Did you change floors?" with Up/Down to the floors the link connects and "Same floor" (light haptic on show). */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun FloorPromptCard(prompt: FloorPromptUi, onFloor: (String) -> Unit, onSame: () -> Unit) {
     val haptics = rememberHaptics()
@@ -68,7 +69,8 @@ internal fun FloorPromptCard(prompt: FloorPromptUi, onFloor: (String) -> Unit, o
     Surface(shape = RoundedCornerShape(18.dp), color = TurnColors.current.raised, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp).semantics { liveRegion = LiveRegionMode.Polite }, verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Did you change floors?", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Wraps onto a second line at large font sizes instead of scrolling sideways out of sight.
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 prompt.options.forEach { o -> Button(onClick = { onFloor(o.floorId) }, shape = CircleShape) { Text(o.label) } }
                 OutlinedButton(onClick = onSame, shape = CircleShape) { Text("Same floor") }
             }

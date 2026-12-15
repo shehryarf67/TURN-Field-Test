@@ -8,6 +8,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -381,12 +382,15 @@ fun ListRow(
             if (value != null) Text(value, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             trailing?.invoke()
-            if (checked != null) Switch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled,
-                modifier = Modifier.semantics { contentDescription = title })
+            // A switch row is one big toggle (the row itself is the touch target), not a tiny switch only.
+            if (checked != null) Switch(checked = checked, onCheckedChange = if (onClick == null && onCheckedChange != null) null else onCheckedChange,
+                enabled = enabled, modifier = Modifier.semantics { contentDescription = title })
             if (chevron) Icon(Icons.Outlined.ChevronRight, null, tint = MaterialTheme.colorScheme.outline)
         }
     }
     if (onClick != null) Surface(onClick = onClick, enabled = enabled, color = Color.Transparent, modifier = modifier.fillMaxWidth(), content = rowContent)
+    else if (checked != null && onCheckedChange != null) Box(modifier.fillMaxWidth().toggleable(value = checked, enabled = enabled,
+        role = androidx.compose.ui.semantics.Role.Switch, onValueChange = onCheckedChange)) { rowContent() }
     else Box(modifier.fillMaxWidth()) { rowContent() }
 }
 

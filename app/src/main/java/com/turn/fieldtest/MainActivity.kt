@@ -196,6 +196,7 @@ class MainActivity : ComponentActivity() {
                     onReplayStopped = runtimeViewModel::stopReplay,
                     onOpenAppSettings = ::openAppSettings,
                     onOpenLocationSettings = ::openLocationSettings,
+                    onOpenWifiSettings = ::openWifiSettings,
                     onRawRecordingSaveRequested = {
                         pendingRawSaveName = null
                         rawRecordingLauncher.launch(runtimeViewModel.rawRecordingFileFor(null)?.name
@@ -291,6 +292,11 @@ class MainActivity : ComponentActivity() {
 
     private fun openLocationSettings() {
         runCatching { startActivity(Intent(android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS)) }
+    }
+
+    private fun openWifiSettings() {
+        val panel = if (android.os.Build.VERSION.SDK_INT >= 29) android.provider.Settings.Panel.ACTION_WIFI else android.provider.Settings.ACTION_WIFI_SETTINGS
+        runCatching { startActivity(Intent(panel)) }
     }
 
     private fun withWifiPermissions(source: PermissionSource, action: () -> Unit) {

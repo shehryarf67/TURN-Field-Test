@@ -46,6 +46,8 @@ data class TurnSettings(
     val allowTrackingOutsideBuilding: Boolean = false,
     /** Settings → Advanced: show the AR floor mapper (labs). */
     val showArMapper: Boolean = false,
+    /** Settings: show the tester tools (true-position checks, floor detection details, building setup). On by default. */
+    val testerTools: Boolean = true,
     /** Per-floor "Mirror left/right" choices (floor id -> on); a floor without one uses MirroredFrame.defaultFor. */
     val mirrorOverrides: Map<String, Boolean> = emptyMap(),
     /** "Set map direction": per building (venue id), the compass azimuth of map-up in radians (MapNorth). */
@@ -120,6 +122,7 @@ class DataStoreTurnSettingsRepository(context: Context) : TurnSettingsRepository
         surveyScanTarget = preferences[Keys.SURVEY_SCAN_TARGET] ?: 6,
         allowTrackingOutsideBuilding = preferences[Keys.ALLOW_OUTSIDE_BUILDING] ?: false,
         showArMapper = preferences[Keys.SHOW_AR_MAPPER] ?: false,
+        testerTools = preferences[Keys.TESTER_TOOLS] ?: true,
         mirrorOverrides = com.turn.fieldtest.core.MirroredFrame.decode(preferences[Keys.MIRROR_OVERRIDES]),
         mapNorthOffsets = com.turn.fieldtest.core.MapNorth.decode(preferences[Keys.MAP_NORTH_OFFSETS]),
     ).normalized()
@@ -151,6 +154,7 @@ class DataStoreTurnSettingsRepository(context: Context) : TurnSettingsRepository
         preferences[Keys.SURVEY_SCAN_TARGET] = value.surveyScanTarget
         preferences[Keys.ALLOW_OUTSIDE_BUILDING] = value.allowTrackingOutsideBuilding
         preferences[Keys.SHOW_AR_MAPPER] = value.showArMapper
+        preferences[Keys.TESTER_TOOLS] = value.testerTools
         preferences[Keys.MIRROR_OVERRIDES] = com.turn.fieldtest.core.MirroredFrame.encode(value.mirrorOverrides)
         preferences[Keys.MAP_NORTH_OFFSETS] = com.turn.fieldtest.core.MapNorth.encode(value.mapNorthOffsets)
     }
@@ -180,6 +184,7 @@ class DataStoreTurnSettingsRepository(context: Context) : TurnSettingsRepository
         val SURVEY_SCAN_TARGET = intPreferencesKey("survey_scan_target")
         val ALLOW_OUTSIDE_BUILDING = booleanPreferencesKey("allow_tracking_outside_building")
         val SHOW_AR_MAPPER = booleanPreferencesKey("show_ar_mapper")
+        val TESTER_TOOLS = booleanPreferencesKey("tester_tools")
         val MIRROR_OVERRIDES = stringSetPreferencesKey("mirror_overrides")
         val MAP_NORTH_OFFSETS = stringSetPreferencesKey("map_north_offsets")
     }

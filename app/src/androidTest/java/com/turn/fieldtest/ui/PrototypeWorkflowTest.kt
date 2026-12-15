@@ -211,9 +211,9 @@ class PrototypeWorkflowTest {
         sliders.assertCountEquals(4)
         repeat(4) { sliders[it].assertIsNotEnabled() }
         compose.onNodeWithText("Device-offset normalization").performScrollTo()
-        compose.onAllNodes(isToggleable())[1].assertIsNotEnabled()
+        compose.onNode(isToggleable() and hasText("Device-offset normalization", substring = true)).assertIsNotEnabled()
         compose.onNodeWithText("Dark mode").performScrollTo()
-        compose.onAllNodes(isToggleable())[0].assertIsEnabled()
+        compose.onNode(isToggleable() and hasText("Dark mode", substring = true)).assertIsEnabled()
     }
 
     @Test fun liveHeadingControlsDeclareLeftWithoutMovingOrClearingTrails() {

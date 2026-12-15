@@ -49,6 +49,8 @@ data class TurnAppActions(
     /** Android's app details page (permissions), and the Location settings page. */
     val onOpenAppSettings: () -> Unit = {},
     val onOpenLocationSettings: () -> Unit = {},
+    /** The Wi-Fi quick panel (Android 10+) or the Wi-Fi settings page. */
+    val onOpenWifiSettings: () -> Unit = {},
     val onRealSurveyStarted: (SurveyCaptureMetadata) -> Unit = {},
     val onRealSurveyFinished: () -> Unit = {},
     val onFloorLinksRefresh: () -> Unit = {},

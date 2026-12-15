@@ -58,11 +58,53 @@ class LiveFloorUiTest {
         compose.onNodeWithText("You're on Floor 4").assertDoesNotExist()
     }
 
+    @Test fun testerToolsOffHidesMarkTruePositionAndTheVotePercentage() {
+        val state = live(tracking())
+        compose.setContent { TurnApp(state) }
+        compose.onNodeWithText("Mark true position", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("Floor 4 · 92%").assertExists()
+        compose.runOnIdle { state.testerTools = false }
+        compose.onNodeWithText("Mark true position", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithText("Floor 4 · 92%").assertDoesNotExist()
+        compose.onNodeWithText("Floor 4", useUnmergedTree = true).assertExists()
+    }
+
+    @Test fun exploreWithNoMapsAndTesterToolsOffIsOneMessageAndOneButton() {
+        var imported = 0
+        val state = TurnAppState().apply { mode = DataMode.REAL_DEVICE; destination = TurnDestination.LIVE_LOCATE; startupLoading = false; testerTools = false }
+        compose.setContent { TurnTheme { com.turn.fieldtest.ui.screens.CanvasNavigationScreen(state, TurnAppActions(onMapperImportRequested = { imported++ })) } }
+        compose.onNodeWithText("No maps on this phone yet. Import one.", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("Import a map", useUnmergedTree = true).performClick()
+        compose.runOnIdle { assertEquals(1, imported) }
+    }
+
+    @Test fun fullscreenShowsTheFloorQuestionAndEnd() {
+        var ended = 0
+        val state = live(tracking()).apply {
+            navigationFullscreen = true
+            floorPrompt = FloorPromptUi(listOf(FloorPromptOption("Down to Floor 3", "canvas-f3")))
+        }
+        compose.setContent { TurnTheme { Surface(Modifier.fillMaxSize()) { FullscreenNavigationScreen(state, TurnAppActions(onRealLiveToggled = { ended++ })) } } }
+        compose.onNodeWithText("Did you change floors?", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("Same floor", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("End", useUnmergedTree = true).performClick()
+        compose.runOnIdle { assertEquals(1, ended) }
+    }
+
+    @Test fun wifiOffShowsAPlainCardWithTurnOnWifi() {
+        var opened = 0
+        val state = live(tracking()).apply { realWifiIssueCode = com.turn.fieldtest.platform.wifi.WifiScanIssue.WIFI_DISABLED }
+        compose.setContent { TurnApp(state, TurnAppActions(onOpenWifiSettings = { opened++ })) }
+        compose.onNodeWithText("Wi-Fi is off", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("Turn on Wi-Fi", useUnmergedTree = true).performClick()
+        compose.runOnIdle { assertEquals(1, opened) }
+    }
+
     @Test fun recentChangeIsAnnounced() {
         val state = live(tracking(confidence = 0.9, announcedAt = System.currentTimeMillis()))
         compose.setContent { TurnApp(state) }
         compose.onNodeWithText("You're on Floor 4").assertExists()
-        compose.onNodeWithText("Relocalize").assertDoesNotExist()
+        compose.onNodeWithText("Find me again").assertDoesNotExist()
     }
 
     @Test fun uncertainFloorKeepsBannerWithRelocalize() {
@@ -71,7 +113,7 @@ class LiveFloorUiTest {
         compose.setContent { TurnApp(state, TurnAppActions(onRealLiveRelocalizationRequested = { relocalized++ })) }
         compose.onAllNodesWithText("Floor uncertain", substring = true).onFirst().assertExists()
         compose.onNodeWithText("Not sure which floor").assertExists()
-        compose.onNodeWithText("Relocalize").performClick()
+        compose.onNodeWithText("Find me again").performClick()
         compose.runOnIdle { assertEquals(1, relocalized) }
     }
 
@@ -80,7 +122,7 @@ class LiveFloorUiTest {
         compose.setContent { TurnApp(state) }
         compose.onNodeWithText("Floor 4 · 92%").assertDoesNotExist()
         compose.onNodeWithText("Floor uncertain", substring = true).assertDoesNotExist()
-        compose.onNodeWithText("Relocalize").assertDoesNotExist()
+        compose.onNodeWithText("Find me again").assertDoesNotExist()
         compose.onNodeWithText("End navigation").assertIsDisplayed()
     }
 

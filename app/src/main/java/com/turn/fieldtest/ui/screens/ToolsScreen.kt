@@ -56,7 +56,7 @@ fun ToolsScreen(state: TurnAppState, actions: TurnAppActions) {
             }
             GroupedList {
                 // AR mapper (labs): only when switched on in Settings → Advanced.
-                if (state.showArMapper) {
+                if (state.testerTools && state.showArMapper) {
                     ListRow(MAP_WITH_PHONE, subtitle = "Create a floor plan from room corners (labs)",
                         icon = Icons.Outlined.ViewInAr, iconColor = Color(0xFF5E5CE6),
                         enabled = state.canOpenArMapper && state.activeProject != null,
@@ -65,6 +65,7 @@ fun ToolsScreen(state: TurnAppState, actions: TurnAppActions) {
                         color = c.warning, modifier = Modifier.padding(start = 58.dp, end = 16.dp, bottom = 8.dp))
                     ListDivider()
                 }
+                if (state.testerTools) {
                 ListRow("1 · Map setup", subtitle = if (state.hasUnsavedMapChanges) "You have unsaved changes · save them before recording Wi-Fi"
                     else "Set the scale, draw paths and add places", icon = Icons.Outlined.DesignServices,
                     iconColor = Color(0xFFFF9500), onClick = { state.selectDestination(TurnDestination.FLOOR_EDITOR) })
@@ -73,9 +74,10 @@ fun ToolsScreen(state: TurnAppState, actions: TurnAppActions) {
                     "${state.surveyPointProgress.values.count { it.status == "COMPLETED" }} of ${state.referencePoints.size} points done",
                     icon = Icons.Outlined.Wifi, iconColor = Color(0xFF32ADE6), onClick = { state.selectDestination(TurnDestination.SURVEY) })
                 ListDivider()
-                ListRow("3 · Explore & navigate", subtitle = "Find rooms and follow a route",
+                }
+                ListRow(if (state.testerTools) "3 · Explore & navigate" else "Explore & navigate", subtitle = "Find rooms and follow a route",
                     icon = Icons.Outlined.NearMe, iconColor = c.accent, onClick = { state.selectDestination(TurnDestination.LIVE_LOCATE) })
-                if (state.projects.count { it.venueId == state.activeProject?.venueId } > 1) {
+                if (state.testerTools && state.projects.count { it.venueId == state.activeProject?.venueId } > 1) {
                     ListDivider()
                     ListRow("Link floors", subtitle = "Stairs, lifts and floor heights · ${state.floorConnectors.size} " +
                         if (state.floorConnectors.size == 1) "link" else "links", icon = Icons.Outlined.Stairs, iconColor = Color(0xFF34C759),
@@ -85,7 +87,7 @@ fun ToolsScreen(state: TurnAppState, actions: TurnAppActions) {
         }
         GroupedList(header = "More") {
             listOf(Triple(TurnDestination.SETTINGS, Icons.Outlined.Settings, "Appearance, map options and how positioning works"),
-                Triple(TurnDestination.DATA_EXPORT, Icons.Outlined.FileDownload, "Back up, restore and export your data"),
+                Triple(TurnDestination.DATA_EXPORT, Icons.Outlined.FileDownload, "Back up and export your data"),
                 Triple(TurnDestination.EVALUATE, Icons.AutoMirrored.Outlined.FactCheck, "Measure how accurate positioning is at known points"),
                 Triple(TurnDestination.RADIO_DIAGNOSTICS, Icons.Outlined.Sensors, "Technical: Wi-Fi, sensors, raw recordings and markers"))
                 .forEachIndexed { index, (destination, icon, detail) ->

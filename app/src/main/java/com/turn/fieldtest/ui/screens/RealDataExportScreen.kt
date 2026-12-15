@@ -41,7 +41,7 @@ fun RealDataExportScreen(
         if (state.surveyRunning || state.liveRunning) Text("Stop recording Wi-Fi and navigation before exporting.",
             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
         SectionCard("Back up everything", "One file with all your data — save one after each mapping or testing session") {
-            Text("Includes every map, Wi-Fi recording, session and position estimate. Floor plan pictures stay on the phone; copy them separately if you need them.",
+            Text("Includes every map, Wi-Fi recording, session and position estimate. Floor plan pictures aren't included in the backup; copy them separately if you need them.",
                 style = MaterialTheme.typography.bodySmall)
             Button(shape=MaterialTheme.shapes.small,
                 onClick = { backup.launch("turn-database-${System.currentTimeMillis()}.json") },

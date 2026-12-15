@@ -35,11 +35,11 @@ class BuildingPresenceUiTest {
         compose.onNodeWithText("I'm in the building").assertDoesNotExist()
     }
 
-    @Test fun backInTheBuildingOffersSetMyPosition() {
+    @Test fun backInTheBuildingOffersFindMeAgain() {
         var relocalised = 0
         compose.setContent { TurnTheme { PresenceBanner("Back in C block · finding your position from Wi-Fi", out = false, retry = false,
             onRetry = {}, onSetPosition = { relocalised++ }) } }
-        compose.onNodeWithText("Set my position").performClick()
+        compose.onNodeWithText("Find me again").performClick()
         compose.runOnIdle { assertEquals(1, relocalised) }
     }
 

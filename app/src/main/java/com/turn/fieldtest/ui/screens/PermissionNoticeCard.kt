@@ -39,3 +39,25 @@ internal fun PermissionNoticeCard(state: TurnAppState, source: PermissionSource,
         }
     }
 }
+
+/**
+ * Wi-Fi trouble while navigating, in plain words with the fix beside it (Wi-Fi off gets "Turn on Wi-Fi").
+ * Problems that come only from a code (no plain notice) fall back to the short message; nothing when all is well.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun WifiProblemCard(notice: com.turn.fieldtest.ui.WifiNotice, onTurnOnWifi: () -> Unit, onOpenLocationSettings: () -> Unit,
+    onOpenAppSettings: () -> Unit, modifier: Modifier = Modifier) {
+    PremiumCard(modifier.fillMaxWidth()) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(notice.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = TurnColors.current.warning)
+            Text(notice.text, style = MaterialTheme.typography.bodySmall)
+            when (notice.action) {
+                com.turn.fieldtest.ui.WifiNoticeAction.TURN_ON_WIFI -> TextButton(onClick = onTurnOnWifi) { Text("Turn on Wi-Fi") }
+                com.turn.fieldtest.ui.WifiNoticeAction.OPEN_LOCATION_SETTINGS -> TextButton(onClick = onOpenLocationSettings) { Text("Turn on Location") }
+                com.turn.fieldtest.ui.WifiNoticeAction.OPEN_APP_SETTINGS -> TextButton(onClick = onOpenAppSettings) { Text("Open app settings") }
+                com.turn.fieldtest.ui.WifiNoticeAction.NONE -> {}
+            }
+        }
+    }
+}

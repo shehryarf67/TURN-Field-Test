@@ -27,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.geometry.Offset
@@ -77,6 +78,9 @@ import com.turn.fieldtest.ui.CLIMBING_STAIRS_TEXT
 import com.turn.fieldtest.ui.HEADING_CHECK_HINT
 import com.turn.fieldtest.ui.headingCheckHintVisible
 import com.turn.fieldtest.ui.wifiThinksText
+import com.turn.fieldtest.ui.NavigationConfidence
+import com.turn.fieldtest.ui.advice
+import com.turn.fieldtest.ui.wifiNotice
 import com.turn.fieldtest.ui.viewingFloorBannerText
 import com.turn.fieldtest.ui.floorTrackingOffRouteText
 import com.turn.fieldtest.ui.otherFloorPlaceGroups
@@ -96,7 +100,11 @@ import com.turn.fieldtest.ui.theme.TurnColors
 import com.turn.fieldtest.ui.theme.TurnAmber
 import com.turn.fieldtest.ui.theme.TurnMint
 import com.turn.fieldtest.ui.theme.TurnRed
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -104,11 +112,13 @@ import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-/** "I'm here": re-seed the live position where you tap (also offered when the dot is off the map). */
-internal const val IM_HERE = "I'm here"
+/** "Set my position": re-seed the live position where you tap (also offered when the dot is off the map). */
+internal const val IM_HERE = "Set my position"
+/** First option when choosing a start: Wi-Fi works out where you are. */
+internal const val WIFI_START = "Use Wi-Fi to find me"
 internal const val IM_HERE_PROMPT = "Tap where you are standing"
 internal const val TRUE_POSITION_PROMPT = "Tap where you really are standing (this only measures the error; it does not move the dot)"
-internal const val OFF_MAP_NOTICE = "Off the map · dot held. Tap I'm here to set your position."
+internal const val OFF_MAP_NOTICE = "Off the map · dot held. Tap Set my position to place yourself."
 
 /** Room types offered as search shortcuts (never "Other"); a type only appears when a place has it. */
 private fun shownTypes(places: List<Pair<String, String>>): List<RoomType> =
@@ -143,9 +153,27 @@ private fun walkingTime(metres: Double): String {
 }
 
 /** Canvas is a presentation of the existing real-device session, never a second positioning engine. */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
+    // With the tester tools off and no map yet, Explore is one plain message and one button.
+    if (!state.testerTools && state.projects.isEmpty() && !state.realMapReady && !state.startupLoading) EmptyExplore(actions)
+    else CanvasNavigationContent(state, actions)
+}
+
+@Composable
+private fun EmptyExplore(actions: TurnAppActions) {
+    Column(Modifier.fillMaxSize().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+        Text(NO_MAPS_YET, style = MaterialTheme.typography.titleMedium, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        Spacer(Modifier.height(16.dp))
+        PrimaryButton(onClick = actions.onMapperImportRequested) { Text("Import a map") }
+    }
+}
+
+internal const val NO_MAPS_YET = "No maps on this phone yet. Import one."
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CanvasNavigationContent(state: TurnAppState, actions: TurnAppActions) {
     var sheet by rememberSaveable(state.screenStateKey) { mutableStateOf<String?>(null) }
     var query by rememberSaveable(state.screenStateKey) { mutableStateOf("") }
     var category by rememberSaveable(state.screenStateKey) { mutableStateOf<String?>(null) }
@@ -159,10 +187,17 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
     var startAttempted by rememberSaveable(state.screenStateKey) { mutableStateOf(false) }
     var confirmClearDestination by remember { mutableStateOf(false) }
     var cardHeightPx by remember { mutableIntStateOf(0) }
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(state.liveRunning) { while (state.liveRunning) { now = System.currentTimeMillis(); delay(1000) } }
-    val age = state.liveEstimateEpochMillis?.let { (now - it).coerceAtLeast(0) / 1000 }
-    val confidence = navigationConfidence(state, age, now)
+    var topBarPx by remember { mutableIntStateOf(0) }
+    // The 1 Hz clock is read only by the live card and by derived values that change rarely, so the whole screen
+    // does not recompose every second.
+    val nowState = remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(state.liveRunning) { while (state.liveRunning) { nowState.longValue = System.currentTimeMillis(); delay(1000) } }
+    val ageState = remember { derivedStateOf { state.liveEstimateEpochMillis?.let { (nowState.longValue - it).coerceAtLeast(0) / 1000 } } }
+    val confidenceLevel by remember { derivedStateOf { navigationConfidenceLevel(state, ageState.value, nowState.longValue) } }
+    val confidence = confidenceLevel.advice()
+    val estimateStale by remember { derivedStateOf { (ageState.value ?: 0L) > 20L } }
+    val guidance by remember { derivedStateOf { guidanceReady(state.realLiveInitialized, ageState.value, state.liveFloorTracking, state.liveLastKnown) } }
+    val floorBannerNow by remember { derivedStateOf { floorBannerVisible(state.liveFloorTracking, nowState.longValue) } }
     val selected = state.destinations.firstOrNull { it.id == state.selectedDestinationId }
     // Phase 3: a destination picked from another floor of the building (null for places on the open floor).
     val otherFloorPlace = if (selected == null) state.selectedPlaceOnOtherFloor() else null
@@ -188,11 +223,16 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
         }.getOrNull()
     }
     val routePreview = previewResult?.route
-    val placeDistances = remember(previewGraph, previewStart, state.stepFreeRouting) {
-        if (previewGraph == null || previewStart == null) emptyMap() else previewGraph.nodes.filter { it.poiId != null }.mapNotNull { node ->
-            runCatching { sameFloorRoute(previewGraph, MetricPoint(previewStart.x.toDouble(), previewStart.y.toDouble()), node.id,
-                state.stepFreeRouting).route }.getOrNull()?.let { node.poiId!! to it.distanceMetres }
-        }.toMap()
+    // Distances to every place are worked out off the main thread (a big floor has hundreds of routes).
+    val stepFree = state.stepFreeRouting
+    var placeDistances by remember { mutableStateOf(emptyMap<String, Double>()) }
+    LaunchedEffect(previewGraph, previewStart, stepFree) {
+        placeDistances = if (previewGraph == null || previewStart == null) emptyMap() else withContext(Dispatchers.Default) {
+            previewGraph.nodes.filter { it.poiId != null }.mapNotNull { node ->
+                runCatching { sameFloorRoute(previewGraph, MetricPoint(previewStart.x.toDouble(), previewStart.y.toDouble()), node.id,
+                    stepFree).route }.getOrNull()?.let { node.poiId!! to it.distanceMetres }
+            }.toMap()
+        }
     }
     // Route preview to another floor: planned by the view model for the chosen start (phase 3).
     val crossRoute = if (otherFloorPlace != null && !state.liveRunning) state.shownFloorRoute() else null
@@ -238,7 +278,14 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
         state.liveRunning || state.liveCloseFailed -> actions.onRealLiveToggled()
         !startChosen -> openStart()
         selected == null && otherFloorPlace == null && !positionOnly -> openDestinations()
+        // With a map direction set the compass gives the facing direction, so Start is one tap (the sheet opens if it cannot).
+        !state.liveRunning && state.mapNorthOffset != null && canStart -> { state.startWithCompass = true; startAttempted = true; actions.onRealLiveToggled() }
         else -> openDirection()
+    }
+    LaunchedEffect(state.realLiveStatus) {
+        // The compass could not start the walk (unreliable or not ready): offer the manual direction instead.
+        if (startAttempted && !state.liveRunning && !state.liveStarting && state.mapNorthOffset != null && state.realLiveStatus.startsWith("Compass") &&
+            sheet == null) sheet = "direction"
     }
     fun selectStart(point: Offset, label: String, placeId: String? = null) {
         wifiStartChosen = false
@@ -290,21 +337,10 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
         }
     }
     val live = state.liveRunning || state.liveStarting || state.liveCloseFailed
-    // Phase 3: on a route to another floor, the shown floor's leg leads to its link rather than the destination.
-    val liveLeg = if (state.liveRunning) state.liveFloorRoute?.let { floorLeg(it, state.activeProject?.floorId) } else null
-    // Turn instructions only from a fresh estimate on a confirmed floor (D2); otherwise "Finding your position…".
-    val guidance = guidanceReady(state.realLiveInitialized, age, state.liveFloorTracking, state.liveLastKnown)
-    val instruction = if (state.liveRunning && guidance && selectedName != null && state.routePoints.size >= 2)
-        nextInstruction(state.routePoints, liveLeg?.target ?: selectedName) else null
-    // "then stairs up to Floor 4" when this leg ends at a link rather than a turn or the destination.
-    val bannerThen = instruction?.let { step ->
-        val link = liveLeg?.connector
-        if (step.turnLeft == null && link != null) connectorThenText(link.kind.label, link.levelDelta,
-            state.liveFloorRoute?.floorNames?.get(link.toFloorId) ?: link.toFloorId) else step.then
-    }
-    val floorBanner = live && floorBannerVisible(state.liveFloorTracking, now)
-    val connectorBanner = if (state.liveRunning) connectorBannerText(liveLeg,
-        state.realLivePosition?.let { MetricPoint(it.x.toDouble(), it.y.toDouble()) }) else null
+    val nav = liveNav(state, guidance, selectedName)
+    val instruction = nav.instruction
+    val floorBanner = live && floorBannerNow
+    val connectorBanner = nav.connectorBanner
     val backdrop = rememberBackdrop()
     val tokens = TurnColors.current
     val haptics = rememberHaptics()
@@ -319,7 +355,8 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
     LaunchedEffect(arrival) { if (arrival != null) { sheet = null; sheetSnap = SheetSnap.FULL } }
     // Something needs the user (floor question, off the map, lost presence, a floor notice): open to half height.
     // A drag afterwards wins until the next such event.
-    val attentionKey = if (live) listOf(state.floorPrompt != null, state.liveOffMap, state.presenceBanner != null, state.floorLinkNotice) else null
+    val wifiNeedsYou = wifiNotice(state.realWifiIssueCode)?.let { it.action != com.turn.fieldtest.ui.WifiNoticeAction.NONE } == true
+    val attentionKey = if (live) listOf(state.floorPrompt != null, state.liveOffMap, state.presenceBanner != null, state.floorLinkNotice, wifiNeedsYou) else null
     LaunchedEffect(attentionKey) {
         if (attentionKey != null && attentionKey.any { it == true || (it is String) } && sheetSnap == SheetSnap.PEEK) sheetSnap = SheetSnap.HALF
     }
@@ -333,11 +370,35 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
     val shownFloorId = state.activeProject?.floorId
     var lastFloorId by remember { mutableStateOf(shownFloorId) }
     LaunchedEffect(shownFloorId) { if (state.liveRunning && shownFloorId != lastFloorId) haptics.tick(); lastFloorId = shownFloorId }
+    // The tap handler reads the latest state each time but keeps one identity, so the map is not handed a new lambda every frame.
+    val latestMapTap by rememberUpdatedState<(Offset, Float) -> Unit> { point, _ ->
+
+            when {
+                state.pickingHere && state.liveRunning -> { haptics.tick(); actions.onLiveHereTapped(point) }
+                state.pickingTruth && state.liveRunning -> { haptics.tick(); actions.onTruthPointTapped(point) }
+                state.pickingStart && !state.sessionLocked -> selectStart(point, "Point on map")
+                state.pickingHeading -> {
+                    val origin = if (state.liveRunning) state.realLivePosition else state.manualStartPoint
+                    if (origin != null) runCatching {
+                        MapHeading.toward(MetricPoint(origin.x.toDouble(), origin.y.toDouble()), MetricPoint(point.x.toDouble(), point.y.toDouble()))
+                    }.onSuccess {
+                        chooseDirection((Math.toDegrees(it) + 360.0) % 360.0)
+                        state.pickingHeading = false; sheet = if (state.liveRunning) "options" else "direction"
+                    }.onFailure { state.realHeadingStatus = it.message ?: "Choose a point farther ahead" }
+                }
+        }
+    }
+    val mapTap = remember { { point: Offset, tolerance: Float -> latestMapTap(point, tolerance) } }
+    val floorIdForPreview = state.activeProject?.floorId
+    val previewRouteOffsets = remember(routePreview, crossRoute, floorIdForPreview, state.liveRunning) {
+        if (state.liveRunning) null
+        else (routePreview?.points ?: crossRoute?.let { floorLeg(it, floorIdForPreview) }?.points)?.map { Offset(it.x.toFloat(), it.y.toFloat()) } ?: emptyList()
+    }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val landscape = maxWidth > maxHeight
         val density = LocalDensity.current
         val cardWidth = if (landscape) 340.dp else maxWidth.coerceAtMost(480.dp)
-        val peekPx = with(density) { 120.dp.toPx() }
+        val peekPx = with(density) { (120f * density.fontScale.coerceIn(1f, 1.6f)).dp.toPx() }
         val halfPx = with(density) { (maxHeight * 0.45f).toPx() }
         val sheetMaxHeight = if (landscape) maxHeight - 24.dp else maxHeight * 0.55f - 12.dp
         val canDrag = !landscape && arrival == null
@@ -391,78 +452,35 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
         // The map viewport follows the visible sheet while navigating (the follow camera keeps the dot above it);
         // planning keeps the open sheet's height, so moving the sheet never re-fits the camera.
         val cardHeight = with(density) { cardHeightPx.toDp() }
-        val visibleCardHeight = with(density) { (cardHeightPx - (if (arrival == null) sheetDrag.coerceIn(0f, maxSheetDrag) else 0f)).coerceAtLeast(0f).toDp() }
-        val noticeShown = state.liveRunning && (state.pickingHere || state.pickingTruth || state.liveOffMap || state.floorLinkNotice != null || state.viewingFloorId != null)
-        val topInset = if (live) (if (floorBanner || connectorBanner != null || noticeShown) 168.dp else 104.dp) else if (state.pickingStart || state.pickingHeading) 76.dp else 124.dp
+        // Follows the resting stop, not every frame of a drag, so dragging the sheet never recomposes the map.
+        val restingDrag = if (arrival == null) stops[sheetSnap.coerceIn(0, 2)].coerceIn(0f, maxSheetDrag) else 0f
+        val visibleCardHeight = with(density) { (cardHeightPx - restingDrag).coerceAtLeast(0f).toDp() }
+        // The banner column's measured height (not a guess) is how far down the map's usable area starts.
+        val fallbackTop = if (live) 104.dp else if (state.pickingStart || state.pickingHeading) 76.dp else 124.dp
+        val topInset = if (topBarPx > 0) with(density) { topBarPx.toDp() } else fallbackTop
         val mapInsets = if (landscape) PaddingValues(start = cardWidth + 16.dp, top = topInset, end = 8.dp, bottom = 8.dp)
             else PaddingValues(top = topInset, bottom = (if (state.liveRunning) visibleCardHeight else cardHeight) + 8.dp,
                 start = 8.dp, end = 8.dp)
         NavigationMap(state, Modifier.fillMaxSize().backdropSource(backdrop), showPosition = true, showGraph = state.debugOverlays,
-            showReferences = state.pickingStart, viewportPadding = mapInsets, compactControls = true,
-            previewRoute = if(!state.liveRunning) (routePreview?.points ?: crossRoute?.let { floorLeg(it, state.activeProject?.floorId) }?.points)
-                ?.map { Offset(it.x.toFloat(),it.y.toFloat()) } ?: emptyList() else null,
+            showReferences = state.pickingStart, viewportPadding = mapInsets, compactControls = false,
+            previewRoute = previewRouteOffsets,
             focusDestination = !state.pickingStart && !state.pickingHeading,
             controlsPadding = if (landscape) PaddingValues(12.dp) else PaddingValues(end = 12.dp, bottom = visibleCardHeight + 16.dp),
             rotateToFit = true, roomLabels = true,
             liveFollowView = true, holdCameraBearing = state.pickingHeading || state.pickingHere || state.pickingTruth || sheet == "direction",
             onDestinationTapped = if (state.pickingStart || state.pickingHeading || state.pickingHere || state.pickingTruth) null else actions.onDestinationSelected,
-            onTap = { point, _ ->
-                when {
-                    state.pickingHere && state.liveRunning -> { haptics.tick(); actions.onLiveHereTapped(point) }
-                    state.pickingTruth && state.liveRunning -> { haptics.tick(); actions.onTruthPointTapped(point) }
-                    state.pickingStart && !state.sessionLocked -> selectStart(point, "Point on map")
-                    state.pickingHeading -> {
-                        val origin = if (state.liveRunning) state.realLivePosition else state.manualStartPoint
-                        if (origin != null) runCatching {
-                            MapHeading.toward(MetricPoint(origin.x.toDouble(), origin.y.toDouble()), MetricPoint(point.x.toDouble(), point.y.toDouble()))
-                        }.onSuccess {
-                            chooseDirection((Math.toDegrees(it) + 360.0) % 360.0)
-                            state.pickingHeading = false; sheet = if (state.liveRunning) "options" else "direction"
-                        }.onFailure { state.realHeadingStatus = it.message ?: "Choose a point farther ahead" }
-                    }
-                }
-            })
-        Column(Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+            onTap = mapTap)
+        // In landscape the sheet sits at the start, so the banners start after it (the floor badge below does the same).
+        Column(Modifier.align(if (landscape) Alignment.TopStart else Alignment.TopCenter)
+            .onSizeChanged { topBarPx = it.height }
+            .then(if (landscape) Modifier.padding(start = cardWidth + 28.dp, end = 14.dp, top = 10.dp, bottom = 10.dp)
+                else Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (live) {
-                Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier.softShadow(RoundedCornerShape(24.dp), Elevation.floating).animateContentSize()) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        if (instruction != null) Icon(Icons.Outlined.North, null, Modifier.size(36.dp)
-                            .rotate((90.0 - mapToScreen(instruction.mapHeadingDegrees)).toFloat()))
-                        else Icon(Icons.Outlined.MyLocation, null, Modifier.size(26.dp))
-                        Column(Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite }) {
-                            Text(when {
-                                state.arrival != null -> com.turn.fieldtest.ui.arrivedText(state.arrival!!.name)
-                                instruction != null -> instructionTitle(instruction.distanceMetres, instruction.turnLeft)
-                                state.liveStarting -> "Starting…"
-                                state.liveRunning && state.floorChangePending -> if (state.floorHoldActive) AT_STAIRS_TEXT else CLIMBING_STAIRS_TEXT
-                                !state.realLiveInitialized -> "Finding your position"
-                                state.liveRunning && selectedName != null && !guidance -> FINDING_POSITION_TEXT
-                                selected == null -> "Showing your position"
-                                else -> state.routeStatus
-                            }, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 2)
-                            Text(bannerThen ?: confidence, style = MaterialTheme.typography.bodySmall, maxLines = 2)
-                        }
-                        IconButton(onClick = { state.navigationFullscreen = true }) { Icon(Icons.Outlined.Fullscreen, "Full screen map") }
-                        IconButton(onClick = { sheet = "options" }) { Icon(Icons.Outlined.MoreHoriz, "Map options") }
-                    }
+                LiveBannerStack(state, actions, nav, selectedName, guidance, confidence, floorBanner, { mapToScreen(it) }, showFloorPrompt = false) {
+                    IconButton(onClick = { state.navigationFullscreen = true }) { Icon(Icons.Outlined.Fullscreen, "Full screen map") }
+                    IconButton(onClick = { sheet = "options" }) { Icon(Icons.Outlined.MoreHoriz, "Map options") }
                 }
-                val tracking = state.liveFloorTracking
-                val presence = state.presenceBanner
-                val linkNotice = state.floorLinkNotice
-                val viewing = state.viewingFloorId?.takeIf { state.liveRunning }
-                if (viewing != null && tracking != null) LiveNoticeBanner(viewingFloorBannerText(
-                    tracking.sessionFloors.firstOrNull { it.id == viewing }?.name ?: viewing, tracking.floorName), "Back") { actions.onLiveFloorViewed(tracking.floorId) }
-                else if (state.pickingHere && state.liveRunning) LiveNoticeBanner(IM_HERE_PROMPT, "Cancel") { state.pickingHere = false }
-                else if (state.pickingTruth && state.liveRunning) LiveNoticeBanner(TRUE_POSITION_PROMPT, "Cancel") { state.pickingTruth = false }
-                else if (presence != null) PresenceBanner(presence, state.outOfBuilding, state.presenceRetry, actions.onPresenceRetry, actions.onRealLiveRelocalizationRequested)
-                else if (state.liveOffMap && state.liveRunning) LiveNoticeBanner(OFF_MAP_NOTICE, IM_HERE) { state.pickingHere = true }
-                else if (floorBanner && tracking != null) LiveFloorBanner(tracking, actions.onRealLiveRelocalizationRequested)
-                else if (linkNotice != null && state.liveRunning) LiveNoticeBanner(linkNotice, "Dismiss") { state.floorLinkNotice = null }
-                else connectorBanner?.let { ConnectorBanner(it) }
             } else if (state.pickingStart || state.pickingHeading) {
                 FrostedSurface(shape = CircleShape, backdrop = backdrop, shadow = Elevation.floating) {
                     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -477,20 +495,22 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
                     }
                 }
             } else {
-                // Frosted search pill floating over the map (the floor switcher rides in it as a round chip).
+                // Frosted search pill floating over the map. "Search places" has its own wide tap zone; the floor chip and the
+                // two buttons sit compactly at the end, so a tap in the middle of the bar always opens search.
                 FrostedSurface(shape = CircleShape, backdrop = backdrop, shadow = Elevation.floating) {
-                    Surface(onClick = { openDestinations() }, shape = CircleShape, color = Color.Transparent) {
-                        Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 16.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.weight(1f).heightIn(min = 48.dp).clip(CircleShape)
+                            .clickable(role = Role.Button, onClickLabel = "Search places") { openDestinations() }.padding(start = 12.dp, end = 8.dp),
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Icon(Icons.Outlined.Search, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text("Search places", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                            FloorSwitcher(state, actions)
-                            IconButton(onClick = { state.navigationFullscreen = true }, Modifier.size(40.dp)) {
-                                Icon(Icons.Outlined.Fullscreen, "Full screen map", tint = MaterialTheme.colorScheme.primary) }
-                            IconButton(onClick = { sheet = "options" }, Modifier.size(40.dp)) {
-                                Icon(Icons.Outlined.MoreVert, "Map options", tint = MaterialTheme.colorScheme.primary) }
                         }
+                        FloorSwitcher(state, actions)
+                        IconButton(onClick = { state.navigationFullscreen = true }) {
+                            Icon(Icons.Outlined.Fullscreen, "Full screen map", tint = MaterialTheme.colorScheme.primary) }
+                        IconButton(onClick = { sheet = "options" }) {
+                            Icon(Icons.Outlined.MoreVert, "Map options", tint = MaterialTheme.colorScheme.primary) }
                     }
                 }
                 val shownCategories = shownTypes(state.destinations.map { it.kind to it.name })
@@ -519,12 +539,12 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
         if (!state.pickingStart && !state.pickingHeading) FrostedSurface(
             modifier = Modifier.align(if (landscape) Alignment.BottomStart else Alignment.BottomCenter).width(cardWidth)
                 .then(if (landscape) Modifier.padding(12.dp) else Modifier).onSizeChanged { cardHeightPx = it.height }
-                .offset { IntOffset(0, if (arrival == null) sheetDrag.coerceIn(0f, maxSheetDrag).roundToInt() else 0) },
+                .graphicsLayer { translationY = if (arrival == null) sheetDrag.coerceIn(0f, maxSheetDrag) else 0f },
             shape = if (landscape) RoundedCornerShape(28.dp) else RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             backdrop = backdrop) {
           Column(Modifier.nestedScroll(sheetConnection)) {
             // Grab handle: drag the sheet between peek, half and full, or tap it to step through them (portrait only).
-            if (!landscape && arrival == null) Box(Modifier.fillMaxWidth().height(22.dp)
+            if (!landscape && arrival == null) Box(Modifier.fillMaxWidth().height(32.dp)
                 .semantics { contentDescription = "Details sheet" }
                 .draggable(rememberDraggableState { delta -> sheetDrag = (sheetDrag + delta).coerceIn(0f, maxSheetDrag) },
                     Orientation.Vertical, onDragStopped = { velocity -> settleSheet(chooseSnapOffset(sheetDrag, velocity, stopsNow)) })
@@ -539,17 +559,17 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
                 if (arrival == null) PermissionNoticeCard(state, com.turn.fieldtest.platform.permissions.PermissionSource.NAVIGATION,
                     actions.onOpenAppSettings, actions.onOpenLocationSettings)
                 if (live && arrival != null) ArrivalCard(arrival, actions.onArrivalDone, actions.onNavigateSomewhereElse)
-                else if (live) LiveCard(state, selectedName, confidence, age, busy, onDirection = { sheet = "direction" },
+                else if (live) LiveCard(state, actions, selectedName, confidenceLevel, estimateStale, busy, onDirection = { sheet = "direction" },
                     onDestination = { openDestinations() }, onStop = actions.onRealLiveToggled,
                     onImHere = { state.pickingHere = true; sheetSnap = SheetSnap.PEEK },
                     onMarkTruth = { state.pickingHere = false; state.pickingTruth = true; sheetSnap = SheetSnap.PEEK },
-                    onMarker = actions.onRawMarker, onFloorPicked = actions.onLiveFloorPicked, now = now,
+                    onMarker = actions.onRawMarker, onFloorPicked = actions.onLiveFloorPicked, nowState = nowState,
                     onFloorViewed = actions.onLiveFloorViewed, onPromptFloor = actions.onFloorPromptAnswered,
                     onPromptSame = actions.onFloorPromptSameFloor, onHold = actions.onFloorHoldMarker)
                 else {
                     Text("Plan your route", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     FromToCard(
-                        from = when { previewStart != null -> startLabel ?: "Point on map"; wifiStartChosen -> "Detect with Wi-Fi"; else -> null },
+                        from = when { previewStart != null -> startLabel ?: "Point on map"; wifiStartChosen -> "Wi-Fi will find me"; else -> null },
                         to = selected?.name ?: otherFloorPlace?.let { "${it.name} · ${it.floorName}" } ?: if (positionOnly) "Just my position" else null,
                         onFrom = { openStart() }, onTo = { openDestinations() },
                         onSwap = if (startPlaceId != null && destinationNode != null) ({ swap() }) else null,
@@ -569,11 +589,14 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
                         FloorLegList(floorLegRows(crossRoute, state.activeProject?.floorId))
                     }
                     routeProblem?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                    if (selected != null && (destinationNode == null || (previewStart != null && routePreview == null)))
+                    if (state.testerTools && selected != null && (destinationNode == null || (previewStart != null && routePreview == null)))
                         TextButton(onClick = { state.selectDestination(TurnDestination.FLOOR_EDITOR) }) { Text("Open Map setup") }
-                    if (startAttempted || state.realWifiIssue != null) Text(state.realWifiIssue ?: state.realLiveStatus,
+                    val planNotice = wifiNotice(state.realWifiIssueCode)
+                    if (planNotice != null) WifiProblemCard(planNotice, actions.onOpenWifiSettings, actions.onOpenLocationSettings, actions.onOpenAppSettings)
+                    else if (startAttempted || state.realWifiIssue != null) Text(state.realWifiIssue ?: state.realLiveStatus,
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    PrimaryButton(onClick = { if (hasWalkableMap) primaryAction() else state.selectDestination(TurnDestination.FLOOR_EDITOR) },
+                    if (!hasWalkableMap && !state.testerTools) Text("This floor has no map yet.", style = MaterialTheme.typography.bodyMedium)
+                    else PrimaryButton(onClick = { if (hasWalkableMap) primaryAction() else state.selectDestination(TurnDestination.FLOOR_EDITOR) },
                         enabled = !busy && !state.sessionLocked && (!hasWalkableMap || !state.hasUnsavedMapChanges) && destinationReady,
                         modifier = Modifier.fillMaxWidth()) {
                         Icon(Icons.Outlined.NearMe, null); Spacer(Modifier.width(8.dp))
@@ -595,71 +618,83 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
         onDismiss = { confirmClearDestination = false }, dismissLabel = "Keep going")
     if (sheet != null) ModalBottomSheet(onDismissRequest = { sheet = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = tokens.raised, tonalElevation = 0.dp, shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)) {
-        Column(Modifier.fillMaxWidth().heightIn(max = 600.dp).verticalScroll(rememberScrollState()).imePadding()
-            .padding(start = 20.dp, end = 20.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            when (sheet) {
-                "destinations" -> {
-                    Text("Where to?", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                    if (startChosen) Text("Start set. Now choose where you want to go.", style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    OutlinedTextField(query, { query = it }, placeholder = { Text("Search rooms & places") }, leadingIcon = { Icon(Icons.Outlined.Search, null) },
-                        modifier = Modifier.fillMaxWidth(), singleLine = true, shape = CircleShape)
-                    // Phase 3: places on the building's other floors, grouped by floor below this floor's list.
-                    val otherFloorPlaces = state.buildingPlaces.filter { it.floorId != state.activeProject?.floorId }
-                    val shownCategories = shownTypes(state.destinations.map { it.kind to it.name } + otherFloorPlaces.map { it.kind to it.name })
-                    if (shownCategories.size > 1) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        shownCategories.forEach { c -> FilterChip(category == c.name, { category = if (category == c.name) null else c.name }, { Text(c.plural) },
-                            leadingIcon = { Icon(c.icon(), null, Modifier.size(18.dp)) }) }
+        val listModifier = Modifier.fillMaxWidth().heightIn(max = 600.dp).imePadding()
+        val listPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 24.dp)
+        // Long place lists scroll as lazy lists: only the rows on screen are built.
+        when (sheet) {
+            "destinations" -> {
+                // Phase 3: places on the building's other floors, grouped by floor below this floor's list.
+                val otherFloorPlaces = state.buildingPlaces.filter { it.floorId != state.activeProject?.floorId }
+                val shownCategories = shownTypes(state.destinations.map { it.kind to it.name } + otherFloorPlaces.map { it.kind to it.name })
+                val filtered = state.destinations.filter { it.id != startPlaceId && it.name.contains(query.trim(), ignoreCase = true) && inCategory(it.kind, it.name, category) }
+                    .sortedWith(compareBy({ placeDistances[it.id] ?: Double.MAX_VALUE }, { it.name }))
+                val otherGroups = otherFloorPlaceGroups(state.activeProject?.floorId, otherFloorPlaces) {
+                    it.name.contains(query.trim(), ignoreCase = true) && inCategory(it.kind, it.name, category) }
+                LazyColumn(listModifier, contentPadding = listPadding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    item { Text("Where to?", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold) }
+                    if (startChosen) item { Text("Start set. Now choose where you want to go.", style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    item { OutlinedTextField(query, { query = it }, placeholder = { Text("Search rooms & places") }, leadingIcon = { Icon(Icons.Outlined.Search, null) },
+                        modifier = Modifier.fillMaxWidth(), singleLine = true, shape = CircleShape) }
+                    if (shownCategories.size > 1) item {
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            shownCategories.forEach { c -> FilterChip(category == c.name, { category = if (category == c.name) null else c.name }, { Text(c.plural) },
+                                leadingIcon = { Icon(c.icon(), null, Modifier.size(18.dp)) }) }
+                        }
                     }
-                    val filtered = state.destinations.filter { it.id != startPlaceId && it.name.contains(query.trim(), ignoreCase = true) && inCategory(it.kind, it.name, category) }
-                        .sortedWith(compareBy({ placeDistances[it.id] ?: Double.MAX_VALUE }, { it.name }))
-                    val otherGroups = otherFloorPlaceGroups(state.activeProject?.floorId, otherFloorPlaces) {
-                        it.name.contains(query.trim(), ignoreCase = true) && inCategory(it.kind, it.name, category) }
-                    if (filtered.isEmpty() && otherGroups.isEmpty()) {
-                        Text(if (state.destinations.isEmpty() && otherFloorPlaces.isEmpty()) "There are no places on this floor yet." else "No places match your search.")
-                        TextButton(onClick = { sheet = null; state.selectDestination(TurnDestination.FLOOR_EDITOR) }) { Text("Add places in Map setup") }
+                    if (filtered.isEmpty() && otherGroups.isEmpty()) item {
+                        Column {
+                            Text(if (state.destinations.isEmpty() && otherFloorPlaces.isEmpty()) "There are no places on this floor yet." else "No places match your search.")
+                            if (state.testerTools) TextButton(onClick = { sheet = null; state.selectDestination(TurnDestination.FLOOR_EDITOR) }) { Text("Add places in Map setup") }
+                        }
                     }
-                    if (otherGroups.isNotEmpty() && filtered.isNotEmpty()) FloorGroupHeader("${state.floorName} · this floor")
-                    filtered.forEach { poi ->
+                    if (otherGroups.isNotEmpty() && filtered.isNotEmpty()) item { FloorGroupHeader("${state.floorName} · this floor") }
+                    items(filtered, key = { it.id }) { poi ->
                         val connected = state.navigationNodes.any { it.poiId == poi.id }
                         PlaceRow(poi.name, if (!connected) "Entrance not connected" else state.floorName,
                             trailing = placeDistances[poi.id]?.let { "%.0f m".format(it) }, selected = poi.id == state.selectedDestinationId,
                             badge = poi.name.filter { it.isDigit() }.takeLast(3).ifEmpty { null }, icon = RoomType.of(poi.kind, poi.name).icon()) { chooseDestination(poi.id) }
                     }
                     otherGroups.forEach { group ->
-                        FloorGroupHeader("${levelBadge(group.level)} · ${group.floorName}")
-                        group.places.forEach { place ->
+                        item(key = "floor-${group.floorName}") { FloorGroupHeader("${levelBadge(group.level)} · ${group.floorName}") }
+                        items(group.places, key = { "other-${it.id}" }) { place ->
                             PlaceRow(place.name, if (place.connected) "On ${place.floorName} · directions between floors"
                                 else "On ${place.floorName} · entrance not connected", trailing = null,
                                 selected = place.id == state.selectedDestinationId,
                                 badge = place.name.filter { it.isDigit() }.takeLast(3).ifEmpty { null }, icon = RoomType.of(place.kind, place.name).icon()) { chooseDestination(place.id) }
                         }
                     }
-                    TextButton(onClick = {
-                        actions.onDestinationSelected(null); positionOnly = true
-                        sheet = if (startChosen) null else { startQuery = ""; "start" }
-                    }, enabled = !busy && !state.sessionLocked && hasWalkableMap && !state.hasUnsavedMapChanges) {
-                        Icon(Icons.Outlined.MyLocation, null); Spacer(Modifier.width(8.dp)); Text("Just show my position")
+                    item {
+                        TextButton(onClick = {
+                            actions.onDestinationSelected(null); positionOnly = true
+                            sheet = if (startChosen) null else { startQuery = ""; "start" }
+                        }, enabled = !busy && !state.sessionLocked && hasWalkableMap && !state.hasUnsavedMapChanges) {
+                            Icon(Icons.Outlined.MyLocation, null); Spacer(Modifier.width(8.dp)); Text("Just show my position")
+                        }
                     }
                 }
-                "start" -> {
-                    Text("Where are you now?", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                    OutlinedTextField(startQuery, { startQuery = it }, placeholder = { Text("Search rooms & Wi-Fi spots") }, singleLine = true,
-                        leadingIcon = { Icon(Icons.Outlined.Search, null) }, modifier = Modifier.fillMaxWidth(), shape = CircleShape)
-                    val enabled = !busy && !state.sessionLocked
+            }
+            "start" -> {
+                val enabled = !busy && !state.sessionLocked
+                val places = state.destinations.filter { it.name.contains(startQuery.trim(), ignoreCase = true) }
+                val points = state.referencePoints.filter { it.label.contains(startQuery.trim(), ignoreCase = true) }
+                LazyColumn(listModifier, contentPadding = listPadding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    item { Text("Where are you now?", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold) }
+                    item { OutlinedTextField(startQuery, { startQuery = it }, placeholder = { Text("Search rooms & Wi-Fi spots") }, singleLine = true,
+                        leadingIcon = { Icon(Icons.Outlined.Search, null) }, modifier = Modifier.fillMaxWidth(), shape = CircleShape) }
                     if (startQuery.isBlank()) {
-                        ActionRow(Icons.Outlined.TouchApp, "Pick on map", "Tap the spot you're standing on", enabled) {
-                            state.pickingStart = true; state.pickingHeading = false; sheet = null
-                        }
-                        ActionRow(Icons.Outlined.Wifi, "Detect with Wi-Fi", "Works once you've recorded Wi-Fi on this floor · waits until it's sure", enabled) {
+                        // Fastest first: let Wi-Fi find you; no tapping needed.
+                        item { ActionRow(Icons.Outlined.Wifi, WIFI_START, "Works once you've recorded Wi-Fi on this floor · waits until it's sure", enabled) {
                             state.chooseKnownStart(null); wifiStartChosen = true; startLabel = null; startPlaceId = null
                             sheet = if (positionOnly || selected != null) null else { query = ""; category = null; "destinations" }
-                        }
+                        } }
+                        item { ActionRow(Icons.Outlined.TouchApp, "Pick on map", "Tap the spot you're standing on", enabled) {
+                            state.pickingStart = true; state.pickingHeading = false; sheet = null
+                        } }
                     }
-                    val places = state.destinations.filter { it.name.contains(startQuery.trim(), ignoreCase = true) }
-                    if (places.isNotEmpty()) Text("Stand at a room's door", style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    places.forEach { place ->
+                    if (places.isNotEmpty()) item { Text("Stand at a room's door", style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    items(places, key = { it.id }) { place ->
                         val node = previewGraph?.nodes?.firstOrNull { it.poiId == place.id }
                         val valid = node != null && previewGraph.floor.isWalkable(node.point)
                         PlaceRow(place.name, if (valid) "Entrance" else "Entrance not connected · pick on map instead", trailing = null,
@@ -668,21 +703,35 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
                             node?.let { selectStart(Offset(it.point.x.toFloat(), it.point.y.toFloat()), "${place.name} entrance", place.id) }
                         }
                     }
-                    val points = state.referencePoints.filter { it.label.contains(startQuery.trim(), ignoreCase = true) }
                     if (points.isNotEmpty()) {
-                        if (startQuery.isBlank()) TextButton(onClick = { showReferences = !showReferences }) {
-                            Text(if (showReferences) "Hide survey points" else "Show survey points (${points.size})")
-                        }
-                        if (showReferences || startQuery.isNotBlank()) points.forEach { point ->
+                        if (startQuery.isBlank()) item { TextButton(onClick = { showReferences = !showReferences }) {
+                            Text(if (showReferences) "Hide Wi-Fi spots" else "Show Wi-Fi spots (${points.size})")
+                        } }
+                        if (showReferences || startQuery.isNotBlank()) items(points, key = { "spot-${it.id}" }) { point ->
                             PlaceRow(point.label, "Wi-Fi spot · stand exactly on its floor sticker", trailing = null, selected = false,
                                 badge = null, enabled = enabled) { selectStart(point.metres, point.label) }
                         }
                     }
-                    if (startQuery.isNotBlank() && places.isEmpty() && points.isEmpty()) Text("No locations match your search.")
+                    if (startQuery.isNotBlank() && places.isEmpty() && points.isEmpty()) item { Text("No locations match your search.") }
                 }
+            }
+            else -> Column(Modifier.fillMaxWidth().heightIn(max = 600.dp).verticalScroll(rememberScrollState()).imePadding()
+                .padding(start = 20.dp, end = 20.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            when (sheet) {
                 "direction" -> {
                     Text(if (state.liveRunning) "Adjust your direction" else "Which way are you facing?",
                         style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    // With "Set map direction" done, the compass gives the facing direction: one tap starts. The manual choice
+                    // below stays as the fallback (and overrides the compass).
+                    if (!state.liveRunning && state.mapNorthOffset != null) {
+                        Text("Your compass already knows which way you are facing.", style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Button(onClick = { state.startWithCompass = true; startAttempted = true; sheet = null; actions.onRealLiveToggled() },
+                            enabled = canStart, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp), shape = CircleShape) {
+                            Text("Go · direction from the compass", fontWeight = FontWeight.Bold)
+                        }
+                        Text("Or choose the direction yourself", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    }
                     Text("Hold the phone flat and point its top edge the way you'll walk. Then pick the matching direction on the map.",
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     val chosenScreen = if (state.headingChoiceConfirmed || state.liveRunning)
@@ -706,12 +755,6 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
                     }
                     Text(state.realHeadingStatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                     routeProblem?.takeIf { !state.liveRunning }?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                    // With "Set map direction" done, the compass gives the start direction; the declared one overrides it.
-                    if (!state.liveRunning && state.mapNorthOffset != null) Button(
-                        onClick = { state.startWithCompass = true; startAttempted = true; sheet = null; actions.onRealLiveToggled() },
-                        enabled = canStart, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp), shape = CircleShape) {
-                        Text("Go · direction from the compass", fontWeight = FontWeight.Bold)
-                    }
                     if (!state.liveRunning) Button(onClick = { state.startWithCompass = false; startAttempted = true; sheet = null; actions.onRealLiveToggled() },
                         enabled = canStart && state.headingChoiceConfirmed, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
                         shape = CircleShape) { Text("I'm facing this way · Go", fontWeight = FontWeight.Bold) }
@@ -732,17 +775,18 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
                             modifier = Modifier.semantics { contentDescription = "3D map view" })
                     }
                     if (state.liveRunning) {
-                        val wait = (((state.realWifiNextPermittedRequestEpochMillis ?: 0L) - now + 999) / 1000).coerceAtLeast(0)
+                        val wait = (((state.realWifiNextPermittedRequestEpochMillis ?: 0L) - nowState.longValue + 999) / 1000).coerceAtLeast(0)
                         OutlinedButton(onClick = actions.onRealLiveScanRequested, enabled = wait == 0L && !busy, modifier = Modifier.fillMaxWidth()) {
-                            Text(if (wait > 0) "Fresh Wi-Fi available in ${wait}s" else "Request fresh Wi-Fi fix")
+                            Text(if (wait > 0) "Wi-Fi scan available in ${wait}s" else "Scan Wi-Fi now")
                         }
-                        Text(state.realWifiEvidenceStatus, style = MaterialTheme.typography.bodySmall)
-                        TextButton(onClick = actions.onRealLiveRelocalizationRequested, enabled = !busy) { Text("Find my position again (next Wi-Fi scan)") }
+                        if (state.testerTools) Text(state.realWifiEvidenceStatus, style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = actions.onRealLiveRelocalizationRequested, enabled = !busy) { Text("Find me again") }
                         TextButton(onClick = { sheet = "direction" }, enabled = !busy) { Text("Adjust direction") }
-                        Text(state.realLiveRecordingStatus, style = MaterialTheme.typography.bodySmall)
+                        if (state.testerTools) Text(state.realLiveRecordingStatus, style = MaterialTheme.typography.bodySmall)
                     }
                     StepFreeRouteOption(state)
                     MapDirectionSection(state, live, actions.onSetMapDirection)
+                    if (state.testerTools) {
                     HorizontalDivider()
                     Text("Advanced", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     Text("For testing how tracking works. Settings that affect a recording can't change while navigating.",
@@ -796,8 +840,10 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
                         Text("Floor detection sources: ${floorSourcesSummary(state.sessionFloorSources ?: state.floorSources)} · change in Diagnostics")
                     }
                     TextButton(onClick = { sheet = null; details = true }) { Text("All controls and research details") }
+                    }
                     TextButton(onClick = { sheet = null; state.openTools() }) { Text("Open Tools (Map setup, Record Wi-Fi…)") }
                 }
+            }
             }
         }
     }
@@ -805,15 +851,17 @@ fun CanvasNavigationScreen(state: TurnAppState, actions: TurnAppActions) {
 
 @Composable
 @OptIn(ExperimentalLayoutApi::class)
-private fun LiveCard(state: TurnAppState, destination: String?, confidence: String, age: Long?, busy: Boolean,
+private fun LiveCard(state: TurnAppState, actions: TurnAppActions, destination: String?, level: NavigationConfidence, stale: Boolean, busy: Boolean,
     onDirection: () -> Unit, onDestination: () -> Unit, onStop: () -> Unit, onImHere: () -> Unit, onMarkTruth: () -> Unit = {}, onMarker: (String) -> Unit = {}, onFloorPicked: (String) -> Unit = {},
-    now: Long = System.currentTimeMillis(), onFloorViewed: (String) -> Unit = {}, onPromptFloor: (String) -> Unit = {},
+    nowState: State<Long> = mutableLongStateOf(System.currentTimeMillis()), onFloorViewed: (String) -> Unit = {}, onPromptFloor: (String) -> Unit = {},
     onPromptSame: () -> Unit = {}, onHold: (com.turn.fieldtest.core.ConnectorKind, Boolean) -> Unit = { _, _ -> }) {
+    // Read here, in the live card only, so the 1 Hz clock recomposes this card and not the whole screen.
+    val now = nowState.value
     val (pill, pillColor) = when {
         state.liveStarting -> "Starting" to TurnAmber
         !state.realLiveInitialized -> "Locating" to TurnAmber
-        age != null && age > 20 -> "Signal lost" to TurnRed
-        confidence.contains("paused") -> "Heading paused" to TurnAmber
+        stale -> "Signal lost" to TurnRed
+        level == NavigationConfidence.HEADING_UNAVAILABLE || level == NavigationConfidence.HEADING_STALE -> "Heading paused" to TurnAmber
         state.realLiveConfidence >= 0.65 -> "Good signal" to TurnMint
         else -> "Low accuracy" to TurnAmber
     }
@@ -831,6 +879,7 @@ private fun LiveCard(state: TurnAppState, destination: String?, confidence: Stri
         }
     }
     state.floorPrompt?.let { FloorPromptCard(it, onPromptFloor, onPromptSame) }
+    WifiProblem(state, actions)
     Row(verticalAlignment = Alignment.CenterVertically) {
         val tokens = TurnColors.current
         val pillText = when (pillColor) { TurnMint -> tokens.success; TurnRed -> tokens.danger; else -> tokens.warning }
@@ -842,20 +891,20 @@ private fun LiveCard(state: TurnAppState, destination: String?, confidence: Stri
             }
         }
         Spacer(Modifier.weight(1f))
-        state.liveFloorTracking?.let { Spacer(Modifier.width(6.dp)); FloorChip(it, onFloorPicked, onFloorViewed, state.activeProject?.floorId) }
+        state.liveFloorTracking?.let { Spacer(Modifier.width(6.dp)); FloorChip(it, onFloorPicked, onFloorViewed, state.activeProject?.floorId, state.testerTools) }
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (destination != null) RouteStat(state.remainingDistanceMetres?.let { "%.0f m".format(it) } ?: "–",
-            if (age != null && age > 20) "Last known" else "Left", Modifier.weight(1f))
+            if (stale) "Last known" else "Left", Modifier.weight(1f))
         RouteStat(state.realLiveUncertaintyMetres?.let { "±%.1f m".format(it) } ?: "–", "Accuracy", Modifier.weight(1f))
         RouteStat("${state.realLiveStepCount}", "Steps", Modifier.weight(1f))
     }
     // Phase 3: the legs of a route to another floor; the confirmed floor's leg is bold and moves on with it.
     state.liveFloorRoute?.let { FloorLegList(floorLegRows(it, state.activeProject?.floorId)) }
-    if (headingCheckHintVisible(state.liveStartedEpochMillis, now))
+    if (state.testerTools && headingCheckHintVisible(state.liveStartedEpochMillis, now))
         Text(HEADING_CHECK_HINT, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
     if (state.floorChangePending) FloorQuickPick(state, onFloorPicked)
-    if (state.liveFloorTracking != null) {
+    if (state.testerTools && state.liveFloorTracking != null) {
         val names: (String) -> String = { id -> state.liveFloorTracking?.sessionFloors?.firstOrNull { it.id == id }?.name ?: id }
         val thinks = wifiThinksText(state.wifiGhost, state.liveFloorTracking?.floorId, now, names)
         FloorDiagnosticsLines(state, thinks)
@@ -870,22 +919,29 @@ private fun LiveCard(state: TurnAppState, destination: String?, confidence: Stri
             Icon(Icons.Outlined.TouchApp, null); Spacer(Modifier.width(6.dp)); Text(IM_HERE)
         }
         // Test tool: says where you really are, to measure the error (nothing moves).
-        TextButton(onClick = onMarkTruth, enabled = state.liveRunning && !state.liveStarting, contentPadding = PaddingValues(0.dp)) {
+        if (state.testerTools) TextButton(onClick = onMarkTruth, enabled = state.liveRunning && !state.liveStarting, contentPadding = PaddingValues(0.dp)) {
             Icon(Icons.Outlined.MyLocation, null); Spacer(Modifier.width(6.dp)); Text("Mark true position")
         }
     }
-    if (state.realTestSamples.isNotEmpty()) {
+    if (state.testerTools && state.realTestSamples.isNotEmpty()) {
         val truth = com.turn.fieldtest.data.repository.TruthSummary.of(state.realTestSamples.toList())
         Text("True-position checks: ${truth.count} · mean error ${truth.meanErrorMetres?.let { "%.1f m".format(it) } ?: "-"}",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
-    if (state.realEvaluationStatus.startsWith("Capture rejected")) Text(state.realEvaluationStatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+    if (state.testerTools && state.realEvaluationStatus.startsWith("Capture rejected")) Text(state.realEvaluationStatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
     if (state.rawRecording) LiveMarkerStrip(state, onMarker, onHold)
-    if (!state.realLiveInitialized || state.realWifiIssue != null || state.liveCloseFailed)
-        Text(state.realWifiIssue ?: state.realLiveStatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
     OutlinedButton(onClick = onDirection, enabled = !busy && state.liveRunning, modifier = Modifier.fillMaxWidth(), shape = CircleShape) {
         Text("Adjust direction")
     }
+}
+
+/** Wi-Fi trouble on the live card: plain words and the fix when we know the cause, else the short status. */
+@Composable
+private fun WifiProblem(state: TurnAppState, actions: TurnAppActions) {
+    val notice = wifiNotice(state.realWifiIssueCode)
+    if (notice != null) WifiProblemCard(notice, actions.onOpenWifiSettings, actions.onOpenLocationSettings, actions.onOpenAppSettings)
+    else if (!state.realLiveInitialized || state.realWifiIssue != null || state.liveCloseFailed)
+        Text(state.realWifiIssue ?: state.realLiveStatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
 }
 
 /**
@@ -932,7 +988,7 @@ internal fun FromToCard(from: String?, to: String?, onFrom: () -> Unit, onTo: ()
         modifier = Modifier.softShadow(RoundedCornerShape(18.dp), 4.dp)) {
         Box {
             // Room on the right for the swap button, so the clear (×) buttons sit beside it, not under it.
-            val end = if (onSwap != null) 46.dp else 0.dp
+            val end = if (onSwap != null) 58.dp else 0.dp
             Column {
                 FromToRow(true, "From", from, "Where are you?", enabled, onFrom,
                     onClear = onClearFrom.takeIf { from != null }, clearDescription = "Clear start", endPadding = end)
@@ -941,7 +997,7 @@ internal fun FromToCard(from: String?, to: String?, onFrom: () -> Unit, onTo: ()
                     onClear = onClearTo.takeIf { to != null }, clearDescription = "Clear destination", endPadding = end)
             }
             if (onSwap != null) FilledTonalIconButton(onClick = onSwap, enabled = enabled,
-                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 10.dp).size(36.dp)) {
+                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 6.dp).size(48.dp)) {
                 Icon(Icons.Outlined.SwapVert, "Swap start and destination")
             }
         }
@@ -989,12 +1045,13 @@ private fun DirectionDial(screenDegrees: Double?, modifier: Modifier = Modifier)
     val fill = MaterialTheme.colorScheme.primaryContainer
     val arrow = MaterialTheme.colorScheme.primary
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val inner = MaterialTheme.colorScheme.surface
     Box(modifier.size(150.dp), contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxSize()) {
             val r = size.minDimension / 2
             drawCircle(fill.copy(alpha = 0.5f), r)
             drawCircle(ring, r, style = Stroke(1.dp.toPx()))
-            drawCircle(Color.White, r * 0.62f)
+            drawCircle(inner, r * 0.62f)
             if (screenDegrees != null) {
                 val a = Math.toRadians(screenDegrees)
                 val tip = center + Offset(cos(a).toFloat(), -sin(a).toFloat()) * (r * 0.5f)

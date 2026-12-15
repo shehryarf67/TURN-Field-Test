@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.BorderStroke
@@ -28,6 +30,10 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -76,6 +82,11 @@ fun SettingsScreen(
                 iconColor = Color(0xFF5E5CE6), checked = state.darkTheme, onCheckedChange = { state.darkTheme = it })
         }
 
+        GroupedList(header = "Tester tools") {
+            ListRow(TESTER_TOOLS, subtitle = "True-position checks, floor detection details and building setup buttons. Turn off for a simpler app.",
+                icon = Icons.Outlined.Info, iconColor = Color(0xFFFF9500), checked = state.testerTools, onCheckedChange = { state.testerTools = it })
+        }
+
         SectionCard("Data source", "Use your phone's real sensors to map and navigate your home. Demo plays back recorded data, for trying the app.") {
             AdaptiveColumns(
                 breakpoint = 540.dp,
@@ -107,7 +118,11 @@ fun SettingsScreen(
 
         AdvancedSection(title = POSITIONING_SETTINGS, subtitle = "Wi-Fi matching, step length and tracking. Only change these if you know why.") {
             if (!editable) Text("Stop tracking or recording before changing these settings.", style = MaterialTheme.typography.bodySmall)
-            OutlinedButton(onClick = { resetAlgorithmDefaults(state) }, enabled = editable) {
+            var confirmReset by remember { mutableStateOf(false) }
+            if (confirmReset) com.turn.fieldtest.ui.components.ConfirmDialog(title = "Reset to defaults?",
+                message = "Wi-Fi matching, step length and tracking go back to their original values. Your maps and recordings are not touched.",
+                confirmLabel = "Reset", onConfirm = { resetAlgorithmDefaults(state) }, onDismiss = { confirmReset = false }, dismissLabel = "Keep my settings")
+            OutlinedButton(onClick = { confirmReset = true }, enabled = editable) {
                 Icon(Icons.Outlined.RestartAlt, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
                 Text("Reset defaults")
@@ -230,6 +245,7 @@ fun SettingsScreen(
 
 /** Title of the collapsed positioning section (tests expand it by this name). */
 internal const val POSITIONING_SETTINGS = "Positioning (advanced)"
+internal const val TESTER_TOOLS = "Tester tools"
 internal const val SHOW_AR_MAPPER = "Show AR mapper (labs)"
 internal const val ALLOW_OUTSIDE_BUILDING = "Allow tracking outside the building (testing)"
 
@@ -270,12 +286,13 @@ private fun SettingSlider(
 
 @Composable
 private fun SettingToggle(title: String, detail: String, checked: Boolean, enabled: Boolean = true, onCheckedChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    Row(Modifier.fillMaxWidth().toggleable(value = checked, enabled = enabled, role = androidx.compose.ui.semantics.Role.Switch, onValueChange = onCheckedChange)
+        .heightIn(min = 48.dp).padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
             Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
+        Switch(checked = checked, onCheckedChange = null, enabled = enabled)
     }
 }
 

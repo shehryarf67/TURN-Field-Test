@@ -570,6 +570,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             appState.surveyTargetSnapshots = saved.surveyScanTarget
             appState.allowTrackingOutsideBuilding = saved.allowTrackingOutsideBuilding
             appState.showArMapper = saved.showArMapper
+            appState.testerTools = saved.testerTools
             appState.mirrorOverrides = saved.mirrorOverrides
             appState.mapNorthOffsets = saved.mapNorthOffsets
             appState.mode = DataMode.valueOf(saved.dataMode.name)
@@ -604,6 +605,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                     surveyScanTarget = appState.surveyTargetSnapshots,
                     allowTrackingOutsideBuilding = appState.allowTrackingOutsideBuilding,
                     showArMapper = appState.showArMapper,
+                    testerTools = appState.testerTools,
                     mirrorOverrides = appState.mirrorOverrides,
                     mapNorthOffsets = appState.mapNorthOffsets,
                 )
@@ -618,7 +620,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                         stepFreeRouting = settings.stepFreeRouting, floorDetectionOverrides = settings.floorDetectionOverrides,
                         floorSources = settings.floorSources, magneticCorrectionsEnabled = settings.magneticCorrectionsEnabled,
                         surveyScanTarget = settings.surveyScanTarget, allowTrackingOutsideBuilding = settings.allowTrackingOutsideBuilding,
-                        showArMapper = settings.showArMapper, mirrorOverrides = settings.mirrorOverrides,
+                        showArMapper = settings.showArMapper, testerTools = settings.testerTools, mirrorOverrides = settings.mirrorOverrides,
                         mapNorthOffsets = settings.mapNorthOffsets,
                     ) }
                 } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
@@ -633,6 +635,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                 appState.realWifiResultsUpdated = scannerState.lastResultsUpdated
                 appState.realWifiFresh = scannerState.lastFreshness?.let { it == WifiFreshness.FRESH }
                 appState.realWifiIssue = scannerState.lastIssue?.displayName()
+                appState.realWifiIssueCode = scannerState.lastIssue
                 appState.realWifiThrottlingEnabled = scannerState.scanThrottlingEnabled
                 appState.realWifiLastBatchEpochMillis = scannerState.lastBatchAtEpochMillis
                 appState.realWifiNextPermittedRequestEpochMillis = scannerState.nextPermittedRequestAtEpochMillis
@@ -1440,7 +1443,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
     fun onWifiPermissionDenied(blocked: Boolean = false) {
         val missing = missingWifiPermissions()
         appState.wifiPermissionStatus = "Denied or incomplete (${missing.size} permission${if (missing.size == 1) "" else "s"})"
-        appState.realWifiIssue = WifiScanIssue.PERMISSION_DENIED.displayName()
+        appState.realWifiIssue = WifiScanIssue.PERMISSION_DENIED.displayName(); appState.realWifiIssueCode = WifiScanIssue.PERMISSION_DENIED
         appState.surveyRuntimeStatus = "Collection not started: Wi-Fi permissions were not granted"
         appState.permissionNotice = PermissionNotice(permissionSource, PermissionText.wifiDenied(missing.toSet(), blocked), openSettings = blocked)
         refreshPermissionRows()
@@ -2522,20 +2525,20 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
     private fun realWifiReady(action: String): Boolean {
         if (appState.mode != DataMode.REAL_DEVICE) return false
         if (!appState.realMapReady) {
-            appState.realWifiIssue = "Physical map is still loading or failed to load; see Floor-plan editor"
+            appState.realWifiIssue = "Physical map is still loading or failed to load; see Floor-plan editor"; appState.realWifiIssueCode = null
             return false
         }
         if (!foreground) {
-            appState.realWifiIssue = "$action unavailable while TURN is not foreground"
+            appState.realWifiIssue = "$action unavailable while TURN is not foreground"; appState.realWifiIssueCode = null
             return false
         }
         refreshWifiPermissionStatus()
         if (missingWifiPermissions().isNotEmpty()) {
-            appState.realWifiIssue = WifiScanIssue.PERMISSION_DENIED.displayName()
+            appState.realWifiIssue = WifiScanIssue.PERMISSION_DENIED.displayName(); appState.realWifiIssueCode = WifiScanIssue.PERMISSION_DENIED
             return false
         }
         if (!locationServicesOn()) {
-            appState.realWifiIssue = WifiScanIssue.LOCATION_SERVICES_DISABLED.displayName()
+            appState.realWifiIssue = WifiScanIssue.LOCATION_SERVICES_DISABLED.displayName(); appState.realWifiIssueCode = WifiScanIssue.LOCATION_SERVICES_DISABLED
             appState.permissionNotice = PermissionNotice(permissionSource, PermissionText.LOCATION_OFF, turnOnLocation = true)
             return false
         }
@@ -2585,7 +2588,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             }
             is WifiScanRequestResult.Rejected -> {
                 appState.realWifiRequestAccepted = false
-                appState.realWifiIssue = result.issue.displayName()
+                appState.realWifiIssue = result.issue.displayName(); appState.realWifiIssueCode = result.issue
                 if (source == "Live locate") {
                     appState.realWifiEvidenceStatus = "Scan not accepted: ${result.issue.displayName()} · no new requested fix"
                     appState.realLiveStatus = appState.realWifiEvidenceStatus
@@ -2598,13 +2601,14 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
     private suspend fun handleWifiBatch(batch: WifiScanBatch) {
         if (appState.mode != DataMode.REAL_DEVICE) return
         if (batch.simulated) {
-            appState.realWifiIssue = "Simulated batch rejected in REAL DEVICE mode"
+            appState.realWifiIssue = "Simulated batch rejected in REAL DEVICE mode"; appState.realWifiIssueCode = null
             return
         }
 
         appState.realWifiResultsUpdated = batch.resultsUpdated
         appState.realWifiFresh = batch.isIndependentFreshScan
         appState.realWifiIssue = batch.issue?.displayName()
+        appState.realWifiIssueCode = batch.issue
         appState.realWifiThrottlingEnabled = batch.scanThrottlingEnabled
         appState.realWifiNewestAgeMillis = batch.newestResultAgeMillis
         appState.realWifiLastBatchEpochMillis = batch.receivedAtEpochMillis

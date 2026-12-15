@@ -102,11 +102,11 @@ fun ProjectsScreen(state: TurnAppState, actions: TurnAppActions) {
                 deleting = floor to (buildings.firstOrNull { it.first().venueId == floor.venueId }?.size == 1)
                 editingFloor = null
             },
-            onManageDrafts = if (floor.hasArDrafts) ({
+            onManageDrafts = if (state.testerTools && floor.hasArDrafts) ({
                 editingFloor = null
                 actions.onArDraftsOpened(floor.context)
             }) else null,
-            onEditArMap = if (floor.hasPublishedArDraft) ({
+            onEditArMap = if (state.testerTools && floor.hasPublishedArDraft) ({
                 editingFloor = null
                 actions.onSavedArFloorEdit(floor.context)
             }) else null,
@@ -245,13 +245,14 @@ fun ProjectsScreen(state: TurnAppState, actions: TurnAppActions) {
         Text(state.projectStatus, style = MaterialTheme.typography.bodyMedium)
         if (state.hasUnsavedMapChanges) Text("Your map has unsaved changes. Save them in Map setup — opening another floor would throw them away.")
         if (state.sessionLocked) Text("You can switch floors once the current recording has finished saving.")
-        if (state.mode == com.turn.fieldtest.ui.model.DataMode.REAL_DEVICE)
+        if (state.testerTools && state.mode == com.turn.fieldtest.ui.model.DataMode.REAL_DEVICE)
             CBlockImportCard(state, importAllowed, actions.onCBlockImportAll, actions.onCBlockDownload)
         if (state.projects.isEmpty() && !state.startupLoading) {
             PremiumCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(0.dp)) {
                 EmptyState("No buildings yet", "Tap Add a building to start. Then map each floor with your phone (Tools → Map a floor with your phone), " +
                     "or import a floor plan picture in Map setup.") {
-                    Button(onClick = { creating = true }, enabled = available && !state.hasUnsavedMapChanges) { Text("Add a building") }
+                    if (state.testerTools) Button(onClick = { creating = true }, enabled = available && !state.hasUnsavedMapChanges) { Text("Add a building") }
+                    else Button(onClick = actions.onMapperImportRequested, enabled = importAllowed) { Text("Import a map") }
                 }
             }
         }
@@ -315,26 +316,27 @@ fun ProjectsScreen(state: TurnAppState, actions: TurnAppActions) {
                             !steps[2] -> "Next: record Wi-Fi · $completed of ${state.referencePoints.size} points done"
                             else -> "Ready to navigate · $completed points recorded"
                         }, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                        Button(onClick = { state.selectDestination(if (state.draftWalkablePolygon.size >= 3) TurnDestination.LIVE_LOCATE else TurnDestination.FLOOR_EDITOR) },
+                        if (state.testerTools || state.draftWalkablePolygon.size >= 3) Button(onClick = { state.selectDestination(if (state.draftWalkablePolygon.size >= 3) TurnDestination.LIVE_LOCATE else TurnDestination.FLOOR_EDITOR) },
                             enabled = available, modifier = Modifier.fillMaxWidth(), shape = CircleShape) {
                             Text(if (state.draftWalkablePolygon.size >= 3) "Explore floor" else "Prepare this floor")
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (state.testerTools) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(onClick = { state.selectDestination(TurnDestination.FLOOR_EDITOR) }, enabled = available,
                                 modifier = Modifier.weight(1f), shape = CircleShape) { Text("Map setup") }
                             OutlinedButton(onClick = { open(current.context) }, enabled = available,
                                 modifier = Modifier.weight(1f), shape = CircleShape) { Text("Reload saved") }
                         }
-                        if (floors.size > 1) OutlinedButton(onClick = { state.selectDestination(TurnDestination.FLOOR_LINKS) }, enabled = available,
+                        if (state.testerTools && floors.size > 1) OutlinedButton(onClick = { state.selectDestination(TurnDestination.FLOOR_LINKS) }, enabled = available,
                             modifier = Modifier.fillMaxWidth(), shape = CircleShape) { Text("Link floors · stairs and lifts") }
                     }
-                    TextButton(onClick = { addFloorTo = first.venueId }, enabled = available && !state.hasUnsavedMapChanges &&
+                    if (state.testerTools) TextButton(onClick = { addFloorTo = first.venueId }, enabled = available && !state.hasUnsavedMapChanges &&
                         state.mode == com.turn.fieldtest.ui.model.DataMode.REAL_DEVICE) {
                         Icon(Icons.Outlined.Add, null); Spacer(Modifier.width(6.dp)); Text("Add floor")
                     }
                 }
             }
         }
+        if (state.testerTools) {
         SectionTitle("Other ways to add a floor")
         OutlinedButton(enabled = available && !state.hasUnsavedMapChanges, onClick = { creating = true }, modifier = Modifier.fillMaxWidth(),
             shape = CircleShape) { Icon(Icons.Outlined.Add, null); Spacer(Modifier.width(8.dp)); Text("Add a building") }
@@ -354,6 +356,7 @@ fun ProjectsScreen(state: TurnAppState, actions: TurnAppActions) {
                     if (!added) TextButton(onClick = { startImport(f) }, enabled = importAllowed) { Text("Add") }
                 }
             }
+        }
         }
         }
     }

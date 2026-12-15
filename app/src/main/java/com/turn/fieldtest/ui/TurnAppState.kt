@@ -282,6 +282,8 @@ class TurnAppState {
     var permissionRows by mutableStateOf<List<com.turn.fieldtest.platform.permissions.PermissionStatusRow>>(emptyList())
     /** Settings → Advanced: show the AR floor mapper (labs). Off by default. */
     var showArMapper by mutableStateOf(false)
+    /** Tester tools (true-position checks, floor detection details, building setup buttons); on by default. */
+    var testerTools by mutableStateOf(true)
     /** Map setup: taps add outline corners or walls only while "Edit outline" is on (null = on only for an empty outline). */
     var outlineEditing by mutableStateOf<Boolean?>(null)
     /** Map setup: taps place Wi-Fi spots only while "Add spot" is on; tapping a suggestion always adds it. */
@@ -355,6 +357,8 @@ class TurnAppState {
     var realWifiResultsUpdated by mutableStateOf<Boolean?>(null)
     var realWifiFresh by mutableStateOf<Boolean?>(null)
     var realWifiIssue by mutableStateOf<String?>(null)
+    /** The same problem as a code, so the live screens can say it in plain words (and offer the fix). */
+    var realWifiIssueCode by mutableStateOf<com.turn.fieldtest.platform.wifi.WifiScanIssue?>(null)
     var realWifiThrottlingEnabled by mutableStateOf<Boolean?>(null)
     var realWifiNewestAgeMillis by mutableStateOf<Long?>(null)
     var realWifiLastBatchEpochMillis by mutableStateOf<Long?>(null)

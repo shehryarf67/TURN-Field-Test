@@ -12,6 +12,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -31,19 +32,29 @@ internal fun FloorSwitcher(state: TurnAppState, actions: TurnAppActions, modifie
     val venueId = state.activeProject?.venueId
     val floors = state.projects.filter { it.venueId == venueId }.sortedByDescending { it.floorLevel }
     val locked = state.sessionLocked || state.liveRunning || state.liveStarting || state.surveyRunning || state.projectBusy
+    val lockedText = when {
+        state.surveyRunning -> "Finish recording Wi-Fi to open another floor"
+        state.liveRunning || state.liveStarting || state.sessionLocked -> "End navigation to open another floor"
+        else -> "Wait a moment, then open another floor"
+    }
     Box(modifier) {
         // A round lift-button style chip in the accent tint.
-        Surface(onClick = { open = true }, enabled = !locked, shape = CircleShape,
+        Surface(onClick = { open = true }, shape = CircleShape,
             color = TurnColors.current.accent.copy(alpha = if (TurnColors.current.dark) 0.22f else 0.12f),
             contentColor = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.semantics { contentDescription = "Floor ${state.floorName}, change floor" }) {
+            modifier = Modifier.minimumInteractiveComponentSize().semantics {
+                contentDescription = if (locked) "Floor ${state.floorName}. $lockedText" else "Floor ${state.floorName}, change floor" }) {
             Row(Modifier.heightIn(min = 36.dp).padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(state.floorName, Modifier.widthIn(max = 96.dp), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold,
+                Text(state.floorName, Modifier.widthIn(max = (72f * LocalDensity.current.fontScale.coerceIn(1f, 1.6f)).dp), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (!locked) Icon(Icons.Outlined.UnfoldMore, null, Modifier.size(16.dp))
             }
         }
         DropdownMenu(open, { open = false }, shape = RoundedCornerShape(16.dp), containerColor = TurnColors.current.raised) {
+            if (locked) {
+                Text(lockedText, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.bodyMedium)
+                return@DropdownMenu
+            }
             if (state.hasUnsavedMapChanges) Text("Save map changes before switching floors", Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             floors.forEach { f ->
