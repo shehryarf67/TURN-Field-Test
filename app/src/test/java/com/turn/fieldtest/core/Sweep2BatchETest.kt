@@ -68,4 +68,19 @@ class Sweep2BatchETest {
         assertSame(graph.validationErrors(), graph.validationErrors())
         assertTrue(graph.validationErrors().isEmpty())
     }
+
+    @Test fun whenRoomEdgesLieExactlyOnTheWallsTheFixStillFindsTheNearestWalkableSpot() {
+        // AR-style map: the walkable polygon's edges are the wall segments themselves, so every ring point from outside
+        // "crosses" a wall; the second pass must still give the plain nearest walkable spot instead of null.
+        val room = rectangle(0.0, 0.0, 10.0, 10.0)
+        val floor = MapFloor("F", listOf(room), walls = listOf(
+            WallSegment("w1", MetricPoint(0.0, 0.0), MetricPoint(10.0, 0.0)), WallSegment("w2", MetricPoint(10.0, 0.0), MetricPoint(10.0, 10.0)),
+            WallSegment("w3", MetricPoint(10.0, 10.0), MetricPoint(0.0, 10.0)), WallSegment("w4", MetricPoint(0.0, 10.0), MetricPoint(0.0, 0.0))))
+        val filter = ParticleFilter(MetricMap(mapOf("F" to floor)), ParticleFilterConfig.live(50), seed = 1L)
+        val method = ParticleFilter::class.java.getDeclaredMethod("nearestWalkable", MapFloor::class.java, MetricPoint::class.java)
+        method.isAccessible = true
+        val p = method.invoke(filter, floor, MetricPoint(10.3, 5.0)) as MetricPoint?
+        assertNotNull(p, "falls back to the old behaviour instead of dropping the fix")
+        assertTrue(floor.isWalkable(p))
+    }
 }

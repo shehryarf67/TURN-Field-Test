@@ -450,13 +450,14 @@ class ParticleFilter(
         // Multi-floor only. Without a current floor (lost filter) any rebuild would pick a floor, so it is blocked too.
         val crossFloorBlocked = multiFloor && !crossFloorRelocalizationAllowed && current?.floorId != wifiFloor
         if (allowGlobalRelocalization && isStrong && cloudCannotExplainMatch && !crossFloorBlocked) {
-            relocateFromWifi(match)
-            return WifiCorrectionResult(
+            if (relocateFromWifi(match)) return WifiCorrectionResult(
                 WifiCorrectionKind.GLOBAL_RELOCALIZATION,
                 resampled = true,
                 effectiveParticleCountBeforeResampling = 0.0,
                 summary = summary(),
             )
+            // No walkable space near the fix: nothing moved, so do not claim a relocalization.
+            return WifiCorrectionResult(WifiCorrectionKind.IGNORED_NO_ESTIMATE, false, 0.0, summary())
         }
         if (mutableParticles.isEmpty()) {
             if (crossFloorBlocked && allowGlobalRelocalization && isStrong) return deferCrossFloor(wifiFloor)
@@ -485,8 +486,7 @@ class ParticleFilter(
                 mutableParticles = beforeCorrection
                 return deferCrossFloor(wifiFloor)
             }
-            if (allowGlobalRelocalization && isStrong) {
-                relocateFromWifi(match)
+            if (allowGlobalRelocalization && isStrong && relocateFromWifi(match)) {
                 return WifiCorrectionResult(
                     WifiCorrectionKind.GLOBAL_RELOCALIZATION,
                     true,
@@ -1313,35 +1313,43 @@ class ParticleFilter(
     private fun isFixSampleValid(floor: MapFloor, anchor: MetricPoint, sample: MetricPoint): Boolean =
         floor.isWalkable(sample) && (!config.wallAwareFixSampling || !floor.crossesWall(anchor, sample))
 
-    /** [point] when walkable, else the closest walkable point on expanding rings around it (up to 15 m); null when none. */
+    /**
+     * [point] when walkable, else the closest walkable point on expanding rings around it (up to 15 m); null when none.
+     * First pass: only spots on the fix's own side of any wall. If none exist (maps whose rooms sit exactly on the wall
+     * lines, such as AR drafts, make every ring point "cross" a wall), second pass: the plain nearest walkable spot.
+     */
     private fun nearestWalkable(floor: MapFloor, point: MetricPoint): MetricPoint? {
         if (floor.isWalkable(point)) return point
-        var radius = 0.25
-        while (radius <= 15.0) {
-            for (i in 0 until 16) {
-                val a = i * (2 * PI / 16)
-                val candidate = MetricPoint(point.x + radius * cos(a), point.y + radius * sin(a))
-                // A spot on the far side of a wall is another room, not "nearby": same wall test as the fix sampling.
-                if (isFixSampleValid(floor, point, candidate)) return candidate
+        for (respectWalls in listOf(true, false)) {
+            var radius = 0.25
+            while (radius <= 15.0) {
+                for (i in 0 until 16) {
+                    val a = i * (2 * PI / 16)
+                    val candidate = MetricPoint(point.x + radius * cos(a), point.y + radius * sin(a))
+                    val ok = if (respectWalls) isFixSampleValid(floor, point, candidate) else floor.isWalkable(candidate)
+                    if (ok) return candidate
+                }
+                radius += if (radius < 2.0) 0.25 else 0.5
             }
-            radius += if (radius < 2.0) 0.25 else 0.5
         }
         return null
     }
 
-    private fun relocateFromWifi(match: WifiMatchResult) {
+    /** Re-centres the cloud on a Wi-Fi fix; false (the cloud is untouched) when the fix has no walkable space near it. */
+    private fun relocateFromWifi(match: WifiMatchResult): Boolean {
         val rawPosition = requireNotNull(match.estimatedPosition)
         val floor = requireNotNull(match.estimatedFloorId)
         // A Wi-Fi estimate can land in a wall or outside the plan: use the closest walkable spot instead of failing.
         val position = metricMap.floors[floor]?.let { nearestWalkable(it, rawPosition) } ?: run {
             addEvent(FilterEventType.GLOBAL_RELOCALIZED, detail = "Wi-Fi fix skipped: no walkable space near it")
-            return
+            return false
         }
         val std = (match.uncertaintyRadiusMetres / 2.0)
             .coerceIn(config.minimumRelocalizationStdMetres, config.maximumRelocalizationStdMetres)
         val bias = if (config.keepHeadingBiasOnRelocalization && mutableParticles.isNotEmpty()) headingBias() else 0.0
         initializeParticles(AbsoluteFix(position, floor, AbsoluteFixSource.WIFI, initialHeadingOffsetRadians = bias), std)
         addEvent(FilterEventType.GLOBAL_RELOCALIZED, detail = "Reinitialized around strong Wi-Fi fix")
+        return true
     }
 
     private fun normalizeWeights(input: List<Particle>): List<Particle> {

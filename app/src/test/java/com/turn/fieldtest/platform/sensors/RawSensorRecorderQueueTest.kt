@@ -35,7 +35,8 @@ class RawSensorRecorderQueueTest {
             override fun close() {}
         }
         val recorder = RawSensorRecorder(broken)
-        repeat(5) { recorder.marker("row $it", it.toLong()) }
+        // Once the writer has failed, marker() itself throws: ignore that here, the point is what close() reports.
+        repeat(5) { runCatching { recorder.marker("row $it", it.toLong()) } }
         val error = runCatching { recorder.close() }.exceptionOrNull()
         assertEquals("disk full", error?.message)
         assertEquals(0L, recorder.rows, "rows that never reached the file are not counted")

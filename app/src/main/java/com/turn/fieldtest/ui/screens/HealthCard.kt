@@ -41,7 +41,7 @@ internal fun WalkHealthCard(state: TurnAppState) {
                 LabelValue("Wi-Fi scans per minute", (health.scansPerMinute?.let { "%.1f".format(Locale.ROOT, it) } ?: "measuring…") + " (${health.freshScans} fresh, ${health.staleScans} old)")
                 LabelValue("Wi-Fi networks matched", health.meanMatchedAccessPoints?.let { "%.1f on average".format(Locale.ROOT, it) } ?: "-")
                 LabelValue("How well Wi-Fi matches (lower is better)", health.meanMatchDistanceDb?.let { "%.1f dB".format(Locale.ROOT, it) } ?: "-")
-                LabelValue("Steps that moved you", health.stepAcceptance?.let { "${(it * 100).toInt()}% of ${health.stepsSeen}" } ?: "-")
+                LabelValue("Steps that moved you (last minute)", health.stepAcceptance?.let { "${(it * 100).toInt()}% of ${health.stepsSeen}" } ?: "-")
                 LabelValue("Direction sensor", state.realLiveHeadingSource)
                 LabelValue("Delay before a reading is used", health.processingDelayMillis?.let { "$it ms" } ?: "-")
                 LabelValue("Readings waiting", state.sensorQueueDepth.toString())

@@ -237,6 +237,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
     /** Two agreeing Wi-Fi scans before a distant relocalisation of a healthy cloud (item 7). */
     private val wifiRelocalizationGate = com.turn.fieldtest.core.WifiRelocalizationGate()
     private var lastFloorTickNanos = Long.MIN_VALUE
+    private var lastSingleFloorTickNanos = Long.MIN_VALUE
     /** Latest coordinator event, kept for diagnostics; every event is also persisted (floor_transition_events). */
     private var lastFloorEvent: com.turn.fieldtest.core.FloorTrackingEvent? = null
     /** Numbers and holds coordinator events until the session row exists (CONFIG is emitted before it is saved). */
@@ -297,6 +298,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                 "candidateDetails" to JsonArray(appState.realWifiNeighbourDetails.map(::JsonPrimitive)),
                 "evidenceStatus" to JsonPrimitive(appState.realWifiEvidenceStatus),
                 "headingDegrees" to (appState.realLiveHeadingDegrees.takeIf { it.isFinite() }?.let(::JsonPrimitive) ?: kotlinx.serialization.json.JsonNull),
+                "sensorHeadingDegrees" to (Math.toDegrees(mapHeadingRadians()).takeIf { it.isFinite() }?.let(::JsonPrimitive) ?: kotlinx.serialization.json.JsonNull),
                 "usableFixEpochMillis" to (appState.realWifiFixEpochMillis?.let(::JsonPrimitive) ?: kotlinx.serialization.json.JsonNull),
             )).toString(),
             mapConstraintEventsJson = JsonObject(mapOf("rejectedParticleMoves" to JsonPrimitive(appState.realLiveMapRejectedCount))).toString(),
@@ -346,6 +348,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         val floorId = appState.activeProject?.floorId ?: return
         val estimate = appState.realLivePosition
         val estimateFloor = appState.realLiveFloorId
+        val tappedAt = System.currentTimeMillis()
         // Frozen at the tap; the recorder marker is written only once the database save has succeeded.
         val error = estimate?.takeIf { estimateFloor == floorId }?.let { kotlin.math.hypot((it.x - point.x).toDouble(), (it.y - point.y).toDouble()) }
         val text = "TRUTH floor=$floorId x=%.2f y=%.2f".format(java.util.Locale.ROOT, point.x, point.y) +
@@ -354,7 +357,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         // A fresh code each time: a checkpoint code may only ever name one spot.
         val code = "TRUE-${java.text.SimpleDateFormat("yyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date())}-${appState.realTestSamples.size + 1}"
         captureCheckpoint(CheckpointInput(code, point.x.toDouble(), point.y.toDouble(), floorId, auto = true)) {
-            rawRecorder?.let { recorder -> recordRaw { recorder.marker(text, System.currentTimeMillis()) } }
+            rawRecorder?.let { recorder -> recordRaw { recorder.marker(text, tappedAt) } }
         }
     }
 
@@ -391,6 +394,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                 }
                 appState.replayStatus = "Starting navigation for the replay (same building, floor and start point as a normal walk)…"
                 replayLaunching = true
+                replayFileName = file.name
                 try { beginRealLive() } finally { replayLaunching = false }
                 val started = withTimeoutOrNull(20_000L) {
                     while (!(appState.liveRunning && !appState.liveStarting && activePositioningSession != null)) {
@@ -432,7 +436,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                 if (summary == null) {
                     val health = liveHealth.snapshot(System.currentTimeMillis())
                     summary = "Replay finished: ${steps.size} rows, $scans Wi-Fi scans, ${appState.realLiveStepCount} steps counted" +
-                        (health.stepAcceptance?.let { " (${(it * 100).toInt()}% moved the position)" } ?: "") +
+                        (health.totalStepsSeen.takeIf { it > 0 }?.let { " (${health.totalStepsAccepted * 100 / it}% of ${it} steps moved the position)" } ?: "") +
                         " · the trail is on the Navigate screen until you start a new walk"
                 }
             } catch (error: kotlinx.coroutines.CancellationException) {
@@ -440,7 +444,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             } finally {
                 withContext(kotlinx.coroutines.NonCancellable) {
                     eventMutex.withLock { finishActiveLive(if (cancelled) "Replay stopped" else "Replay finished") }
-                    replaying = false
+                    replaying = false; replayFileName = null
                     appState.replayRunning = false
                     if (cancelled) appState.replayStatus = "Replay stopped"
                     else summary?.let { appState.replayStatus = it }
@@ -467,7 +471,10 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
     )
 
     private fun sessionSettingsJson(): String =
-        JsonObject(sessionSettings().associate { (k, v) -> k to JsonPrimitive(v) }).toString()
+        JsonObject((sessionSettings() + listOfNotNull(replayFileName?.let { "replayOf" to it })).associate { (k, v) -> k to JsonPrimitive(v) }).toString()
+
+    /** The recording being replayed (null on a real walk): written to the session record so analysis can filter replays out. */
+    @Volatile private var replayFileName: String? = null
 
     /**
      * "Share this session": one zip with the build and phone, the settings, the latest raw recording, the floor-change
@@ -485,8 +492,8 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             appState.sessionShareStatus = runCatching {
                 // The recording must be complete on disk before it is copied: finish a close that is still running, or
                 // flush a recording that is still going (its file then holds every row up to this moment).
-                val running = rawRecorder
-                val recording = if (running != null) { running.flush(); activeRawFile } else { rawCloseJob?.join(); rawRecordingFileFor(null) }
+                val running = rawRecorder; val runningFile = activeRawFile // captured before the suspending flush
+                val recording = if (running != null) { running.flush(); runningFile } else { rawCloseJob?.join(); rawRecordingFileFor(null) }
                 val info = buildString {
                     appendLine("TURN session bundle")
                     appendLine("Created: ${java.util.Date(now)}")
@@ -496,7 +503,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                     appendLine("Building: ${appState.venueName} · floor ${appState.floorName}")
                     appendLine("Raw recording: ${recording?.name ?: "none saved yet (start a recording before the walk next time)"}${if (running != null) " (still recording: rows up to now)" else ""}")
                     appendLine("True-position checks: ${truth.count} · mean error ${truth.meanErrorMetres?.let { "%.2f m".format(java.util.Locale.ROOT, it) } ?: "-"} · floor matched ${truth.floorMatchShare?.let { "${(it * 100).toInt()}%" } ?: "-"}")
-                    appState.liveHealth?.let { appendLine("Health: ${it.scansPerMinute?.let { r -> "%.1f".format(java.util.Locale.ROOT, r) } ?: "-"} scans/min, ${it.freshScans} fresh, ${it.staleScans} stale, step acceptance ${it.stepAcceptance?.let { s -> "${(s * 100).toInt()}%" } ?: "-"}") }
+                    appState.liveHealth?.let { appendLine("Health: ${it.scansPerMinute?.let { r -> "%.1f".format(java.util.Locale.ROOT, r) } ?: "-"} scans/min, ${it.freshScans} fresh, ${it.staleScans} stale, step acceptance (whole walk) ${it.totalStepsSeen.takeIf { n -> n > 0 }?.let { n -> "${it.totalStepsAccepted * 100 / n}% of $n" } ?: "-"}") }
                 }
                 val settings = sessionSettings().joinToString("") { (k, v) -> "$k=$v\n" }
                 val events = sessionId?.let { app.database.floorTransitionEventDao().forSession(it) }.orEmpty()
@@ -1585,11 +1592,12 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
     /** Copies recording [name] (the newest finished one when null) to a document the user picked. */
     fun saveRawRecording(uri: android.net.Uri, name: String? = null) {
         if (appState.rawRecordingSaving) return
-        val source = rawRecordingFileFor(name) ?: run { appState.rawRecordingStatus = "That recording is no longer on this phone"; return }
         appState.rawRecordingSaving = true
         appState.rawRecordingStatus = "Saving recording…"
         viewModelScope.launch {
             try {
+                rawCloseJob?.join() // a recording that was just stopped must be fully on disk before it is resolved and copied
+                val source = rawRecordingFileFor(name) ?: run { appState.rawRecordingStatus = "That recording is no longer on this phone"; return@launch }
                 appState.rawRecordingStatus = runCatching {
                     // Rows are counted from the file itself: after a process restart the in-memory count is gone.
                     val rows = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -2457,7 +2465,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                 appState.realLiveHeadingSource = sensorSource.state.value.selectedHeadingSource?.name ?: "unavailable"
                 appState.realLiveStatus = "Waiting for a fresh Wi-Fi fix. Heading aligned to %.0f° on the map.".format(appState.initialHeadingDegrees)
                 liveTrailsByFloor.clear(); multiFloorRawPdrTrail = emptyList()
-                userRelocalizePending = false; lastFloorTickNanos = Long.MIN_VALUE
+                userRelocalizePending = false; lastFloorTickNanos = Long.MIN_VALUE; lastSingleFloorTickNanos = Long.MIN_VALUE
                 appState.liveFloorTracking = null
                 if (floorCoordinator != null) {
                     // Keyed on the start floor, so screen state survives the display following other floors.
@@ -2487,9 +2495,9 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         liveScanJob = viewModelScope.launch {
             while (isActive && foreground && appState.liveRunning && activePositioningSession != null) {
                 // Wait until the scanner may scan again (a floor change can move that earlier and wake the loop).
-                val before = wifiScanner.state.value.nextPermittedRequestAtEpochMillis
-                if (before != null && before > System.currentTimeMillis()) {
-                    withTimeoutOrNull(before - System.currentTimeMillis() + 100L) { liveScanWake.receive() }
+                val before = wifiScanner.state.value.nextPermittedRequestAtElapsedMillis
+                if (before != null && before > android.os.SystemClock.elapsedRealtime()) {
+                    withTimeoutOrNull(before - android.os.SystemClock.elapsedRealtime() + 100L) { liveScanWake.receive() }
                     continue
                 }
                 liveScanResults.tryReceive()
@@ -2498,8 +2506,8 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                     // Back to back: the next request goes as soon as these results arrive (and the pacing allows).
                     withTimeoutOrNull(LIVE_SCAN_RESULT_TIMEOUT_MILLIS) { liveScanResults.receive() }
                 } else {
-                    val next = wifiScanner.state.value.nextPermittedRequestAtEpochMillis
-                    val waitMillis = if (next == null) 30_000L else (next - System.currentTimeMillis()).coerceAtLeast(1_000L)
+                    val next = wifiScanner.state.value.nextPermittedRequestAtElapsedMillis
+                    val waitMillis = if (next == null) 30_000L else (next - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(1_000L)
                     withTimeoutOrNull(waitMillis + 250L) { liveScanWake.receive() }
                 }
             }
@@ -2542,8 +2550,8 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         surveyScanJob = viewModelScope.launch {
             try {
                 while (isActive && foreground && appState.surveyRunning && activeSurvey != null) {
-                    val now = System.currentTimeMillis()
-                    val next = wifiScanner.state.value.nextPermittedRequestAtEpochMillis
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    val next = wifiScanner.state.value.nextPermittedRequestAtElapsedMillis
                     if (next != null && next > now) {
                         // A countdown, one second at a time, with what to do meanwhile.
                         val seconds = ((next - now + 999L) / 1_000L).coerceAtLeast(1L)
@@ -2552,8 +2560,8 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                         continue
                     }
                     requestRealScan("Survey")
-                    val requestedAt = System.currentTimeMillis()
-                    val nextAfterRequest = wifiScanner.state.value.nextPermittedRequestAtEpochMillis
+                    val requestedAt = android.os.SystemClock.elapsedRealtime()
+                    val nextAfterRequest = wifiScanner.state.value.nextPermittedRequestAtElapsedMillis
                     val waitMillis = if (nextAfterRequest == null) 30_000L else (nextAfterRequest - requestedAt).coerceAtLeast(1_000L)
                     delay(minOf(waitMillis + 250L, 1_000L))
                 }
@@ -2566,10 +2574,9 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         val result = wifiScanner.requestScan()
         // Every request is noted in a running recording, so a missing scan can be traced to Android's throttle or to TURN.
         rawRecorder?.let { recorder ->
-            val throttled = (result as? WifiScanRequestResult.Rejected)?.issue.let {
-                it == WifiScanIssue.CLIENT_RATE_LIMITED || it == WifiScanIssue.REQUEST_REJECTED_OR_THROTTLED }
+            val issue = (result as? WifiScanRequestResult.Rejected)?.issue
             val next = wifiScanner.state.value.nextPermittedRequestAtEpochMillis
-            recordRaw { recorder.marker("SCAN_REQ source=${source.replace(' ', '_')} accepted=${result is WifiScanRequestResult.Accepted} throttled=$throttled nextPermitted=${next ?: "none"}", System.currentTimeMillis()) }
+            recordRaw { recorder.marker("SCAN_REQ source=${source.replace(' ', '_')} accepted=${result is WifiScanRequestResult.Accepted} issue=${issue?.name ?: "none"} throttled=${issue == WifiScanIssue.REQUEST_REJECTED_OR_THROTTLED} paced=${issue == WifiScanIssue.CLIENT_RATE_LIMITED} nextPermitted=${next ?: "none"}", System.currentTimeMillis()) }
         }
         when (result) {
             is WifiScanRequestResult.Accepted -> {
@@ -3090,6 +3097,9 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         return surveyDeviceModels.isNotEmpty() && surveyDeviceModels.none { it.equals(Build.MODEL.trim(), ignoreCase = true) }
     }
 
+    /** A fresh scan the floor vote could not use (out of the building, no Wi-Fi map, no new measurements) breaks any agreeing run. */
+    private fun skippedFreshScan(batch: WifiScanBatch) { if (batch.isIndependentFreshScan) floorCoordinator?.onWifiScanSkipped() }
+
     private suspend fun processLiveWifiBatch(batch: WifiScanBatch) {
         val positioningSession = activePositioningSession ?: return
         liveHealth.onScan(System.currentTimeMillis(), batch.isIndependentFreshScan)
@@ -3112,13 +3122,14 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             tracker.onScan(aps, best)?.let { applyPresence(it) }
             tracker.lastScan?.let { appState.presenceDetail = "Building Wi-Fi: ${it.describe()}" }
         }
-        if (appState.outOfBuilding) return
+        if (appState.outOfBuilding) { skippedFreshScan(batch); return }
         val freshness = when {
             batch.isIndependentFreshScan -> CoreWifiFreshness.FRESH
             else -> CoreWifiFreshness.CACHED
         }
         val fingerprints = cachedPilotFingerprints()
         if (fingerprints.isEmpty()) {
+            skippedFreshScan(batch)
             appState.realWifiPosition = null
             appState.realWifiFixEpochMillis = null
             appState.realWifiEvidenceStatus = "No Wi-Fi recorded on this floor yet · Wi-Fi can't correct your position"
@@ -3130,6 +3141,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         val matchStarted = System.currentTimeMillis()
         val eligibleAps = liveWifiEvidence.consume(batch)
         if (freshness == CoreWifiFreshness.FRESH && eligibleAps.isEmpty()) {
+            skippedFreshScan(batch)
             appState.realWifiEvidenceStatus = "No new post-request AP measurements · correction not applied"
             appState.realLiveStatus = appState.realWifiEvidenceStatus
             return
@@ -3906,27 +3918,36 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         val name = place?.name ?: liveDestination?.name ?: "this place"
         val destinationFloorId = liveDestination?.floorId ?: place?.floorId
         val now = System.currentTimeMillis()
+        // The destination room (when the tracked floor holds it) and whether being inside it may end a floor-change hold.
+        var room: com.turn.fieldtest.core.MetricPolygon? = null
+        var roomCanEndHold = false
         if (destinationFloorId != null && destinationFloorId == appState.realLiveFloorId) {
             // The destination area belongs to the tracked floor even if the user is browsing another floor.
             val areas = if (appState.activeProject?.floorId == destinationFloorId) appState.destinationAreas
                 else sessionBuilding?.floorMaps?.get(destinationFloorId)?.destinationAreas().orEmpty()
-            val room = areas.firstOrNull { it.destinationId == destination }?.polygon
-            if (room != null) {
-                appState.checkArrival(destination, name, sessionFloorName(destinationFloorId),
-                    destinationFloorId, remainingRouteMetres = null, nowMillis = now, destinationRoom = room,
-                    roomArrivalCanEndHold = floorCoordinator?.roomArrivalCanEndHold(
-                        destinationFloorId, android.os.SystemClock.elapsedRealtimeNanos(),
-                    ) == true)
-                    ?.let { onArrived(it); return }
-            }
+            room = areas.firstOrNull { it.destinationId == destination }?.polygon
+            if (room != null) roomCanEndHold = floorCoordinator?.roomArrivalCanEndHold(
+                destinationFloorId, android.os.SystemClock.elapsedRealtimeNanos()) == true
+        }
+        // ONE arrival check per update: the room and the route distance are judged together, so a hit made inside the room
+        // is never reset by a second call that only knows the route. The room alone is checked on every update; the route
+        // distance counts on fresh estimates, or while a first hit waits for the tick to confirm it.
+        fun arrivalCheck(routeMetres: Double?, floorId: String?, floorName: String?): ArrivalUi? {
+            val routeCounts = checkFreshArrival || appState.arrivalDetector.hasPendingHit
+            if (room == null && !routeCounts) return null
+            return appState.checkArrival(destination, name, floorName, floorId ?: return null,
+                remainingRouteMetres = if (routeCounts) routeMetres else null, nowMillis = now,
+                destinationRoom = room, roomArrivalCanEndHold = roomCanEndHold)
         }
         appState.liveFloorRoute = null
         val graph = liveRouteGraph(floorCoordinator != null, appState.realLiveFloorId, sessionGraphs, sessionGraph, savedNavigationGraph)
         if (graph == null && floorCoordinator != null) {
+            arrivalCheck(null, destinationFloorId, sessionFloorName(destinationFloorId))?.let { onArrived(it); return }
             appState.clearRoute(); appState.routeStatus = NO_FLOOR_PATHS_TEXT; return
         }
         val node = graph?.nodes?.firstOrNull { it.poiId == destination }
         if (graph == null || node == null) {
+            arrivalCheck(null, destinationFloorId, sessionFloorName(destinationFloorId))?.let { onArrived(it); return } // a room still counts without a route
             appState.clearRoute()
             // A place picked from another floor in a session that tracks one floor has no directions there.
             val elsewhere = appState.buildingPlaces.firstOrNull { it.id == destination && it.floorId != appState.realLiveFloorId }
@@ -3945,12 +3966,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         val found = cached?.found ?: withContext(Dispatchers.Default) { sameFloorRoute(graph, start, node.id, stepFree) }
             .also { lastRouteSearch = RouteSearch(graph, node.id, appState.realLiveFloorId, stepFree, start, it) }
         val route = found.route
-        // With a first hit already seen, the 1 Hz tick may confirm it even if the user stopped walking (no fresh estimate).
-        if (checkFreshArrival || appState.arrivalDetector.hasPendingHit) {
-            appState.checkArrival(destination, name, sessionFloorName(node.floorId),
-                node.floorId, route?.distanceMetres, now)
-                ?.let { onArrived(it); return }
-        }
+        arrivalCheck(route?.distanceMetres, node.floorId, sessionFloorName(node.floorId))?.let { onArrived(it); return }
         if (route == null) {
             appState.clearRoute()
             appState.routeStatus = if (found.stepFreeBlocked) noStepFreeRouteText(name)
@@ -4177,6 +4193,12 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             compassGate.onMagneticField(sample.sensorTimestampNanos, sample.values[0] - bias[0], sample.values[1] - bias[1], sample.values[2] - bias[2])
         }
         if (appState.liveRunning) floorCoordinator?.let { handleFloorSample(it, sample) }
+        // Single-floor sessions have no floor tick: while a first arrival hit waits, tick once a second so it can confirm.
+        if (appState.liveRunning && floorCoordinator == null && appState.arrivalDetector.hasPendingHit &&
+            (lastSingleFloorTickNanos == Long.MIN_VALUE || sample.sensorTimestampNanos - lastSingleFloorTickNanos >= 1_000_000_000L)) {
+            lastSingleFloorTickNanos = sample.sensorTimestampNanos
+            updateRoute(checkFreshArrival = false)
+        }
         if (appState.diagnosticWalkRunning && sample.kind == SensorSampleKind.STEP_DETECTED) {
             appState.diagnosticWalkSteps += 1
             appState.realDiagnosticDistanceMetres = appState.diagnosticWalkSteps * appState.strideMetres.toDouble()

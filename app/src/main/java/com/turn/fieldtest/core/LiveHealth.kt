@@ -12,6 +12,9 @@ data class LiveHealthSnapshot(
     val meanMatchDistanceDb: Double?,
     /** Share of detected steps (last minute) that moved the position (0..1); null before the first step or the first 30 s. */
     val stepAcceptance: Double?,
+    /** Every step since the walk started (not windowed): used by the replay summary and the session zip. */
+    val totalStepsSeen: Int,
+    val totalStepsAccepted: Int,
     /** Steps detected in the last minute. */
     val stepsSeen: Int,
     /** How long the newest sensor reading waited before it was processed. */
@@ -27,9 +30,11 @@ class LiveHealthTracker(private val windowMillis: Long = 60_000L) {
     private val matches = ArrayDeque<Match>()
     private val steps = ArrayDeque<Step>()
     private var delayMillis: Long? = null
+    private var totalSeen = 0
+    private var totalAccepted = 0
     private var startedAtMillis: Long? = null
 
-    fun reset() { scans.clear(); matches.clear(); steps.clear(); delayMillis = null; startedAtMillis = null }
+    fun reset() { scans.clear(); matches.clear(); steps.clear(); delayMillis = null; startedAtMillis = null; totalSeen = 0; totalAccepted = 0 }
 
     private fun touch(nowMillis: Long) { if (startedAtMillis == null) startedAtMillis = nowMillis }
 
@@ -41,7 +46,7 @@ class LiveHealthTracker(private val windowMillis: Long = 60_000L) {
     }
 
     /** A detected step; [accepted] is true only when it moved the position. Rejected steps must be reported too. */
-    fun onStep(accepted: Boolean, nowMillis: Long) { touch(nowMillis); steps.addLast(Step(nowMillis, accepted)); trim(nowMillis) }
+    fun onStep(accepted: Boolean, nowMillis: Long) { touch(nowMillis); totalSeen++; if (accepted) totalAccepted++; steps.addLast(Step(nowMillis, accepted)); trim(nowMillis) }
 
     fun onProcessingDelay(millis: Long) { delayMillis = millis.coerceAtLeast(0L) }
 
@@ -59,6 +64,7 @@ class LiveHealthTracker(private val windowMillis: Long = 60_000L) {
             meanMatchedAccessPoints = matches.takeIf { it.isNotEmpty() }?.map { it.accessPoints }?.average(),
             meanMatchDistanceDb = distances.takeIf { it.isNotEmpty() }?.average(),
             stepAcceptance = if (steps.isEmpty() || !enough) null else steps.count { it.accepted }.toDouble() / steps.size,
+            totalStepsSeen = totalSeen, totalStepsAccepted = totalAccepted,
             stepsSeen = steps.size,
             processingDelayMillis = delayMillis,
         )

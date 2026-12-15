@@ -77,7 +77,10 @@ data class WifiScannerState(
     val lastFreshness: WifiFreshness? = null,
     val lastIssue: WifiScanIssue? = null,
     val scanThrottlingEnabled: Boolean? = null,
+    /** Display only (it follows the wall clock); the scan loops wait on [nextPermittedRequestAtElapsedMillis]. */
     val nextPermittedRequestAtEpochMillis: Long? = null,
+    /** The same deadline on the monotonic clock (SystemClock.elapsedRealtime), immune to wall-clock changes. */
+    val nextPermittedRequestAtElapsedMillis: Long? = null,
     /** Batches overwritten before the collector read them (the buffer holds the newest 8). */
     val droppedBatches: Long = 0,
 )
@@ -156,7 +159,7 @@ class AndroidWifiScanner(
         val burst = throttlePolicy.burstPermittedEpochMillis(history, readThrottleSetting()) ?: return true
         if (burst >= current) return false
         nextPermittedElapsed = burst
-        mutableState.value = mutableState.value.copy(nextPermittedRequestAtEpochMillis = elapsedToEpoch(burst))
+        mutableState.value = mutableState.value.copy(nextPermittedRequestAtEpochMillis = elapsedToEpoch(burst), nextPermittedRequestAtElapsedMillis = burst)
         return true
     }
 
@@ -246,6 +249,7 @@ class AndroidWifiScanner(
             lastIssue = if (accepted) null else WifiScanIssue.REQUEST_REJECTED_OR_THROTTLED,
             scanThrottlingEnabled = readThrottleSetting(),
             nextPermittedRequestAtEpochMillis = now + (nextElapsed - nowElapsed),
+            nextPermittedRequestAtElapsedMillis = nextElapsed,
         )
         if (accepted) synchronized(acceptedRequests) { acceptedRequests.addLast(nowElapsed); while (acceptedRequests.size > 8) acceptedRequests.removeFirst() }
         return if (accepted) {

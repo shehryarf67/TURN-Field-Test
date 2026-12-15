@@ -32,7 +32,7 @@ class LiveHealthTest {
         h.onScan(100_000L, true)
         val s = h.snapshot(101_000L)
         assertEquals(10, s.stepsSeen)
-        assertEquals(1.0, s.stepAcceptance ?: 1.0, 1e-9)
+        assertEquals(1.0, s.stepAcceptance!!, 1e-9)
         val mixed = LiveHealthTracker()
         repeat(6) { mixed.onStep(it % 3 == 0, 10_000L + it) }
         assertEquals(1.0 / 3.0, mixed.snapshot(45_000L).stepAcceptance!!, 1e-9)
@@ -59,5 +59,15 @@ class LiveHealthTest {
         assertEquals(120L, s.processingDelayMillis)
         h.reset()
         assertTrue(h.snapshot(5_000L).stepsSeen == 0 && h.snapshot(5_000L).freshScans == 0)
+    }
+
+    @Test fun cumulativeStepCountersKeepEveryStepWhileTheWindowForgets() {
+        val h = LiveHealthTracker(windowMillis = 60_000L)
+        repeat(4) { h.onStep(false, 1_000L + it) }
+        repeat(6) { h.onStep(true, 200_000L + it) }
+        val s = h.snapshot(201_000L)
+        assertEquals(6, s.stepsSeen); assertEquals(10, s.totalStepsSeen); assertEquals(6, s.totalStepsAccepted)
+        h.reset()
+        assertEquals(0, h.snapshot(0L).totalStepsSeen)
     }
 }
