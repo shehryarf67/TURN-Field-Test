@@ -30,7 +30,8 @@ class ArrivalDetector {
         if (arrived) return ArrivalState.ARRIVED
         if (!qualifies(input)) { firstQualifyingMillis = null; return ArrivalState.NONE }
         val first = firstQualifyingMillis
-        if (first == null) { firstQualifyingMillis = input.nowMillis; return ArrivalState.NONE }
+        // A first hit older than the freshness window (e.g. kept through a lost-filter gap) does not count: start again.
+        if (first == null || input.nowMillis - first > FRESH_MILLIS) { firstQualifyingMillis = input.nowMillis; return ArrivalState.NONE }
         if (input.nowMillis - first < CONFIRM_GAP_MILLIS) return ArrivalState.NONE
         arrived = true
         return ArrivalState.ARRIVED

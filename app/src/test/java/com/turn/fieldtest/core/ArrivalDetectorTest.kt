@@ -126,4 +126,12 @@ class ArrivalDetectorTest {
         assertEquals(ArrivalState.NONE, detector.update(at(2.0, now = 15_500, estimateAt = 10_000)))
         assertEquals(false, detector.hasPendingHit)
     }
+
+    @Test fun aFirstHitOlderThanFiveSecondsRestartsTheCount() {
+        val detector = ArrivalDetector()
+        assertEquals(ArrivalState.NONE, detector.update(at(1.0, now = 10_000)))
+        // Nothing checked arrival for 20 s (e.g. the filter was lost); the next hit starts a new count.
+        assertEquals(ArrivalState.NONE, detector.update(at(1.0, now = 30_000)))
+        assertEquals(ArrivalState.ARRIVED, detector.update(at(1.0, now = 31_000)))
+    }
 }

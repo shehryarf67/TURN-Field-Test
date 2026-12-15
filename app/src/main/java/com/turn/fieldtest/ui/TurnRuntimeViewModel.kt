@@ -4195,6 +4195,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         if (appState.liveRunning) floorCoordinator?.let { handleFloorSample(it, sample) }
         // Single-floor sessions have no floor tick: while a first arrival hit waits, tick once a second so it can confirm.
         if (appState.liveRunning && floorCoordinator == null && appState.arrivalDetector.hasPendingHit &&
+            appState.realLiveInitialized && particleFilter?.isLost == false &&
             (lastSingleFloorTickNanos == Long.MIN_VALUE || sample.sensorTimestampNanos - lastSingleFloorTickNanos >= 1_000_000_000L)) {
             lastSingleFloorTickNanos = sample.sensorTimestampNanos
             updateRoute(checkFreshArrival = false)
