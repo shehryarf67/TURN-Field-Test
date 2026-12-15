@@ -93,7 +93,7 @@ fun floorBannerVisible(floor: LiveFloorUi?, nowEpochMillis: Long): Boolean {
 }
 
 /** Full-screen header suffix: " · floor 92%". */
-fun fullscreenFloorSuffix(floor: LiveFloorUi?, testerTools: Boolean = true): String = floor?.takeIf { testerTools }?.let { " · floor ${percent(it.confidence)}%" } ?: ""
+fun fullscreenFloorSuffix(floor: LiveFloorUi?, testerTools: Boolean = true): String = floor?.takeIf { testerTools }?.let { " · ${percent(it.confidence)}%" } ?: ""
 
 /** "Barometer: ready / not on this phone / no recent readings". */
 fun barometerStatusText(health: BarometerHealth): String = "Barometer: " + when (health) {

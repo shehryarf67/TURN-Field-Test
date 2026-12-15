@@ -41,7 +41,7 @@ class LiveFloorTest {
 
     @Test fun fullscreenSuffixAndOtherTexts() {
         assertEquals("", fullscreenFloorSuffix(null))
-        assertEquals(" · floor 92%", fullscreenFloorSuffix(floor()))
+        assertEquals(" · 92%", fullscreenFloorSuffix(floor()))
         assertEquals("Barometer: ready", barometerStatusText(BarometerHealth.OK))
         assertEquals("Barometer: not on this phone", barometerStatusText(BarometerHealth.UNAVAILABLE))
         assertEquals("Barometer: no recent readings", barometerStatusText(BarometerHealth.STALE))

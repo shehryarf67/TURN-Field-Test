@@ -84,9 +84,9 @@ fun FullscreenNavigationScreen(state: TurnAppState, actions: com.turn.fieldtest.
         // The same live guidance as on the Explore screen, with a small End button instead of the sheet.
         if (state.liveRunning) LiveBannerStack(state, actions, nav, selectedName, guidance, confidence, floorBanner, { mapToScreen(it) },
             showFloorPrompt = true) {
-            TextButton(onClick = { actions.onRealLiveToggled(); state.navigationFullscreen = false },
+            TextButton(onClick = { actions.onRealLiveToggled(); state.navigationFullscreen = false }, enabled = !state.liveStarting,
                 colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onPrimary),
-                modifier = Modifier.semantics { contentDescription = "End navigation" }) { Text("End", fontWeight = FontWeight.Bold) }
+                modifier = Modifier.semantics { contentDescription = "End navigation" }) { Text(if (state.liveStarting) "Starting…" else "End", fontWeight = FontWeight.Bold) }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
             Surface(modifier = Modifier.weight(1f).softShadow(RoundedCornerShape(22.dp), Elevation.floating), color = TurnColors.current.raised.copy(alpha = 0.96f), contentColor = MaterialTheme.colorScheme.onSurface, shape = RoundedCornerShape(22.dp)) {
@@ -126,7 +126,7 @@ fun FullscreenNavigationScreen(state: TurnAppState, actions: com.turn.fieldtest.
             TextButton(onClick={state.navigationFullscreen=false}) {Text("Exit full screen")}
         }
         Row(Modifier.align(Alignment.BottomStart).windowInsetsPadding(WindowInsets.safeDrawing)
-            .padding(start = 12.dp, bottom = 72.dp).horizontalScroll(rememberScrollState()),
+            .padding(start = 12.dp, end = 76.dp, bottom = 72.dp).horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             NavigationViewOrientation.entries.forEach { mode ->
                 FilterChip(selected = state.navigationViewOrientation == mode,

@@ -81,6 +81,7 @@ import com.turn.fieldtest.ui.wifiThinksText
 import com.turn.fieldtest.ui.NavigationConfidence
 import com.turn.fieldtest.ui.advice
 import com.turn.fieldtest.ui.wifiNotice
+import com.turn.fieldtest.ui.WifiNotice
 import com.turn.fieldtest.ui.viewingFloorBannerText
 import com.turn.fieldtest.ui.floorTrackingOffRouteText
 import com.turn.fieldtest.ui.otherFloorPlaceGroups
@@ -185,6 +186,8 @@ private fun CanvasNavigationContent(state: TurnAppState, actions: TurnAppActions
     var positionOnly by rememberSaveable(state.screenStateKey) { mutableStateOf(false) }
     var details by rememberSaveable { mutableStateOf(false) }
     var startAttempted by rememberSaveable(state.screenStateKey) { mutableStateOf(false) }
+    // Counts compass start attempts so a repeated failure (same status text) still opens the manual direction picker.
+    var compassAttempt by rememberSaveable(state.screenStateKey) { mutableIntStateOf(0) }
     var confirmClearDestination by remember { mutableStateOf(false) }
     var cardHeightPx by remember { mutableIntStateOf(0) }
     var topBarPx by remember { mutableIntStateOf(0) }
@@ -279,10 +282,12 @@ private fun CanvasNavigationContent(state: TurnAppState, actions: TurnAppActions
         !startChosen -> openStart()
         selected == null && otherFloorPlace == null && !positionOnly -> openDestinations()
         // With a map direction set the compass gives the facing direction, so Start is one tap (the sheet opens if it cannot).
-        !state.liveRunning && state.mapNorthOffset != null && canStart -> { state.startWithCompass = true; startAttempted = true; actions.onRealLiveToggled() }
+        // The last compass start failed: do not retry it, go straight to choosing the direction.
+        startAttempted && state.mapNorthOffset != null && state.realLiveStatus.startsWith("Compass") -> openDirection()
+        !state.liveRunning && state.mapNorthOffset != null && canStart -> { state.startWithCompass = true; startAttempted = true; compassAttempt++; actions.onRealLiveToggled() }
         else -> openDirection()
     }
-    LaunchedEffect(state.realLiveStatus) {
+    LaunchedEffect(state.realLiveStatus, compassAttempt) {
         // The compass could not start the walk (unreliable or not ready): offer the manual direction instead.
         if (startAttempted && !state.liveRunning && !state.liveStarting && state.mapNorthOffset != null && state.realLiveStatus.startsWith("Compass") &&
             sheet == null) sheet = "direction"
@@ -355,7 +360,7 @@ private fun CanvasNavigationContent(state: TurnAppState, actions: TurnAppActions
     LaunchedEffect(arrival) { if (arrival != null) { sheet = null; sheetSnap = SheetSnap.FULL } }
     // Something needs the user (floor question, off the map, lost presence, a floor notice): open to half height.
     // A drag afterwards wins until the next such event.
-    val wifiNeedsYou = wifiNotice(state.realWifiIssueCode)?.let { it.action != com.turn.fieldtest.ui.WifiNoticeAction.NONE } == true
+    val wifiNeedsYou = cardWifiNotice(state)?.let { it.action != com.turn.fieldtest.ui.WifiNoticeAction.NONE } == true
     val attentionKey = if (live) listOf(state.floorPrompt != null, state.liveOffMap, state.presenceBanner != null, state.floorLinkNotice, wifiNeedsYou) else null
     LaunchedEffect(attentionKey) {
         if (attentionKey != null && attentionKey.any { it == true || (it is String) } && sheetSnap == SheetSnap.PEEK) sheetSnap = SheetSnap.HALF
@@ -438,11 +443,14 @@ private fun CanvasNavigationContent(state: TurnAppState, actions: TurnAppActions
                     return Offset(0f, moved)
                 }
                 override suspend fun onPreFling(available: Velocity): Velocity {
-                    if (!canDragNow || sheetDrag <= 0.5f) return Velocity.Zero
+                    if (!canDragNow) return Velocity.Zero
+                    // Dragged fully open by the content: rest on FULL so the map insets and controls follow.
+                    if (sheetDrag <= 0.5f) { if (sheetSnap != SheetSnap.FULL) sheetSnap = SheetSnap.FULL; return Velocity.Zero }
                     settleSheet(chooseSnapOffset(sheetDrag, available.y, stopsNow))
                     return available
                 }
                 override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                    if (canDragNow && sheetDrag <= 0.5f && sheetSnap != SheetSnap.FULL) sheetSnap = SheetSnap.FULL
                     if (!canDragNow || available.y <= 600f) return Velocity.Zero
                     settleSheet(chooseSnapOffset(sheetDrag, available.y, stopsNow))
                     return available
@@ -473,7 +481,7 @@ private fun CanvasNavigationContent(state: TurnAppState, actions: TurnAppActions
         // In landscape the sheet sits at the start, so the banners start after it (the floor badge below does the same).
         Column(Modifier.align(if (landscape) Alignment.TopStart else Alignment.TopCenter)
             .onSizeChanged { topBarPx = it.height }
-            .then(if (landscape) Modifier.padding(start = cardWidth + 28.dp, end = 14.dp, top = 10.dp, bottom = 10.dp)
+            .then(if (landscape) Modifier.padding(start = cardWidth + 28.dp, end = 72.dp, top = 10.dp, bottom = 10.dp)
                 else Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (live) {
@@ -539,7 +547,8 @@ private fun CanvasNavigationContent(state: TurnAppState, actions: TurnAppActions
         if (!state.pickingStart && !state.pickingHeading) FrostedSurface(
             modifier = Modifier.align(if (landscape) Alignment.BottomStart else Alignment.BottomCenter).width(cardWidth)
                 .then(if (landscape) Modifier.padding(12.dp) else Modifier).onSizeChanged { cardHeightPx = it.height }
-                .graphicsLayer { translationY = if (arrival == null) sheetDrag.coerceIn(0f, maxSheetDrag) else 0f },
+                // Placement-only offset (a lambda, no recomposition) so the frosted blur origin follows the sheet.
+                .offset { androidx.compose.ui.unit.IntOffset(0, if (arrival == null) sheetDrag.coerceIn(0f, maxSheetDrag).roundToInt() else 0) },
             shape = if (landscape) RoundedCornerShape(28.dp) else RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             backdrop = backdrop) {
           Column(Modifier.nestedScroll(sheetConnection)) {
@@ -591,7 +600,7 @@ private fun CanvasNavigationContent(state: TurnAppState, actions: TurnAppActions
                     routeProblem?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     if (state.testerTools && selected != null && (destinationNode == null || (previewStart != null && routePreview == null)))
                         TextButton(onClick = { state.selectDestination(TurnDestination.FLOOR_EDITOR) }) { Text("Open Map setup") }
-                    val planNotice = wifiNotice(state.realWifiIssueCode)
+                    val planNotice = cardWifiNotice(state)
                     if (planNotice != null) WifiProblemCard(planNotice, actions.onOpenWifiSettings, actions.onOpenLocationSettings, actions.onOpenAppSettings)
                     else if (startAttempted || state.realWifiIssue != null) Text(state.realWifiIssue ?: state.realLiveStatus,
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -726,7 +735,7 @@ private fun CanvasNavigationContent(state: TurnAppState, actions: TurnAppActions
                     if (!state.liveRunning && state.mapNorthOffset != null) {
                         Text("Your compass already knows which way you are facing.", style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Button(onClick = { state.startWithCompass = true; startAttempted = true; sheet = null; actions.onRealLiveToggled() },
+                        Button(onClick = { state.startWithCompass = true; startAttempted = true; compassAttempt++; sheet = null; actions.onRealLiveToggled() },
                             enabled = canStart, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp), shape = CircleShape) {
                             Text("Go · direction from the compass", fontWeight = FontWeight.Bold)
                         }
@@ -786,6 +795,18 @@ private fun CanvasNavigationContent(state: TurnAppState, actions: TurnAppActions
                     }
                     StepFreeRouteOption(state)
                     MapDirectionSection(state, live, actions.onSetMapDirection)
+                    // Real settings, not tester tools: the app text points users here to turn them on.
+                    // Per floor; off by default (only an explicit choice turns it on).
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Mirror left/right")
+                            Text("Swaps the dot's left and right turns on this floor (off by default). Flip it only if turning on the spot turns the arrow the other way.",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(state.floorMirrored, { state.floorMirrored = it }, enabled = !live,
+                            modifier = Modifier.semantics { contentDescription = "Mirror left/right" })
+                    }
+                    FloorTrackingOptions(state, live)
                     if (state.testerTools) {
                     HorizontalDivider()
                     Text("Advanced", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
@@ -815,16 +836,6 @@ private fun CanvasNavigationContent(state: TurnAppState, actions: TurnAppActions
                         Switch(state.magneticCorrectionsEnabled, { state.magneticCorrectionsEnabled = it }, enabled = !live,
                             modifier = Modifier.semantics { contentDescription = "Magnetic corrections" })
                     }
-                    // Per floor; off by default (only an explicit choice turns it on).
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Mirror left/right")
-                            Text("Swaps the dot's left and right turns on this floor (off by default). Flip it only if turning on the spot turns the arrow the other way.",
-                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Switch(state.floorMirrored, { state.floorMirrored = it }, enabled = !live,
-                            modifier = Modifier.semantics { contentDescription = "Mirror left/right" })
-                    }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("Show Wi-Fi estimate")
@@ -834,7 +845,6 @@ private fun CanvasNavigationContent(state: TurnAppState, actions: TurnAppActions
                         Switch(state.showWifiEstimate, { state.showWifiEstimate = it },
                             modifier = Modifier.semantics { contentDescription = "Show Wi-Fi estimate" })
                     }
-                    FloorTrackingOptions(state, live)
                     // The source switches live in Diagnostics (locked while a session runs); this only names them and links there.
                     TextButton(onClick = { sheet = null; state.navigationFullscreen = false; state.selectDestination(com.turn.fieldtest.ui.model.TurnDestination.RADIO_DIAGNOSTICS) }) {
                         Text("Floor detection sources: ${floorSourcesSummary(state.sessionFloorSources ?: state.floorSources)} · change in Diagnostics")
@@ -872,7 +882,7 @@ private fun LiveCard(state: TurnAppState, actions: TurnAppActions, destination: 
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             val left = state.remainingDistanceMetres
             if (destination != null && left != null) Text(remainingText(left), style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
         }
         FilledTonalButton(onClick = onStop, enabled = !busy || state.liveCloseFailed, shape = CircleShape) {
             Text(if (state.liveCloseFailed) "Retry saving" else if (state.liveStarting) "Starting…" else "End navigation")
@@ -938,7 +948,7 @@ private fun LiveCard(state: TurnAppState, actions: TurnAppActions, destination: 
 /** Wi-Fi trouble on the live card: plain words and the fix when we know the cause, else the short status. */
 @Composable
 private fun WifiProblem(state: TurnAppState, actions: TurnAppActions) {
-    val notice = wifiNotice(state.realWifiIssueCode)
+    val notice = cardWifiNotice(state)
     if (notice != null) WifiProblemCard(notice, actions.onOpenWifiSettings, actions.onOpenLocationSettings, actions.onOpenAppSettings)
     else if (!state.realLiveInitialized || state.realWifiIssue != null || state.liveCloseFailed)
         Text(state.realWifiIssue ?: state.realLiveStatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
@@ -1115,4 +1125,14 @@ private fun PlaceRow(name: String, subtitle: String, trailing: String?, selected
 private fun FloorGroupHeader(text: String) {
     Text(text, Modifier.padding(top = 6.dp).semantics { heading() }, style = MaterialTheme.typography.labelLarge,
         fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+}
+
+/** The Wi-Fi card, except when the permission card (or its own location/permission cause) already says it. */
+private fun cardWifiNotice(state: TurnAppState): WifiNotice? {
+    val code = state.realWifiIssueCode
+    if (code == com.turn.fieldtest.platform.wifi.WifiScanIssue.LOCATION_SERVICES_DISABLED ||
+        code == com.turn.fieldtest.platform.wifi.WifiScanIssue.PERMISSION_DENIED ||
+        code == com.turn.fieldtest.platform.wifi.WifiScanIssue.SECURITY_EXCEPTION) return null
+    if (state.permissionNotice?.source == com.turn.fieldtest.platform.permissions.PermissionSource.NAVIGATION) return null
+    return wifiNotice(code)
 }

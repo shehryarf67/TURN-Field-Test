@@ -162,7 +162,7 @@ class LiveFloorUiTest {
     @Test fun fullscreenHeaderShowsFloorConfidence() {
         val state = live(tracking())
         compose.setContent { TurnTheme { Surface(Modifier.fillMaxSize()) { FullscreenNavigationScreen(state) } } }
-        compose.onNodeWithText("Floor 4 · floor 92%").assertExists()
+        compose.onNodeWithText("Floor 4 · 92%").assertExists()
     }
 
     @Test fun checkpointFloorChipsDefaultToTheStartFloor() {

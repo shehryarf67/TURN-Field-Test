@@ -101,7 +101,11 @@ internal fun NavigationMap(
     // For screen readers: where you are and how far the destination is ("You are near C-307, 12 m to Stairs 1").
     val mapDescription = if (showPosition && state.liveRunning) {
         val here = state.realLivePosition
-        val near = if (here == null) null else destinations.minByOrNull { (Offset(it.xMetres.toFloat(), it.yMetres.toFloat()) - here).getDistance() }?.name
+        // "Near" only makes sense with a live position on this floor and a place within 8 m.
+        val onThisFloor = com.turn.fieldtest.ui.positionOnDisplayedFloor(state.liveFloorTracking, state.realLiveFloorId, state.activeProject?.floorId) && !state.liveLastKnown
+        val near = if (here == null || !onThisFloor) null else destinations
+            .map { it to (Offset(it.xMetres.toFloat(), it.yMetres.toFloat()) - here).getDistance() }
+            .minByOrNull { it.second }?.takeIf { it.second <= 8f }?.first?.name
         val goingTo = destinations.firstOrNull { it.id == state.selectedDestinationId }?.name
         com.turn.fieldtest.ui.mapStateDescription(near, goingTo, state.remainingDistanceMetres)
     } else null
@@ -449,8 +453,9 @@ internal fun NavigationMap(
                             this.color = (if (color == Color.White) palette.onSurface else color).toArgb()
                             textSize = 11.sp.toPx() / zoom
                         }
-                        val pad = 4f * density.density / zoom
-                        val maxTextWidth = 112f * density.density / zoom
+                        val fontScale = density.fontScale.coerceIn(1f, 1.6f)
+                        val pad = 4f * density.density * fontScale / zoom
+                        val maxTextWidth = 112f * density.density * fontScale / zoom
                         val displayed = android.text.TextUtils.ellipsize(text, ellipsizePaint.apply { set(paint) },
                             maxTextWidth, android.text.TextUtils.TruncateAt.END).toString()
                         val textWidth = paint.measureText(displayed)
@@ -508,7 +513,8 @@ internal fun NavigationMap(
                         val roomWidth = corners.maxOf { it.x } - corners.minOf { it.x }
                         // Long names lose their generic suffix before they are shortened.
                         val shown = listOf(name, name.substringBefore(' ')).firstOrNull { paint.measureText(it) <= roomWidth * 0.9f }
-                        shown?.let { drawContext.canvas.nativeCanvas.drawText(it, c.x, c.y - (paint.fontMetrics.ascent + paint.fontMetrics.descent) / 2, paint) }
+                        if (shown == null) return@mapNotNull null
+                        drawContext.canvas.nativeCanvas.drawText(shown, c.x, c.y - (paint.fontMetrics.ascent + paint.fontMetrics.descent) / 2, paint)
                         area.destinationId
                     }.toSet() else emptySet()
                     if (!surveyView) destinations.sortedByDescending { it.id == state.selectedDestinationId }.forEach { poi ->
@@ -562,7 +568,7 @@ internal fun NavigationMap(
                                 else Triple(Offset(e.toXMetres.toFloat(), e.toYMetres.toFloat()), c.fromFloorName, c.fromLevel)
                             else -> return@forEach
                         }
-                        val p = project(here); val r = 8f * density.density / zoom
+                        val p = project(here); val r = 8f * density.density * density.fontScale.coerceIn(1f, 1.6f) / zoom
                         if (e.id == routeLinkId) {
                             drawCircle(TurnBlue.copy(alpha = 0.25f), r * 2.4f, p)
                             drawCircle(TurnBlue, r * 2.4f, p, style = Stroke(3f * density.density / zoom))
@@ -688,11 +694,16 @@ internal fun NavigationMap(
                         val p = project(displayedPosition(it))
                         state.realLiveUncertaintyMetres?.takeIf { state.liveRunning && arrival == null && it.isFinite() }?.let { u0 ->
                             // A huge circle (lost position) would cover the map; it is drawn at most 12 m across on screen.
-                            val u = u0.coerceAtMost(12.0)
-                            val radii = Offset(u.toFloat() * scale, u.toFloat() * scale * depthScale)
+            // Capped in screen space (at most 35% of the smaller viewport side) and then drawn dashed, so it never reads as the true accuracy.
+                            val trueRx = u0.toFloat() * scale
+                            val capRx = 0.35f * min(availableWidth, availableHeight) / zoom
+                            val capped = trueRx > capRx
+                            val rx = min(trueRx, capRx)
+                            val radii = Offset(rx, rx * depthScale)
                             val bounds = Size(radii.x * 2, radii.y * 2)
-                            drawOval(dotColor.copy(alpha = 0.12f), p - radii, bounds)
-                            drawOval(dotColor.copy(alpha = 0.35f), p - radii, bounds, style = Stroke(1.2f / zoom))
+                            drawOval(dotColor.copy(alpha = if (capped) 0.07f else 0.12f), p - radii, bounds)
+                            drawOval(dotColor.copy(alpha = 0.35f), p - radii, bounds, style = Stroke(1.2f / zoom,
+                                pathEffect = if (capped) PathEffect.dashPathEffect(floatArrayOf(5f * density.density / zoom, 4f * density.density / zoom)) else null))
                         }
                         if (state.liveRunning && arrival == null) {
                             // "Flashlight": a soft ~50 degree cone that fades out the way the phone points.
@@ -740,24 +751,27 @@ internal fun NavigationMap(
                 Text("Recenter", style = MaterialTheme.typography.labelLarge, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
             }
         }
+        // While following, only the follow zoom changes so the dot stays on its anchor; otherwise zoom about the viewport centre like a pinch.
+        fun buttonZoom(factor: Float): () -> Unit = {
+            if (liveCamera && following) userZoomFactor = (userZoomFactor * factor).coerceIn(0.3f, 6f)
+            else {
+                val z0 = zoom
+                val z1 = (z0 * factor).coerceIn(1f, if (liveCamera) maxZoom else 8f)
+                val p0 = if (following) cameraPan() else pan
+                if (following) manualRotation = rotation
+                pan = viewportCentre - centre - (viewportCentre - centre - p0) * (z1 / z0)
+                manualZoom = z1
+                following = false
+            }
+        }
         Column(Modifier.align(Alignment.BottomEnd).padding(controlsPadding), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (!compactControls) {
               Surface(shape = controlShape, color = controlColor, contentColor = palette.primary,
                   modifier = Modifier.softShadow(controlShape, Elevation.floating)) {
                 Column {
-                    IconButton(onClick = {
-                        if (liveCamera && following) {
-                            pan = cameraPan(); manualRotation = rotation; following = false
-                        }
-                        manualZoom = (zoom * 1.5f).coerceAtMost(if (liveCamera) maxZoom else 8f)
-                    }) { Icon(Icons.Outlined.Add, "Zoom in") }
+                    IconButton(onClick = buttonZoom(1.5f)) { Icon(Icons.Outlined.Add, "Zoom in") }
                     HorizontalDivider(Modifier.width(28.dp).align(Alignment.CenterHorizontally), thickness = 0.5.dp, color = tokens.separator)
-                    IconButton(onClick = {
-                        if (liveCamera && following) {
-                            pan = cameraPan(); manualRotation = rotation; following = false
-                        }
-                        manualZoom = (zoom / 1.5f).coerceAtLeast(1f)
-                    }) { Icon(Icons.Outlined.Remove, "Zoom out") }
+                    IconButton(onClick = buttonZoom(1f / 1.5f)) { Icon(Icons.Outlined.Remove, "Zoom out") }
                 }
               }
             }
