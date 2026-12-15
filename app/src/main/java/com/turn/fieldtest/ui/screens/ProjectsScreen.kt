@@ -336,7 +336,7 @@ fun ProjectsScreen(state: TurnAppState, actions: TurnAppActions) {
                 }
             }
         }
-        if (!state.testerTools) OutlinedButton(onClick = actions.onMapperImportRequested, enabled = importAllowed, modifier = Modifier.fillMaxWidth(),
+        if (!state.testerTools && state.projects.isNotEmpty()) OutlinedButton(onClick = actions.onMapperImportRequested, enabled = importAllowed, modifier = Modifier.fillMaxWidth(),
             shape = CircleShape) { Icon(Icons.Outlined.FileOpen, null); Spacer(Modifier.width(8.dp)); Text("Import a map") }
         if (state.testerTools) {
         SectionTitle("Other ways to add a floor")

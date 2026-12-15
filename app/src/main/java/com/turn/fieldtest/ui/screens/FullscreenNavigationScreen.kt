@@ -86,7 +86,7 @@ fun FullscreenNavigationScreen(state: TurnAppState, actions: com.turn.fieldtest.
             showFloorPrompt = true) {
             TextButton(onClick = { actions.onRealLiveToggled(); state.navigationFullscreen = false }, enabled = !state.liveStarting,
                 colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onPrimary),
-                modifier = Modifier.semantics { contentDescription = "End navigation" }) { Text(if (state.liveStarting) "Starting…" else "End", fontWeight = FontWeight.Bold) }
+                modifier = Modifier.semantics { contentDescription = if (state.liveStarting) "Starting navigation" else "End navigation" }) { Text(if (state.liveStarting) "Starting…" else "End", fontWeight = FontWeight.Bold) }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
             Surface(modifier = Modifier.weight(1f).softShadow(RoundedCornerShape(22.dp), Elevation.floating), color = TurnColors.current.raised.copy(alpha = 0.96f), contentColor = MaterialTheme.colorScheme.onSurface, shape = RoundedCornerShape(22.dp)) {

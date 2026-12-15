@@ -52,14 +52,21 @@ class CanvasWorkflowTest {
         val state = fixture().apply { mapNorthOffsets = mapOf("canvas-v" to 0.0); selectedDestinationId = "lab"; chooseKnownStart(Offset(3f, 3f)) }
         var starts = 0
         compose.setContent { TurnApp(state, TurnAppActions(onRealLiveToggled = { starts++ })) }
-        // With a map direction the first tap starts with the compass straight away.
+        // With a map direction the first tap starts with the compass straight away; it fails and the status stays the same.
         compose.onNodeWithText("Start navigation").performClick()
-        compose.runOnIdle { assertEquals(1, starts); assertTrue(state.startWithCompass); state.realLiveStatus = "Compass is not steady yet" }
+        compose.runOnIdle { assertEquals(1, starts); state.realLiveStatus = "Compass is not steady yet" }
         compose.onNodeWithText("Which way are you facing?").assertExists()
-        // Same failure again: the picker is still reachable and the compass is not retried.
-        compose.onNodeWithText("← Left").performScrollTo().performClick()
-        compose.onNodeWithText("I'm facing this way · Go").performScrollTo().performClick()
-        compose.runOnIdle { assertEquals(2, starts); assertFalse(state.startWithCompass) }
+        // Dismiss the picker and tap Start again: it opens the picker instead of retrying the compass.
+        androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().uiAutomation
+            .performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Which way are you facing?").fetchSemanticsNodes().isEmpty() }
+        compose.onNodeWithText("Start navigation").performClick()
+        compose.onNodeWithText("Which way are you facing?").assertExists()
+        compose.runOnIdle { assertEquals(1, starts) }
+        // Trying the compass again from the picker with the same failure text reopens the picker.
+        compose.onNodeWithText("Go · direction from the compass").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(2, starts) }
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Which way are you facing?").fetchSemanticsNodes().isNotEmpty() }
     }
 
     @Test fun cancellingAheadPointReturnsToDirectionWithoutDiscardingRoute() {

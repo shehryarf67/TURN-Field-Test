@@ -753,15 +753,18 @@ internal fun NavigationMap(
         }
         // While following, only the follow zoom changes so the dot stays on its anchor; otherwise zoom about the viewport centre like a pinch.
         fun buttonZoom(factor: Float): () -> Unit = {
-            if (liveCamera && following) userZoomFactor = (userZoomFactor * factor).coerceIn(0.3f, 6f)
-            else {
+            if (liveCamera && following) {
+                // Derived from the clamped follow zoom, as a pinch does, so it never drifts past what is visible.
+                userZoomFactor = ((followZoom * factor).coerceIn(1.2f, maxZoom) / autoFollowZoom).coerceIn(0.3f, 6f)
+            } else if (following) {
+                // Following without a live camera (research view): the old behaviour, only the zoom changes.
+                manualZoom = (zoom * factor).coerceIn(1f, 8f)
+            } else {
                 val z0 = zoom
                 val z1 = (z0 * factor).coerceIn(1f, if (liveCamera) maxZoom else 8f)
-                val p0 = if (following) cameraPan() else pan
-                if (following) manualRotation = rotation
+                val p0 = pan
                 pan = viewportCentre - centre - (viewportCentre - centre - p0) * (z1 / z0)
                 manualZoom = z1
-                following = false
             }
         }
         Column(Modifier.align(Alignment.BottomEnd).padding(controlsPadding), verticalArrangement = Arrangement.spacedBy(10.dp)) {

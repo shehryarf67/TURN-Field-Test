@@ -27,7 +27,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.geometry.Offset
@@ -451,6 +450,10 @@ private fun CanvasNavigationContent(state: TurnAppState, actions: TurnAppActions
                 }
                 override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
                     if (canDragNow && sheetDrag <= 0.5f && sheetSnap != SheetSnap.FULL) sheetSnap = SheetSnap.FULL
+                    // A slow fling can leave the sheet between stops: settle on the nearest one.
+                    if (canDragNow && available.y <= 600f && abs(sheetDrag - stopsNow[sheetSnap.coerceIn(0, 2)]) > 1f) {
+                        settleSheet(stopsNow.minByOrNull { abs(it - sheetDrag) } ?: 0f); return Velocity.Zero
+                    }
                     if (!canDragNow || available.y <= 600f) return Velocity.Zero
                     settleSheet(chooseSnapOffset(sheetDrag, available.y, stopsNow))
                     return available
@@ -1128,11 +1131,13 @@ private fun FloorGroupHeader(text: String) {
 }
 
 /** The Wi-Fi card, except when the permission card (or its own location/permission cause) already says it. */
-private fun cardWifiNotice(state: TurnAppState): WifiNotice? {
-    val code = state.realWifiIssueCode
-    if (code == com.turn.fieldtest.platform.wifi.WifiScanIssue.LOCATION_SERVICES_DISABLED ||
+private fun cardWifiNotice(state: TurnAppState): WifiNotice? = cardWifiNotice(state.realWifiIssueCode,
+    state.permissionNotice?.source == com.turn.fieldtest.platform.permissions.PermissionSource.NAVIGATION)
+
+/** Hidden only when the permission card is already up AND the cause is location or permission; every other case shows. */
+internal fun cardWifiNotice(code: com.turn.fieldtest.platform.wifi.WifiScanIssue?, navigationPermissionCardShowing: Boolean): WifiNotice? {
+    val sameCause = code == com.turn.fieldtest.platform.wifi.WifiScanIssue.LOCATION_SERVICES_DISABLED ||
         code == com.turn.fieldtest.platform.wifi.WifiScanIssue.PERMISSION_DENIED ||
-        code == com.turn.fieldtest.platform.wifi.WifiScanIssue.SECURITY_EXCEPTION) return null
-    if (state.permissionNotice?.source == com.turn.fieldtest.platform.permissions.PermissionSource.NAVIGATION) return null
-    return wifiNotice(code)
+        code == com.turn.fieldtest.platform.wifi.WifiScanIssue.SECURITY_EXCEPTION
+    return if (navigationPermissionCardShowing && sameCause) null else wifiNotice(code)
 }
