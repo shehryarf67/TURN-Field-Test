@@ -56,11 +56,9 @@ fun DataExportScreen(
     compact: Boolean,
     onRealExport: (Uri, com.turn.fieldtest.data.export.ResearchDataset) -> Unit = { _, _ -> },
     onRestorePicked: (Uri) -> Unit = {},
-    onRestoreConfirmed: () -> Unit = {},
-    onRestoreCancelled: () -> Unit = {},
 ) {
     if (state.mode == DataMode.REAL_DEVICE) {
-        RealDataExportScreen(state, compact, onRealExport, onRestorePicked, onRestoreConfirmed, onRestoreCancelled)
+        RealDataExportScreen(state, compact, onRealExport, onRestorePicked)
         return
     }
     val context = LocalContext.current

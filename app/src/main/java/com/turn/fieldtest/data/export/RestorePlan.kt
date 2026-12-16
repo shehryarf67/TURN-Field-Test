@@ -1,7 +1,6 @@
 package com.turn.fieldtest.data.export
 
 import kotlinx.serialization.SerializationException
-import java.io.IOException
 
 /**
  * One row's unique key, read slim from the database (or built from a backup row) so that clash checks never load
@@ -62,6 +61,8 @@ data class ExistingIds(
 data class RestoreSummary(
     val buildings: Counts, val floors: Counts, val wifiSpots: Counts,
     val wifiRecordings: Counts, val walks: Counts, val testRuns: Counts,
+    /** Plain sentences about magnetic maps that are kept or replaced. */
+    val notes: List<String> = emptyList(),
 ) {
     data class Counts(val added: Int, val updated: Int)
 
@@ -87,6 +88,7 @@ data class RestoreSummary(
             if (adds.isNotEmpty()) append("Adds ${join(adds)}.")
             if (updates.isNotEmpty()) { if (isNotEmpty()) append(' '); append("Updates ${join(updates)} already on this phone.") }
             if (isEmpty()) append("Nothing new: everything in this backup is already on this phone.")
+            notes.forEach { append(' ').append(it) }
         }
     }
 
@@ -119,6 +121,53 @@ fun buildRestoreSummary(value: TurnDatabaseExport, existing: ExistingIds): Resto
 /** Ready for the confirm dialog: the summary plus the file name. The decoded backup itself stays out of Compose state. */
 data class PendingRestore(val fileLabel: String, val summary: RestoreSummary)
 
+/** What to do with one floor's magnetic map (its cells are running averages, so they can't be merged row by row). */
+enum class MagneticChoice { TAKE_BACKUP, KEEP_PHONE_NEWER, KEEP_PHONE_DIVERGED }
+
+/**
+ * Cells hold statistics merged from every accepted walk, so the side that has seen more walks must win whole.
+ * Backup's walks all on the phone: the phone is newer or equal. Phone's walks all in the backup: take the backup.
+ * Each has walks the other lacks: keep the phone's, because replacing it would lose walks for good.
+ * A phone with no cells for the floor simply takes the backup's.
+ */
+fun chooseMagneticCells(backupAccepted: Set<String>, phoneAccepted: Set<String>, phoneHasCells: Boolean): MagneticChoice = when {
+    !phoneHasCells -> MagneticChoice.TAKE_BACKUP
+    phoneAccepted.containsAll(backupAccepted) -> MagneticChoice.KEEP_PHONE_NEWER
+    backupAccepted.containsAll(phoneAccepted) -> MagneticChoice.TAKE_BACKUP
+    else -> MagneticChoice.KEEP_PHONE_DIVERGED
+}
+
+/** Floors whose backup cells are skipped, plus the sentences for the summary. */
+data class MagneticPlan(val keepPhoneFloors: Set<String>, val notes: List<String>)
+
+fun buildMagneticPlan(
+    value: TurnDatabaseExport,
+    phoneAcceptedByFloor: Map<String, Set<String>>,
+    floorsWithPhoneCells: Set<String>,
+): MagneticPlan {
+    val floorNames = value.floors.associate { it.id to it.name }
+    val backupFloors = (value.magneticCells.map { it.floorId } + value.magneticWalks.map { it.floorId }).toSortedSet()
+    val keep = mutableSetOf<String>()
+    val notes = mutableListOf<String>()
+    for (floor in backupFloors) {
+        val hasBackupCells = value.magneticCells.any { it.floorId == floor }
+        if (!hasBackupCells) continue
+        val backupAccepted = value.magneticWalks.filter { it.floorId == floor && it.status == "ACCEPTED" }.mapTo(hashSetOf()) { it.id }
+        val choice = chooseMagneticCells(backupAccepted, phoneAcceptedByFloor[floor].orEmpty(), floor in floorsWithPhoneCells)
+        val name = floorNames[floor] ?: "a floor"
+        when (choice) {
+            MagneticChoice.TAKE_BACKUP -> if (floor in floorsWithPhoneCells) notes += "Replaces this phone's magnetic map for $name with the backup's."
+            MagneticChoice.KEEP_PHONE_NEWER -> keep += floor
+            MagneticChoice.KEEP_PHONE_DIVERGED -> { keep += floor; notes += "Keeps this phone's magnetic map for $name (it has walks the backup doesn't)." }
+        }
+    }
+    return MagneticPlan(keep, notes)
+}
+
+/** First part of a backup file, read leniently, to tell a newer backup from a file that isn't a backup at all. */
+@kotlinx.serialization.Serializable
+data class BackupHeader(val schemaVersion: Int? = null, val exportedAtEpochMillis: Long? = null)
+
 object RestoreMessages {
     const val NOT_A_BACKUP = "This file isn't a TURN backup"
     const val NEWER_VERSION = "This backup was made by a newer version of TURN. Update the app first"
@@ -127,16 +176,30 @@ object RestoreMessages {
     const val NOTHING_CHANGED = "Nothing was changed."
     const val PHONE_BUSY = "Stop recording Wi-Fi and navigation before restoring."
 
-    /** Plain-words message for a failed read of a backup file. [tooLarge] reuses the import size message as it is. */
-    fun forReadFailure(error: Throwable): String {
+    /** Appends "Nothing was changed." unless the message already ends with it. */
+    fun withNothingChanged(message: String): String {
+        val trimmed = message.trim()
+        return if (trimmed.endsWith(NOTHING_CHANGED)) trimmed else (trimmed.trimEnd('.') + ". " + NOTHING_CHANGED)
+    }
+
+    /**
+     * Plain-words message for a failed read of a backup file. [header] is a lenient peek at the same file (null when
+     * it could not be read): only a file that really is a backup, with a newer schema or extra keys, is "newer".
+     */
+    fun forReadFailure(error: Throwable, header: BackupHeader? = null): String {
         val chain = generateSequence(error) { it.cause }.take(6).toList()
         chain.firstOrNull { it is com.turn.fieldtest.platform.storage.ImportTooLargeException }?.let { return it.message.orEmpty() }
         val text = chain.mapNotNull { it.message }.joinToString(" ")
+        // The error quotes part of the file after "JSON input:"; judge only the description before it.
+        val lower = text.substringBefore("JSON input:").lowercase()
+        if (chain.none { it is SerializationException || it is IllegalArgumentException }) return UNREADABLE
+        val cutOff = listOf("eof", "unexpected end", "end of the input", "truncated", "trailing comma before the end")
+        if (cutOff.any { it in lower }) return DAMAGED
+        val isBackup = header?.exportedAtEpochMillis != null
         return when {
-            chain.any { it is SerializationException || it is IllegalArgumentException } ->
-                if ("unknown key" in text.lowercase()) NEWER_VERSION else NOT_A_BACKUP
-            chain.any { it is IOException } -> UNREADABLE
-            else -> UNREADABLE
+            isBackup && (header?.schemaVersion ?: 0) > TurnDatabaseExport.CURRENT_EXPORT_SCHEMA -> NEWER_VERSION
+            isBackup && "unknown key" in lower -> NEWER_VERSION
+            else -> NOT_A_BACKUP
         }
     }
 

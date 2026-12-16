@@ -44,12 +44,6 @@ class RestoreUnitTest {
         assertEquals(sample, codec.decode(ByteArrayInputStream(pretty.toByteArray())))
     }
 
-    @Test fun unknownKeyIsRejected() {
-        val text = encode(sample).toString(Charsets.UTF_8).replaceFirst("{", "{\"fromTheFuture\":1,")
-        val error = assertFailsWith<SerializationException> { codec.decode(ByteArrayInputStream(text.toByteArray())) }
-        assertEquals(RestoreMessages.NEWER_VERSION, RestoreMessages.forReadFailure(error))
-    }
-
     @Test fun garbageInputFails() {
         val error = assertFailsWith<SerializationException> { codec.decode(ByteArrayInputStream("not json at all".toByteArray())) }
         assertEquals(RestoreMessages.NOT_A_BACKUP, RestoreMessages.forReadFailure(error))
@@ -104,5 +98,97 @@ class RestoreUnitTest {
     @Test fun clashMessageIsFriendly() {
         val message = RestoreClashException(listOf(RestoreClash("floors", "B", "A", "floor 3 of Library already exists as a different floor"))).message!!
         assertEquals("This backup doesn't fit with what's already on this phone: floor 3 of Library already exists as a different floor. Nothing was changed.", message)
+    }
+
+    private val lenient = Json { ignoreUnknownKeys = true }
+    private fun failure(text: String): Throwable = assertFailsWith<SerializationException> { codec.decode(ByteArrayInputStream(text.toByteArray())) }
+    private fun header(text: String): BackupHeader? = runCatching { lenient.decodeFromString(BackupHeader.serializer(), text) }.getOrNull()
+    private fun message(text: String) = RestoreMessages.forReadFailure(failure(text), header(text))
+
+    @Test fun aBackupWithAnUnknownKeyIsFromANewerVersion() {
+        val text = encode(sample).toString(Charsets.UTF_8).replaceFirst("{", "{\"fromTheFuture\":1,")
+        assertEquals(RestoreMessages.NEWER_VERSION, message(text))
+    }
+
+    @Test fun aNewerSchemaBackupIsFromANewerVersion() {
+        val text = "{\"schemaVersion\":${TurnDatabaseExport.CURRENT_EXPORT_SCHEMA + 1},\"exportedAtEpochMillis\":5,\"newThings\":[]}"
+        assertEquals(RestoreMessages.NEWER_VERSION, message(text))
+    }
+
+    @Test fun otherJsonFilesAreNotBackups() {
+        // Looks like a Walk Mapper scan file: valid JSON, wrong shape, so it must not say "update the app".
+        assertEquals(RestoreMessages.NOT_A_BACKUP, message("{\"version\":1,\"id\":\"scan\",\"floorId\":\"f\",\"venueId\":\"v\"}"))
+        assertEquals(RestoreMessages.NOT_A_BACKUP, message("{\"schemaVersion\":99,\"somethingElse\":true}"))
+    }
+
+    @Test fun aTruncatedBackupIsDamaged() {
+        val full = encode(sample).toString(Charsets.UTF_8)
+        val half = full.substring(0, full.length / 2)
+        assertEquals(RestoreMessages.DAMAGED, message(half), "message was: " + failure(half).message)
+        assertEquals(RestoreMessages.DAMAGED, message(full.dropLast(1)))
+    }
+
+    @Test fun nothingChangedIsAppendedOnce() {
+        assertEquals("This file isn't a TURN backup. Nothing was changed.", RestoreMessages.withNothingChanged(RestoreMessages.NOT_A_BACKUP))
+        val clash = "This backup doesn't fit with what's already on this phone: x. Nothing was changed."
+        assertEquals(clash, RestoreMessages.withNothingChanged(clash))
+    }
+
+    @Test fun lookupsNeverExceedTheChunkSizeAndCoverEveryId() = kotlinx.coroutines.runBlocking {
+        val n = 1300
+        val venues = (0 until n).map { venue("v$it") }
+        val floors = (0 until n).map { floor("f$it", "v$it") }
+        val spots = (0 until n).map { spot("r$it", "f$it") }
+        val big = TurnDatabaseExport(exportedAtEpochMillis = 1, venues = venues, floors = floors, referencePoints = spots)
+        val sizes = mutableListOf<Int>(); val asked = mutableSetOf<String>()
+        val keys: KeyLookup = { ids -> sizes += ids.size; asked += ids; emptyList() }
+        val ids: IdLookup = { ids -> sizes += ids.size; asked += ids; emptyList() }
+        findRestoreClashes(big, RestoreLookups(keys, keys, keys, keys, keys, keys, keys, keys, keys, keys, keys, keys, keys))
+        assertTrue(sizes.isNotEmpty() && sizes.all { it <= RESTORE_CHUNK }, "sizes=$sizes")
+        assertTrue((0 until n).all { "v$it" in asked } && (0 until n).all { "f$it" in asked })
+        sizes.clear(); asked.clear()
+        existingIdsFor(big, IdLookups(ids, ids, ids, ids, ids, ids))
+        assertTrue(sizes.all { it <= RESTORE_CHUNK }, "sizes=$sizes")
+        assertTrue((0 until n).all { "v$it" in asked && "f$it" in asked && "r$it" in asked })
+        assertEquals(listOf(500, 500, 300), lookupInChunks((0 until n).map { "x$it" }) { l: List<String> -> listOf(l.size) })
+    }
+
+    @Test fun magneticMapChoice() {
+        val phone = setOf("1", "2", "3", "4", "5")
+        assertEquals(MagneticChoice.KEEP_PHONE_NEWER, chooseMagneticCells(setOf("1", "2", "3"), phone, phoneHasCells = true))
+        assertEquals(MagneticChoice.KEEP_PHONE_NEWER, chooseMagneticCells(phone, phone, true))
+        assertEquals(MagneticChoice.TAKE_BACKUP, chooseMagneticCells(setOf("1", "2", "3"), setOf("1", "2"), true))
+        assertEquals(MagneticChoice.KEEP_PHONE_DIVERGED, chooseMagneticCells(setOf("1", "9"), setOf("1", "2"), true))
+        assertEquals(MagneticChoice.TAKE_BACKUP, chooseMagneticCells(emptySet(), phone, phoneHasCells = false))
+    }
+
+    @Test fun magneticNotesAppearInTheSummary() {
+        val cell = com.turn.fieldtest.data.local.MagneticCellEntity("f1", 0, 0, 1.0, 3, 1.0, 0.0, 1.0, 0.0, 1)
+        fun walk(id: String) = com.turn.fieldtest.data.local.MagneticWalkEntity(id, "f1", "a", "b", 1, 2, 1, 1.0, 1, "ACCEPTED", deviceModel = "m")
+        val backup = sample.copy(magneticCells = listOf(cell), magneticWalks = listOf(walk("w1"), walk("w9")))
+        val plan = buildMagneticPlan(backup, mapOf("f1" to setOf("w1", "w2")), setOf("f1"))
+        assertEquals(setOf("f1"), plan.keepPhoneFloors)
+        assertEquals(listOf("Keeps this phone's magnetic map for Floor 0 (it has walks the backup doesn't)."), plan.notes)
+        val summary = buildRestoreSummary(backup, ExistingIds()).copy(notes = plan.notes)
+        assertTrue(summary.describe().endsWith("Keeps this phone's magnetic map for Floor 0 (it has walks the backup doesn't)."))
+    }
+
+    @Test fun checkpointRowsLinkTheSampleAndHideTapPoints() {
+        val sample0 = com.turn.fieldtest.data.local.TestSampleEntity(id = "S", testRunId = "x", checkpointId = "y", trueFloorId = "f1", trueXMetres = 2.0,
+            trueYMetres = 3.0, stepCount = 4, wifiAccessPointCount = 1, timestampEpochMillis = 9)
+        val device = com.turn.fieldtest.ui.TestDeviceInfo("D", "Maker", "Model", "14", "1.0")
+        val fresh = com.turn.fieldtest.ui.checkpointRows("v1", "TEST-p", "p", "f1", "TRUE-1", 2.0, 3.0, auto = true, now = 9, runExists = false,
+            existingCheckpoint = null, device = device, sample = sample0)
+        assertEquals("TEST-p", fresh.run!!.id); assertEquals("p", fresh.run!!.positioningSessionId)
+        assertEquals(false, fresh.checkpoint!!.enabled); assertEquals("CP-f1-TRUE-1", fresh.checkpoint!!.id)
+        assertEquals("TEST-p" to "CP-f1-TRUE-1", fresh.sample.testRunId to fresh.sample.checkpointId)
+        assertEquals(2.0, fresh.sample.trueXMetres)
+        val typed = com.turn.fieldtest.ui.checkpointRows("v1", "TEST-p", "p", "f1", "CP-9", 2.0, 3.0, auto = false, now = 9, runExists = true,
+            existingCheckpoint = null, device = device, sample = sample0)
+        assertEquals(null, typed.run); assertEquals(true, typed.checkpoint!!.enabled)
+        val existing = fresh.checkpoint!!
+        val again = com.turn.fieldtest.ui.checkpointRows("v1", "TEST-p", "p", "f1", "TRUE-1", 2.0, 3.0, auto = true, now = 9, runExists = true,
+            existingCheckpoint = existing.copy(id = "CP-old"), device = device, sample = sample0)
+        assertEquals(null, again.checkpoint); assertEquals("CP-old", again.sample.checkpointId)
     }
 }

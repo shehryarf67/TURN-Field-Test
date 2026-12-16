@@ -10,9 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -29,8 +27,6 @@ fun RealDataExportScreen(
     compact: Boolean,
     onExport: (Uri, ResearchDataset) -> Unit,
     onRestorePicked: (Uri) -> Unit = {},
-    onRestoreConfirmed: () -> Unit = {},
-    onRestoreCancelled: () -> Unit = {},
 ) {
     val backup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) {
         if (it != null) onExport(it, ResearchDataset.BACKUP)
@@ -38,20 +34,6 @@ fun RealDataExportScreen(
     }
     val restorePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
         if (it != null) onRestorePicked(it) else state.lastDataAction = "Restore cancelled. Nothing was changed."
-    }
-    state.pendingRestore?.let { pending ->
-        AlertDialog(
-            onDismissRequest = onRestoreCancelled,
-            title = { Text("Restore this backup?") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(pending.summary.describe())
-                    Text("Nothing on this phone is deleted. Floor plan pictures are not part of a backup.", style = MaterialTheme.typography.bodySmall)
-                }
-            },
-            confirmButton = { TextButton(onClick = onRestoreConfirmed, enabled = !state.restoreBusy) { Text("Restore") } },
-            dismissButton = { TextButton(onClick = onRestoreCancelled) { Text("Cancel") } },
-        )
     }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(PagePadding),
@@ -74,12 +56,12 @@ fun RealDataExportScreen(
         SectionCard("Restore a saved backup", "Bring a backup file back onto this phone") {
             Text("Restore adds to and updates what is on this phone. It doesn't delete anything. Floor plan pictures are not in backups, so copy those over separately.",
                 style = MaterialTheme.typography.bodySmall)
-            val restoreBlocked = state.surveyRunning || state.liveRunning
-            if (restoreBlocked) Text("Stop recording Wi-Fi and navigation before restoring.",
+            val restoreReason = if (state.restoreBusy) null else state.restoreBlockedReason
+            if (restoreReason != null) Text(restoreReason,
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             OutlinedButton(shape=MaterialTheme.shapes.small,
                 onClick = { restorePicker.launch(arrayOf("application/json", "*/*")) },
-                enabled = !state.restoreBusy && !state.realExportBusy && !restoreBlocked,
+                enabled = !state.restoreBusy && !state.realExportBusy && restoreReason == null,
                 modifier = Modifier.fillMaxWidth(),
             ) { Text("Restore from a backup") }
         }

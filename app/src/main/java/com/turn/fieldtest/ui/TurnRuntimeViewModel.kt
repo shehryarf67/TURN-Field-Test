@@ -12,6 +12,8 @@ import com.turn.fieldtest.data.export.ResearchDataset
 import com.turn.fieldtest.data.export.ResearchDataExport
 import com.turn.fieldtest.data.export.TurnDatabaseExport
 import com.turn.fieldtest.data.export.PendingRestore
+import com.turn.fieldtest.data.export.BackupHeader
+import com.turn.fieldtest.data.export.RestoreSummary
 import com.turn.fieldtest.data.export.RestoreClashException
 import com.turn.fieldtest.data.export.RestoreMessages
 import com.turn.fieldtest.platform.storage.KotlinxJsonTransferCodec
@@ -318,16 +320,13 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                     require(repositories.floorPlans.observeReferencePoints(trueFloorId).first().none {
                         MetricPoint(it.xMetres, it.yMetres).distanceTo(truth) < 0.05
                     }) { "Choose an independent checkpoint, separate from a training reference point" }
-                    val run = repositories.evaluation.observeRuns(context.venueId).first().firstOrNull { it.id == runId }
-                    if (run == null) repositories.evaluation.saveRun(TestRunEntity(
-                        id = runId, venueId = context.venueId, positioningSessionId = session.id,
-                        anonymousDeviceId = "DEVICE-${UUID.randomUUID()}", deviceManufacturer = Build.MANUFACTURER,
-                        deviceModel = Build.MODEL, androidVersion = Build.VERSION.RELEASE,
-                        appVersion = com.turn.fieldtest.BuildInfo.appVersion, startedAtEpochMillis = now,
-                    ))
-                    if (existing == null) repositories.evaluation.saveCheckpoint(TestCheckpointEntity(
-                        checkpointId, context.venueId, trueFloorId, input.code, input.x, input.y, enabled = !input.auto))
-                    sample.copy(checkpointId = existing?.id ?: checkpointId).also { repositories.evaluation.saveSample(it) }
+                    val runExists = repositories.evaluation.observeRuns(context.venueId).first().any { it.id == runId }
+                    val rows = checkpointRows(context.venueId, runId, session.id, trueFloorId, input.code, input.x, input.y, input.auto, now,
+                        runExists, existing, TestDeviceInfo("DEVICE-${UUID.randomUUID()}", Build.MANUFACTURER, Build.MODEL,
+                            Build.VERSION.RELEASE, com.turn.fieldtest.BuildInfo.appVersion), sample)
+                    rows.run?.let { repositories.evaluation.saveRun(it) }
+                    rows.checkpoint?.let { repositories.evaluation.saveCheckpoint(it) }
+                    rows.sample.also { repositories.evaluation.saveSample(it) }
                 }
                 appState.realTestSamples.add(saved)
                 onSaved?.invoke()
@@ -746,6 +745,8 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
 
     fun setMode(mode: DataMode) {
         if (appState.mode == mode || !projectChangeAllowed()) return
+        if (appState.restoreBusy) return
+        clearPendingRestore()
         appState.mode = mode
         appState.liveRunning = false
         appState.surveyRunning = false
@@ -1434,58 +1435,75 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
     /** The decoded backup waiting for the person to confirm. Kept out of Compose state: it can be very large. */
     private var pendingRestoreData: TurnDatabaseExport? = null
 
-    private fun restoreBlockedReason(): String? = when {
-        appState.mode != DataMode.REAL_DEVICE -> "Restore is only available with real data."
-        activeSurvey != null || activePositioningSession != null || appState.surveyRunning || appState.liveRunning ||
-            appState.surveyStarting || appState.liveStarting -> RestoreMessages.PHONE_BUSY
-        else -> null
-    }
+    private fun restoreBlockedReason(): String? = appState.restoreBlockedReason
+        ?: if (activeSurvey != null || activePositioningSession != null || activeMagneticWalk != null) RestoreMessages.PHONE_BUSY else null
 
-    fun cancelRestore() {
+    private fun clearPendingRestore() {
         pendingRestoreData = null
         appState.pendingRestore = null
-        appState.lastDataAction = "Restore cancelled. Nothing was changed."
     }
+
+    /** Ignored while a restore is reading or merging: by then it can no longer be cancelled. */
+    fun cancelRestore() {
+        if (appState.restoreBusy) return
+        clearPendingRestore()
+        appState.lastDataAction = "Restore cancelled. ${RestoreMessages.NOTHING_CHANGED}"
+    }
+
+    private class PreviewOutcome(val data: TurnDatabaseExport?, val summary: RestoreSummary?, val message: String)
 
     /** Reads the chosen backup and checks it. Changes nothing; [confirmRestore] does the merge. */
     fun previewRestore(uri: Uri) {
         if (appState.restoreBusy || appState.realExportBusy) return
         restoreBlockedReason()?.let { appState.lastDataAction = "Restore blocked: $it"; return }
-        appState.restoreBusy = true
+        appState.restoreBusy = true; appState.projectBusy = true
+        clearPendingRestore()
         appState.lastDataAction = "Reading the backup…"
         viewModelScope.launch {
             try {
                 val outcome = withContext(Dispatchers.IO) {
-                    when (val read = app.safTransferService.import(uri, KotlinxJsonTransferCodec(TurnDatabaseExport.serializer()))) {
-                        is TransferResult.Failure -> Pair<TurnDatabaseExport?, String>(null, RestoreMessages.forReadFailure(read.cause ?: Exception(read.message)))
+                    val codec = KotlinxJsonTransferCodec(TurnDatabaseExport.serializer())
+                    when (val read = app.safTransferService.import(uri, codec)) {
+                        is TransferResult.Failure -> {
+                            // Look at the file's first keys to tell a newer backup from some other JSON file.
+                            val error = read.cause ?: Exception(read.message)
+                            val header = (app.safTransferService.import(uri, KotlinxJsonTransferCodec(BackupHeader.serializer(),
+                                kotlinx.serialization.json.Json { ignoreUnknownKeys = true })) as? TransferResult.Success)?.value
+                            PreviewOutcome(null, null, RestoreMessages.forReadFailure(error, header))
+                        }
                         is TransferResult.Success -> {
                             val value = read.value
                             val errors = value.validationErrors()
                             when {
-                                value.schemaVersion > TurnDatabaseExport.CURRENT_EXPORT_SCHEMA -> Pair(null, RestoreMessages.NEWER_VERSION)
+                                value.schemaVersion > TurnDatabaseExport.CURRENT_EXPORT_SCHEMA -> PreviewOutcome(null, null, RestoreMessages.NEWER_VERSION)
                                 errors.isNotEmpty() -> {
                                     errors.take(5).forEach { android.util.Log.w("TURN", "Restore check: $it") }
-                                    Pair(null, RestoreMessages.DAMAGED)
+                                    PreviewOutcome(null, null, RestoreMessages.DAMAGED)
                                 }
                                 else -> try {
-                                    val summary = app.backupRepository.previewRestore(value)
-                                    pendingRestoreData = value
-                                    Pair(value, summary.describe()).also { appState.pendingRestore = PendingRestore(uri.lastPathSegment ?: "backup", summary) }
+                                    PreviewOutcome(value, app.backupRepository.previewRestore(value), "")
                                 } catch (clash: RestoreClashException) {
-                                    Pair(null, RestoreMessages.forClash(clash))
+                                    PreviewOutcome(null, null, RestoreMessages.forClash(clash))
                                 }
                             }
                         }
                     }
                 }
-                appState.lastDataAction = if (outcome.first != null) "Backup checked. Confirm to restore it." else "${outcome.second}. Nothing was changed.".replace("..", ".")
+                // Back on Main: the dialog and the kept backup are set together, here and nowhere else.
+                if (outcome.data != null && outcome.summary != null) {
+                    pendingRestoreData = outcome.data
+                    appState.pendingRestore = PendingRestore(uri.lastPathSegment ?: "backup", outcome.summary)
+                    appState.lastDataAction = "Backup checked. Confirm to restore it."
+                } else {
+                    appState.lastDataAction = RestoreMessages.withNothingChanged(outcome.message)
+                }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 android.util.Log.w("TURN", "Restore preview failed", error)
-                appState.lastDataAction = "${RestoreMessages.UNREADABLE}. Nothing was changed."
+                appState.lastDataAction = RestoreMessages.withNothingChanged(RestoreMessages.UNREADABLE)
             } finally {
-                appState.restoreBusy = false
+                appState.projectBusy = false; appState.restoreBusy = false
             }
         }
     }
@@ -1497,11 +1515,12 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         if (value == null || pending == null || appState.restoreBusy) return
         val blocked = restoreBlockedReason()
         if (blocked != null) {
-            pendingRestoreData = null; appState.pendingRestore = null
-            appState.lastDataAction = "Restore blocked: $blocked Nothing was changed."
+            clearPendingRestore()
+            appState.lastDataAction = RestoreMessages.withNothingChanged("Restore blocked: $blocked")
             return
         }
-        appState.restoreBusy = true
+        // projectBusy keeps navigation, recording, floor changes and mode switches out until the reload below is done.
+        appState.restoreBusy = true; appState.projectBusy = true
         appState.lastDataAction = "Restoring…"
         viewModelScope.launch {
             try {
@@ -1511,17 +1530,16 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (clash: RestoreClashException) {
-                appState.lastDataAction = RestoreMessages.forClash(clash)
+                appState.lastDataAction = RestoreMessages.withNothingChanged(RestoreMessages.forClash(clash))
             } catch (error: android.database.sqlite.SQLiteConstraintException) {
                 android.util.Log.w("TURN", "Restore rejected by the database", error)
-                appState.lastDataAction = "This backup doesn't fit with what's already on this phone. ${RestoreMessages.NOTHING_CHANGED}"
+                appState.lastDataAction = RestoreMessages.withNothingChanged("This backup doesn't fit with what's already on this phone")
             } catch (error: Exception) {
                 android.util.Log.w("TURN", "Restore failed", error)
-                appState.lastDataAction = "Restore failed. ${RestoreMessages.NOTHING_CHANGED}"
+                appState.lastDataAction = RestoreMessages.withNothingChanged("Restore failed")
             } finally {
-                pendingRestoreData = null
-                appState.pendingRestore = null
-                appState.restoreBusy = false
+                clearPendingRestore()
+                appState.projectBusy = false; appState.restoreBusy = false
             }
         }
     }
@@ -1723,6 +1741,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun toggleDiagnosticWalk() {
+        if (appState.restoreBusy) return
         if (appState.mode != DataMode.REAL_DEVICE) return
         if (missingMotionPermissions().isNotEmpty()) {
             onMotionPermissionDenied()
@@ -1741,7 +1760,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
 
     fun beginRealSurvey(metadata: SurveyCaptureMetadata) {
         if (replaying) { appState.surveyRuntimeStatus = "A recording is being replayed in Diagnostics; stop it before recording Wi-Fi"; return }
-        if (appState.activeProject == null || appState.projectBusy || appState.startupLoading) return
+        if (appState.activeProject == null || appState.projectBusy || appState.restoreBusy || appState.startupLoading) return
         val context = activeContext
         if (appState.sessionLocked || activeSurvey != null || appState.surveyRunning || appState.surveyStarting) {
             appState.surveyRuntimeStatus = "A survey session is already active; pause it before starting another"
@@ -1862,6 +1881,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             appState.mode != DataMode.REAL_DEVICE -> "Switch to Real device mode to survey magnetic paths"
             !appState.realMapReady || appState.activeProject == null -> "Open a saved floor first"
             !foreground -> "Keep TURN in the foreground"
+            appState.restoreBusy -> "Wait for the restore to finish"
             appState.sessionLocked || appState.liveRunning || appState.surveyRunning || activeMagneticWalk != null ->
                 "Finish the running session first"
             appState.hasUnsavedMapChanges -> "Save the map before surveying magnetic paths"
@@ -2330,7 +2350,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
 
     private fun beginRealLive() {
         if (replaying && !replayLaunching) { appState.realLiveStatus = "A recording is being replayed in Diagnostics; stop it before starting navigation"; return }
-        if (appState.activeProject == null || appState.projectBusy || appState.startupLoading) return
+        if (appState.activeProject == null || appState.projectBusy || appState.restoreBusy || appState.startupLoading) return
         arrivalAutoEnd?.cancel(); appState.resetArrival()
         val context = activeContext
         if (appState.sessionLocked || activePositioningSession != null) {
@@ -2901,7 +2921,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun deleteSavedMap() {
-        if (appState.activeProject == null || appState.projectBusy || appState.startupLoading) return
+        if (appState.activeProject == null || appState.projectBusy || appState.restoreBusy || appState.startupLoading) return
         val context = activeContext
         if (appState.mode != DataMode.REAL_DEVICE || !appState.canEditMap || activeSurvey != null || activePositioningSession != null) {
             appState.editorStatus = "Stop physical sessions before deleting the saved map"
@@ -4749,6 +4769,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     override fun onCleared() {
+        pendingRestoreData = null
         rawRecorder?.let { r -> kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO).launch { runCatching { r.closeSuspending() } } }
         rawRecorder = null
         // A live walk still running when the screen's owner goes away is ended in the database, even though this

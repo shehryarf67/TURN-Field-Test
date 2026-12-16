@@ -450,6 +450,18 @@ class TurnAppState {
     /** Restore from a backup: busy while a file is read or merged; [pendingRestore] drives the confirm dialog. */
     var restoreBusy by mutableStateOf(false)
     var pendingRestore by mutableStateOf<com.turn.fieldtest.data.export.PendingRestore?>(null)
+    /** Why restoring a backup is not possible right now (null = fine). Drives the Restore button and is checked again by the view model. */
+    val restoreBlockedReason: String? get() = when {
+        mode != DataMode.REAL_DEVICE -> "Restore is only available with real data."
+        startupLoading || projectBusy || realEvaluationBusy || floorLinksBusy -> "Wait for TURN to finish what it is doing before restoring."
+        hasUnsavedMapChanges -> "Save or undo your map changes before restoring."
+        magneticWalkRunning -> "Finish the magnetic walk first."
+        liveCloseFailed || surveyCloseFailed -> "Finish closing the last session first."
+        rawRecording -> "Stop the sensor recording before restoring."
+        surveyRunning || liveRunning || surveyStarting || liveStarting || diagnosticWalkRunning || sessionLocked ->
+            com.turn.fieldtest.data.export.RestoreMessages.PHONE_BUSY
+        else -> null
+    }
     var realEvaluationBusy by mutableStateOf(false)
     var realEvaluationStatus by mutableStateOf("Start navigation (Explore) to record accuracy checks")
     val realTestSamples = mutableStateListOf<com.turn.fieldtest.data.local.TestSampleEntity>()

@@ -115,7 +115,11 @@ data class ConnectorSave(
 
 @Composable
 fun TurnApp(state: TurnAppState = rememberTurnAppState(), actions: TurnAppActions = TurnAppActions()) {
-    TurnTheme(darkTheme = state.darkTheme) { CanvasAppShell(state, actions) }
+    TurnTheme(darkTheme = state.darkTheme) {
+        CanvasAppShell(state, actions)
+        // At app level so the question is answered wherever the person is, and never left behind a closed screen.
+        com.turn.fieldtest.ui.screens.RestoreConfirmDialog(state, actions.onRestoreConfirmed, actions.onRestoreCancelled)
+    }
 }
 
 @Composable
@@ -165,7 +169,7 @@ internal fun TurnScreen(state: TurnAppState, actions: TurnAppActions, compact: B
             onRealRelocalizationRequested = actions.onRealLiveRelocalizationRequested,
         )
         TurnDestination.EVALUATE -> EvaluateScreen(state, compact, actions.onCheckpointCaptured)
-        TurnDestination.DATA_EXPORT -> DataExportScreen(state, compact, actions.onRealExport, actions.onRestorePicked, actions.onRestoreConfirmed, actions.onRestoreCancelled)
+        TurnDestination.DATA_EXPORT -> DataExportScreen(state, compact, actions.onRealExport, actions.onRestorePicked)
         TurnDestination.SETTINGS -> SettingsScreen(state, compact, actions.onModeChanged, actions.onOpenAppSettings, actions.onOpenLocationSettings)
         TurnDestination.FLOOR_LINKS -> com.turn.fieldtest.ui.screens.FloorLinksScreen(state, actions)
     }

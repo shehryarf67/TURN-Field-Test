@@ -139,4 +139,39 @@ class RestoreBackupTest {
         assertTrue(runCatching { phone.backupDao().mergeValidated(clashing) }.exceptionOrNull() is RestoreClashException)
         assertEquals(n, phone.backupDao().wifiObservations().size)
     }
+
+    private fun mWalk(id: String) = MagneticWalkEntity(id, "f1", "a", "b", 1, 2, 5, 3.0, 10, "ACCEPTED", deviceModel = "m")
+    private fun mCell(count: Int) = MagneticCellEntity("f1", 0, 0, 1.0, count, 40.0, 1.0, 20.0, 1.0, 1)
+
+    private suspend fun magneticDb(walks: List<String>) = freshDb().also {
+        it.backupDao().upsertVenues(listOf(venue())); it.backupDao().upsertFloors(listOf(floor("f1", 0)))
+        it.backupDao().upsertMagneticWalks(walks.map(::mWalk)); it.backupDao().upsertMagneticCells(listOf(mCell(walks.size)))
+    }
+
+    @Test fun aPhoneWithMoreMagneticWalksKeepsItsOwnMap() = runBlocking {
+        val backup = magneticDb(listOf("1", "2", "3")).backupDao().createExport(1)
+        val phone = magneticDb(listOf("1", "2", "3", "4", "5"))
+        val summary = phone.backupDao().previewRestore(backup)
+        assertTrue(summary.notes.isEmpty())   // quietly keeps the newer phone map
+        phone.backupDao().mergeValidated(backup)
+        assertEquals(5, phone.backupDao().magneticCells().single().count)
+        assertEquals(5, phone.backupDao().magneticWalks().size)
+    }
+
+    @Test fun aBackupWithMoreMagneticWalksReplacesThePhonesMap() = runBlocking {
+        val backup = magneticDb(listOf("1", "2", "3")).backupDao().createExport(1)
+        val phone = magneticDb(listOf("1", "2"))
+        phone.backupDao().mergeValidated(backup)
+        assertEquals(3, phone.backupDao().magneticCells().single().count)
+        assertEquals(3, phone.backupDao().magneticWalks().size)
+    }
+
+    @Test fun divergingMagneticWalksKeepThePhoneMapAndSayso() = runBlocking {
+        val backup = magneticDb(listOf("1", "9")).backupDao().createExport(1)
+        val phone = magneticDb(listOf("1", "2", "3"))
+        val summary = phone.backupDao().previewRestore(backup)
+        assertTrue(summary.notes.single().startsWith("Keeps this phone's magnetic map for"))
+        phone.backupDao().mergeValidated(backup)
+        assertEquals(3, phone.backupDao().magneticCells().single().count)
+    }
 }
