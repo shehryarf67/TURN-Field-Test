@@ -161,6 +161,7 @@ class RestoreBackupTest {
     @Test fun aBackupWithMoreMagneticWalksReplacesThePhonesMap() = runBlocking {
         val backup = magneticDb(listOf("1", "2", "3")).backupDao().createExport(1)
         val phone = magneticDb(listOf("1", "2"))
+        assertEquals(listOf("Replaces this phone's magnetic map for Floor f1 with the backup's."), phone.backupDao().previewRestore(backup).notes)
         phone.backupDao().mergeValidated(backup)
         assertEquals(3, phone.backupDao().magneticCells().single().count)
         assertEquals(3, phone.backupDao().magneticWalks().size)
@@ -170,8 +171,11 @@ class RestoreBackupTest {
         val backup = magneticDb(listOf("1", "9")).backupDao().createExport(1)
         val phone = magneticDb(listOf("1", "2", "3"))
         val summary = phone.backupDao().previewRestore(backup)
-        assertTrue(summary.notes.single().startsWith("Keeps this phone's magnetic map for"))
+        assertEquals(2, summary.notes.size)
+        assertTrue(summary.notes[0].startsWith("Keeps this phone's magnetic map for"))
+        assertEquals("Leaves out 1 magnetic walk for Floor f1 that this phone's map doesn't include.", summary.notes[1])
         phone.backupDao().mergeValidated(backup)
         assertEquals(3, phone.backupDao().magneticCells().single().count)
+        assertEquals(listOf("1", "2", "3"), phone.backupDao().magneticWalks().map { it.id }.sorted())   // the backup-only walk 9 stays out
     }
 }

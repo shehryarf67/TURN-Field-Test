@@ -136,5 +136,6 @@ internal suspend fun BackupDao.magneticPlanFor(value: TurnDatabaseExport): Magne
     if (floors.isEmpty()) return MagneticPlan(emptySet(), emptyList())
     val phoneWalks = lookupInChunks(floors, this::acceptedMagneticWalkKeys).groupBy({ it.k1 }, { it.id }).mapValues { it.value.toSet() }
     val phoneCells = lookupInChunks(floors, this::floorsWithMagneticCells).toSet()
-    return buildMagneticPlan(value, phoneWalks, phoneCells)
+    val phoneWalkIds = lookupInChunks(value.magneticWalks.map { it.id }, this::magneticWalkIdsIn).toSet()
+    return buildMagneticPlan(value, phoneWalks, phoneCells, phoneWalkIds)
 }

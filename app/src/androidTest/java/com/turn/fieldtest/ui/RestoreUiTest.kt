@@ -30,6 +30,8 @@ class RestoreUiTest {
         TurnTheme { RestoreConfirmDialog(state, onConfirm = { calls += "confirm" }, onCancel = { calls += "cancel" }) }
     }
 
+    private fun pressBack() = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+
     private fun pending() = TurnAppState().apply { mode = DataMode.REAL_DEVICE; pendingRestore = PendingRestore("backup.json", summary) }
 
     @Test fun restoreButtonIsThereAndEnabledInRealMode() {
@@ -65,13 +67,35 @@ class RestoreUiTest {
         compose.onNodeWithText("Restore").performClick()
         compose.runOnIdle { assertEquals(listOf("confirm"), calls) }
     }
-
-    @Test fun whileRestoringCancelIsOffAndProgressShows() {
+    @Test fun whileRestoringCancelBackAndTapOutsideDoNothing() {
         val calls = mutableListOf<String>()
         showDialog(pending().apply { restoreBusy = true }, calls)
         compose.onNodeWithText("Restoring…").assertExists()
-        compose.onNodeWithText("Cancel").assertIsNotEnabled()
-        compose.onNodeWithText("Restore").assertIsNotEnabled()
+        compose.onNodeWithText("Cancel").assertIsNotEnabled().performClick()
+        compose.onNodeWithText("Restore").assertIsNotEnabled().performClick()
+        pressBack()
+        compose.waitForIdle()
+        compose.onNodeWithText("Restoring…").assertExists()   // still open
         compose.runOnIdle { assertEquals(emptyList<String>(), calls) }
+    }
+
+    @Test fun whenNotBusyBackCancels() {
+        val calls = mutableListOf<String>()
+        showDialog(pending(), calls)
+        pressBack()
+        compose.waitForIdle()
+        compose.runOnIdle { assertEquals(listOf("cancel"), calls) }
+    }
+
+    @Test fun exportsAreOffWhileARestoreIsPending() {
+        showScreen(pending())
+        compose.onNodeWithText("Save complete database JSON").performScrollTo().assertIsNotEnabled()
+        compose.onNodeWithText("Finish or cancel the restore before exporting.").assertExists()
+    }
+
+    @Test fun restoreIsOffDuringAnExport() {
+        showScreen(TurnAppState().apply { mode = DataMode.REAL_DEVICE; realExportBusy = true })
+        compose.onNodeWithText("Restore from a backup").performScrollTo().assertIsNotEnabled()
+        compose.onNodeWithText("Wait for the export to finish before restoring.").assertExists()
     }
 }

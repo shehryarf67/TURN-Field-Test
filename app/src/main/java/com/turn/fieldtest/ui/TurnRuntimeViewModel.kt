@@ -1467,8 +1467,9 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                         is TransferResult.Failure -> {
                             // Look at the file's first keys to tell a newer backup from some other JSON file.
                             val error = read.cause ?: Exception(read.message)
-                            val header = (app.safTransferService.import(uri, KotlinxJsonTransferCodec(BackupHeader.serializer(),
-                                kotlinx.serialization.json.Json { ignoreUnknownKeys = true })) as? TransferResult.Success)?.value
+                            // Only a decode failure is worth a second look; a too-large or unreadable file is not read again.
+                            val header = if (!RestoreMessages.isDecodeFailure(error)) null else (app.safTransferService.import(uri,
+                                KotlinxJsonTransferCodec(BackupHeader.serializer(), kotlinx.serialization.json.Json { ignoreUnknownKeys = true })) as? TransferResult.Success)?.value
                             PreviewOutcome(null, null, RestoreMessages.forReadFailure(error, header))
                         }
                         is TransferResult.Success -> {

@@ -166,11 +166,13 @@ class RestoreUnitTest {
         val cell = com.turn.fieldtest.data.local.MagneticCellEntity("f1", 0, 0, 1.0, 3, 1.0, 0.0, 1.0, 0.0, 1)
         fun walk(id: String) = com.turn.fieldtest.data.local.MagneticWalkEntity(id, "f1", "a", "b", 1, 2, 1, 1.0, 1, "ACCEPTED", deviceModel = "m")
         val backup = sample.copy(magneticCells = listOf(cell), magneticWalks = listOf(walk("w1"), walk("w9")))
-        val plan = buildMagneticPlan(backup, mapOf("f1" to setOf("w1", "w2")), setOf("f1"))
+        val plan = buildMagneticPlan(backup, mapOf("f1" to setOf("w1", "w2")), setOf("f1"), phoneWalkIds = setOf("w1", "w2"))
         assertEquals(setOf("f1"), plan.keepPhoneFloors)
-        assertEquals(listOf("Keeps this phone's magnetic map for Floor 0 (it has walks the backup doesn't)."), plan.notes)
+        assertEquals(listOf("Keeps this phone's magnetic map for Floor 0 (it has walks the backup doesn't).",
+            "Leaves out 1 magnetic walk for Floor 0 that this phone's map doesn't include."), plan.notes)
+        assertEquals(setOf("w9"), plan.skipWalkIds)
         val summary = buildRestoreSummary(backup, ExistingIds()).copy(notes = plan.notes)
-        assertTrue(summary.describe().endsWith("Keeps this phone's magnetic map for Floor 0 (it has walks the backup doesn't)."))
+        assertTrue(summary.describe().endsWith("that this phone's map doesn't include."))
     }
 
     @Test fun checkpointRowsLinkTheSampleAndHideTapPoints() {
@@ -190,5 +192,19 @@ class RestoreUnitTest {
         val again = com.turn.fieldtest.ui.checkpointRows("v1", "TEST-p", "p", "f1", "TRUE-1", 2.0, 3.0, auto = true, now = 9, runExists = true,
             existingCheckpoint = existing.copy(id = "CP-old"), device = device, sample = sample0)
         assertEquals(null, again.checkpoint); assertEquals("CP-old", again.sample.checkpointId)
+    }
+
+    @Test fun anUnknownKeyThatContainsEofLettersIsStillANewerBackup() {
+        val text = encode(sample).toString(Charsets.UTF_8).replaceFirst("{", "{\"dateOfSurvey\":1,")
+        assertEquals(RestoreMessages.NEWER_VERSION, message(text))
+        // Without the backup header it is just some other file, never a cut-off one.
+        assertEquals(RestoreMessages.NOT_A_BACKUP, RestoreMessages.forReadFailure(failure("{\"dateOfSurvey\":1}"), null))
+    }
+
+    @Test fun onlyDecodeFailuresGetASecondLook() {
+        assertEquals(true, RestoreMessages.isDecodeFailure(SerializationException("x")))
+        assertEquals(false, RestoreMessages.isDecodeFailure(ImportTooLargeException(1)))
+        assertEquals(false, RestoreMessages.isDecodeFailure(IOException("disk")))
+        assertEquals(false, RestoreMessages.isDecodeFailure(IllegalStateException("x")))
     }
 }

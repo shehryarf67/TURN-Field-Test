@@ -41,7 +41,9 @@ fun RealDataExportScreen(
     ) {
         PageHeader("Export & backup", "Export & backup",
             "Save a copy of your maps, Wi-Fi recordings and sessions to your files.", compact)
+        val restoreInProgress = state.restoreBusy || state.pendingRestore != null
         Text(state.lastDataAction, style = MaterialTheme.typography.bodyMedium)
+        if (restoreInProgress) Text("Finish or cancel the restore before exporting.", style = MaterialTheme.typography.bodyMedium)
         if (state.surveyRunning || state.liveRunning) Text("Stop recording Wi-Fi and navigation before exporting.",
             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
         SectionCard("Back up everything", "One file with all your data — save one after each mapping or testing session") {
@@ -49,7 +51,7 @@ fun RealDataExportScreen(
                 style = MaterialTheme.typography.bodySmall)
             Button(shape=MaterialTheme.shapes.small,
                 onClick = { backup.launch("turn-database-${System.currentTimeMillis()}.json") },
-                enabled = !state.realExportBusy && !state.surveyRunning && !state.liveRunning,
+                enabled = !state.realExportBusy && !state.surveyRunning && !state.liveRunning && !restoreInProgress,
                 modifier = Modifier.fillMaxWidth(),
             ) { Text("Save complete database JSON") }
         }
@@ -61,7 +63,7 @@ fun RealDataExportScreen(
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             OutlinedButton(shape=MaterialTheme.shapes.small,
                 onClick = { restorePicker.launch(arrayOf("application/json", "*/*")) },
-                enabled = !state.restoreBusy && !state.realExportBusy && restoreReason == null,
+                enabled = !state.restoreBusy && restoreReason == null,
                 modifier = Modifier.fillMaxWidth(),
             ) { Text("Restore from a backup") }
         }
@@ -73,7 +75,7 @@ fun RealDataExportScreen(
                 }
                 OutlinedButton(shape=MaterialTheme.shapes.small,
                     onClick = { picker.launch("turn-${dataset.name.lowercase()}-${System.currentTimeMillis()}.csv") },
-                    enabled = !state.realExportBusy && !state.surveyRunning && !state.liveRunning,
+                    enabled = !state.realExportBusy && !state.surveyRunning && !state.liveRunning && !restoreInProgress,
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text(dataset.label) }
             }

@@ -94,6 +94,7 @@ interface BackupDao {
     @Query("SELECT id FROM test_runs WHERE id IN (:ids)") suspend fun testRunIdsIn(ids: List<String>): List<String>
     @Query("SELECT id, floorId AS k1, '' AS k2, '' AS k3 FROM magnetic_walks WHERE status = 'ACCEPTED' AND floorId IN (:ids)") suspend fun acceptedMagneticWalkKeys(ids: List<String>): List<KeyRow>
     @Query("SELECT DISTINCT floorId FROM magnetic_cells WHERE floorId IN (:ids)") suspend fun floorsWithMagneticCells(ids: List<String>): List<String>
+    @Query("SELECT id FROM magnetic_walks WHERE id IN (:ids)") suspend fun magneticWalkIdsIn(ids: List<String>): List<String>
 
     /** Read-only look at what a restore would do. Throws [RestoreClashException] if it cannot be merged safely. */
     @Transaction
@@ -179,7 +180,7 @@ interface BackupDao {
         // Magnetic cells are running averages: the side with more accepted walks keeps its map whole (see chooseMagneticCells).
         val magnetic = magneticPlanFor(value)
         upsertMagneticCells(value.magneticCells.filter { it.floorId !in magnetic.keepPhoneFloors })
-        upsertMagneticWalks(value.magneticWalks)
+        upsertMagneticWalks(value.magneticWalks.filter { it.id !in magnetic.skipWalkIds })
     }
 }
 

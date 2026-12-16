@@ -453,6 +453,7 @@ class TurnAppState {
     /** Why restoring a backup is not possible right now (null = fine). Drives the Restore button and is checked again by the view model. */
     val restoreBlockedReason: String? get() = when {
         mode != DataMode.REAL_DEVICE -> "Restore is only available with real data."
+        realExportBusy -> "Wait for the export to finish before restoring."
         startupLoading || projectBusy || realEvaluationBusy || floorLinksBusy -> "Wait for TURN to finish what it is doing before restoring."
         hasUnsavedMapChanges -> "Save or undo your map changes before restoring."
         magneticWalkRunning -> "Finish the magnetic walk first."

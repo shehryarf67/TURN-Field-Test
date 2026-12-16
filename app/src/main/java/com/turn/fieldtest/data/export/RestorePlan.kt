@@ -138,12 +138,14 @@ fun chooseMagneticCells(backupAccepted: Set<String>, phoneAccepted: Set<String>,
 }
 
 /** Floors whose backup cells are skipped, plus the sentences for the summary. */
-data class MagneticPlan(val keepPhoneFloors: Set<String>, val notes: List<String>)
+data class MagneticPlan(val keepPhoneFloors: Set<String>, val notes: List<String>, val skipWalkIds: Set<String> = emptySet())
 
 fun buildMagneticPlan(
     value: TurnDatabaseExport,
     phoneAcceptedByFloor: Map<String, Set<String>>,
     floorsWithPhoneCells: Set<String>,
+    /** Which of the backup's walk ids are already on the phone (any status). */
+    phoneWalkIds: Set<String> = emptySet(),
 ): MagneticPlan {
     val floorNames = value.floors.associate { it.id to it.name }
     val backupFloors = (value.magneticCells.map { it.floorId } + value.magneticWalks.map { it.floorId }).toSortedSet()
@@ -161,7 +163,12 @@ fun buildMagneticPlan(
             MagneticChoice.KEEP_PHONE_DIVERGED -> { keep += floor; notes += "Keeps this phone's magnetic map for $name (it has walks the backup doesn't)." }
         }
     }
-    return MagneticPlan(keep, notes)
+    // Where the phone keeps its own cells, walks that only the backup has would be counted but never merged into them.
+    val skip = value.magneticWalks.filter { it.floorId in keep && it.id !in phoneWalkIds }
+    skip.groupBy { it.floorId }.forEach { (floor, walks) ->
+        notes += "Leaves out ${walks.size} magnetic ${if (walks.size == 1) "walk" else "walks"} for ${floorNames[floor] ?: "a floor"} that this phone's map doesn't include."
+    }
+    return MagneticPlan(keep, notes, skip.mapTo(hashSetOf()) { it.id })
 }
 
 /** First part of a backup file, read leniently, to tell a newer backup from a file that isn't a backup at all. */
@@ -193,14 +200,19 @@ object RestoreMessages {
         // The error quotes part of the file after "JSON input:"; judge only the description before it.
         val lower = text.substringBefore("JSON input:").lowercase()
         if (chain.none { it is SerializationException || it is IllegalArgumentException }) return UNREADABLE
-        val cutOff = listOf("eof", "unexpected end", "end of the input", "truncated", "trailing comma before the end")
-        if (cutOff.any { it in lower }) return DAMAGED
         val isBackup = header?.exportedAtEpochMillis != null
-        return when {
-            isBackup && (header?.schemaVersion ?: 0) > TurnDatabaseExport.CURRENT_EXPORT_SCHEMA -> NEWER_VERSION
-            isBackup && "unknown key" in lower -> NEWER_VERSION
-            else -> NOT_A_BACKUP
-        }
+        if (isBackup && (header?.schemaVersion ?: 0) > TurnDatabaseExport.CURRENT_EXPORT_SCHEMA) return NEWER_VERSION
+        if (isBackup && "unknown key" in lower) return NEWER_VERSION
+        // EOF only as a whole word: a key such as "dateOfSurvey" must not look like a cut-off file.
+        val cutOff = Regex("\\beof\\b|unexpected end|end of the input|truncated|trailing comma before the end")
+        return if (cutOff.containsMatchIn(lower)) DAMAGED else NOT_A_BACKUP
+    }
+
+    /** True when the file was read but did not decode as JSON of the right shape (not too large, not an IO problem). */
+    fun isDecodeFailure(error: Throwable): Boolean {
+        val chain = generateSequence(error) { it.cause }.take(6).toList()
+        return chain.none { it is com.turn.fieldtest.platform.storage.ImportTooLargeException || it is java.io.IOException } &&
+            chain.any { it is SerializationException || it is IllegalArgumentException }
     }
 
     fun forClash(error: RestoreClashException) = error.message.orEmpty()
