@@ -8,8 +8,16 @@ import java.io.File
 
 /** Bad map files fail with a plain message, never a raw exception. */
 class MapperPackageValidationTest {
-    // A fixed floor that parses: listFiles() order differs between Windows and Linux, and some bundled floors fail the checks.
+    // A fixed floor: listFiles() order differs between Windows and Linux.
     private val source = File("src/main/assets/mapper/C-F4.json").readText()
+
+    /** Every floor the app offers under "Add a bundled floor" must load, with every destination reachable. */
+    @Test fun everyBundledFloorLoads() {
+        val files = File("src/main/assets/mapper").listFiles()!!.filter { it.extension == "json" && !it.name.endsWith("-links.json") }.sortedBy { it.name }
+        assertEquals(14, files.size)
+        val failures = files.mapNotNull { f -> runCatching { MapperPackage.parse(f.readText()) }.exceptionOrNull()?.let { "${f.name}: ${it.message}" } }
+        assertTrue(failures.isEmpty(), failures.joinToString("\n"))
+    }
 
     private fun edit(change: (MutableMap<String, JsonElement>) -> Unit): String =
         JsonObject(Json.parseToJsonElement(source).jsonObject.toMutableMap().also(change)).toString()

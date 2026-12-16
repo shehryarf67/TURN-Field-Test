@@ -86,7 +86,15 @@ object MetricGeometry {
         val o4 = cross(c, d, b)
 
         if (abs(o1) <= epsilon && abs(o2) <= epsilon && abs(o3) <= epsilon && abs(o4) <= epsilon) {
-            val useX = abs(b.x - a.x) >= abs(b.y - a.y)
+            val firstIsPoint = abs(b.x - a.x) <= epsilon && abs(b.y - a.y) <= epsilon
+            val secondIsPoint = abs(d.x - c.x) <= epsilon && abs(d.y - c.y) <= epsilon
+            if (firstIsPoint && secondIsPoint) {
+                return if (a.distanceTo(c) <= epsilon) SegmentIntersection.TOUCH else SegmentIntersection.NONE
+            }
+            // Measure along a segment that has a direction. A point has none: measuring along its own (x) axis made a
+            // point level with a vertical wall "touch" it from any distance, which blocked route starts on B-F2.
+            val (axisFrom, axisTo) = if (firstIsPoint) c to d else a to b
+            val useX = abs(axisTo.x - axisFrom.x) >= abs(axisTo.y - axisFrom.y)
             val firstLow = min(if (useX) a.x else a.y, if (useX) b.x else b.y)
             val firstHigh = max(if (useX) a.x else a.y, if (useX) b.x else b.y)
             val secondLow = min(if (useX) c.x else c.y, if (useX) d.x else d.y)

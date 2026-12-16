@@ -5236,12 +5236,6 @@
    "y": 21.044
   },
   {
-   "id": "A-GF:n106",
-   "floorId": "A-GF",
-   "x": 45.761,
-   "y": 6.623
-  },
-  {
    "id": "A-GF:n107",
    "floorId": "A-GF",
    "x": 51.271,
@@ -5322,14 +5316,14 @@
   {
    "id": "A-GF:n120",
    "floorId": "A-GF",
-   "x": 41.968,
-   "y": 6.442
+   "x": 41.91,
+   "y": 6.48
   },
   {
    "id": "A-GF:n121",
    "floorId": "A-GF",
-   "x": 41.908,
-   "y": 6.262
+   "x": 41.88,
+   "y": 6.26
   },
   {
    "id": "A-GF:n122",
@@ -6255,7 +6249,7 @@
    "id": "A-GF:e115",
    "from": "A-GF:n119",
    "to": "A-GF:n120",
-   "distanceMetres": 1.338,
+   "distanceMetres": 1.4,
    "bidirectional": true,
    "stepFree": true
   },
@@ -6263,7 +6257,7 @@
    "id": "A-GF:e116",
    "from": "A-GF:n120",
    "to": "A-GF:n121",
-   "distanceMetres": 0.191,
+   "distanceMetres": 0.222,
    "bidirectional": true,
    "stepFree": true
   },
@@ -6271,7 +6265,7 @@
    "id": "A-GF:e117",
    "from": "A-GF:n121",
    "to": "A-GF:n122",
-   "distanceMetres": 1.577,
+   "distanceMetres": 1.571,
    "bidirectional": true,
    "stepFree": true
   },

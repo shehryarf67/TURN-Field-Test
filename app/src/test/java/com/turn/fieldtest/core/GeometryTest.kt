@@ -17,6 +17,24 @@ class GeometryTest {
     }
 
     @Test
+    fun aPointLevelWithADistantWallDoesNotTouchIt() {
+        val vertical = MetricSegment(MetricPoint(25.777, 89.28), MetricPoint(25.777, 93.63))
+        val horizontal = MetricSegment(MetricPoint(10.0, 5.0), MetricPoint(12.0, 5.0))
+        fun point(x: Double, y: Double) = MetricPoint(x, y).let { MetricSegment(it, it) }
+        // Same x as a vertical wall 30 m away (the B-F2 route start), and same y as a horizontal one.
+        assertEquals(SegmentIntersection.NONE, MetricGeometry.intersection(point(25.777, 59.932), vertical))
+        assertEquals(SegmentIntersection.NONE, MetricGeometry.intersection(point(20.0, 5.0), horizontal))
+        // On the wall it still touches.
+        assertEquals(SegmentIntersection.TOUCH, MetricGeometry.intersection(point(25.777, 90.0), vertical))
+        assertEquals(SegmentIntersection.TOUCH, MetricGeometry.intersection(point(12.0, 5.0), horizontal))
+        // Two points: touch only when they are the same point.
+        assertEquals(SegmentIntersection.TOUCH, MetricGeometry.intersection(point(1.0, 2.0), point(1.0, 2.0)))
+        assertEquals(SegmentIntersection.NONE, MetricGeometry.intersection(point(1.0, 2.0), point(1.0, 9.0)))
+        val floor = MapFloor("f", listOf(rectangle(0.0, 0.0, 40.0, 100.0)), listOf(WallSegment("w", vertical.start, vertical.end)))
+        assertFalse(floor.crossesWall(MetricPoint(25.777, 59.932), MetricPoint(25.777, 59.932)))
+    }
+
+    @Test
     fun classifiesWallIntersections() {
         val horizontal = MetricSegment(MetricPoint(0.0, 0.0), MetricPoint(4.0, 0.0))
 
