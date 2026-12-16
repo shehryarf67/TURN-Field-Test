@@ -10,6 +10,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.decodeFromStream
+import kotlinx.serialization.json.encodeToStream
 import java.io.InputStream
 import java.io.OutputStream
 
@@ -22,22 +24,17 @@ interface TransferCodec<T> {
 class KotlinxJsonTransferCodec<T>(
     private val serializer: KSerializer<T>,
     private val json: Json = Json {
-        prettyPrint = true
-        prettyPrintIndent = "  "
         encodeDefaults = true
         explicitNulls = false
         ignoreUnknownKeys = false
     },
 ) : TransferCodec<T> {
+    // Streamed both ways: a big backup is never held in memory as one string. Old pretty-printed files still decode.
     override fun encode(value: T, output: OutputStream) {
-        output.bufferedWriter(Charsets.UTF_8).use { writer ->
-            writer.write(json.encodeToString(serializer, value))
-        }
+        output.buffered().use { json.encodeToStream(serializer, value, it) }
     }
 
-    override fun decode(input: InputStream): T = input.bufferedReader(Charsets.UTF_8).use { reader ->
-        json.decodeFromString(serializer, reader.readText())
-    }
+    override fun decode(input: InputStream): T = input.buffered().use { json.decodeFromStream(serializer, it) }
 }
 
 sealed interface TransferResult<out T> {

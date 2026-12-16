@@ -26,6 +26,9 @@ data class TurnAppActions(
     val onProjectCreated: (com.turn.fieldtest.data.repository.ProjectInput) -> Unit = {},
     val onProjectOpened: (com.turn.fieldtest.data.repository.ProjectContext, Boolean) -> Unit = { _, _ -> },
     val onRealExport: (android.net.Uri, com.turn.fieldtest.data.export.ResearchDataset) -> Unit = { _, _ -> },
+    val onRestorePicked: (android.net.Uri) -> Unit = {},
+    val onRestoreConfirmed: () -> Unit = {},
+    val onRestoreCancelled: () -> Unit = {},
     val onMapSaved: () -> Unit = {},
     val onMapDeleted: () -> Unit = {},
     val onFloorPlanImportRequested: () -> Unit = {},
@@ -162,7 +165,7 @@ internal fun TurnScreen(state: TurnAppState, actions: TurnAppActions, compact: B
             onRealRelocalizationRequested = actions.onRealLiveRelocalizationRequested,
         )
         TurnDestination.EVALUATE -> EvaluateScreen(state, compact, actions.onCheckpointCaptured)
-        TurnDestination.DATA_EXPORT -> DataExportScreen(state, compact, actions.onRealExport)
+        TurnDestination.DATA_EXPORT -> DataExportScreen(state, compact, actions.onRealExport, actions.onRestorePicked, actions.onRestoreConfirmed, actions.onRestoreCancelled)
         TurnDestination.SETTINGS -> SettingsScreen(state, compact, actions.onModeChanged, actions.onOpenAppSettings, actions.onOpenLocationSettings)
         TurnDestination.FLOOR_LINKS -> com.turn.fieldtest.ui.screens.FloorLinksScreen(state, actions)
     }

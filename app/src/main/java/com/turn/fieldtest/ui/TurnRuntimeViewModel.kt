@@ -11,6 +11,9 @@ import android.net.Uri
 import com.turn.fieldtest.data.export.ResearchDataset
 import com.turn.fieldtest.data.export.ResearchDataExport
 import com.turn.fieldtest.data.export.TurnDatabaseExport
+import com.turn.fieldtest.data.export.PendingRestore
+import com.turn.fieldtest.data.export.RestoreClashException
+import com.turn.fieldtest.data.export.RestoreMessages
 import com.turn.fieldtest.platform.storage.KotlinxJsonTransferCodec
 import com.turn.fieldtest.platform.storage.CsvTableCodec
 import com.turn.fieldtest.platform.storage.TransferResult
@@ -1424,6 +1427,101 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                 appState.lastDataAction = "Export failed: ${error.message ?: error.javaClass.simpleName}"
             } finally {
                 appState.realExportBusy = false
+            }
+        }
+    }
+
+    /** The decoded backup waiting for the person to confirm. Kept out of Compose state: it can be very large. */
+    private var pendingRestoreData: TurnDatabaseExport? = null
+
+    private fun restoreBlockedReason(): String? = when {
+        appState.mode != DataMode.REAL_DEVICE -> "Restore is only available with real data."
+        activeSurvey != null || activePositioningSession != null || appState.surveyRunning || appState.liveRunning ||
+            appState.surveyStarting || appState.liveStarting -> RestoreMessages.PHONE_BUSY
+        else -> null
+    }
+
+    fun cancelRestore() {
+        pendingRestoreData = null
+        appState.pendingRestore = null
+        appState.lastDataAction = "Restore cancelled. Nothing was changed."
+    }
+
+    /** Reads the chosen backup and checks it. Changes nothing; [confirmRestore] does the merge. */
+    fun previewRestore(uri: Uri) {
+        if (appState.restoreBusy || appState.realExportBusy) return
+        restoreBlockedReason()?.let { appState.lastDataAction = "Restore blocked: $it"; return }
+        appState.restoreBusy = true
+        appState.lastDataAction = "Reading the backup…"
+        viewModelScope.launch {
+            try {
+                val outcome = withContext(Dispatchers.IO) {
+                    when (val read = app.safTransferService.import(uri, KotlinxJsonTransferCodec(TurnDatabaseExport.serializer()))) {
+                        is TransferResult.Failure -> Pair<TurnDatabaseExport?, String>(null, RestoreMessages.forReadFailure(read.cause ?: Exception(read.message)))
+                        is TransferResult.Success -> {
+                            val value = read.value
+                            val errors = value.validationErrors()
+                            when {
+                                value.schemaVersion > TurnDatabaseExport.CURRENT_EXPORT_SCHEMA -> Pair(null, RestoreMessages.NEWER_VERSION)
+                                errors.isNotEmpty() -> {
+                                    errors.take(5).forEach { android.util.Log.w("TURN", "Restore check: $it") }
+                                    Pair(null, RestoreMessages.DAMAGED)
+                                }
+                                else -> try {
+                                    val summary = app.backupRepository.previewRestore(value)
+                                    pendingRestoreData = value
+                                    Pair(value, summary.describe()).also { appState.pendingRestore = PendingRestore(uri.lastPathSegment ?: "backup", summary) }
+                                } catch (clash: RestoreClashException) {
+                                    Pair(null, RestoreMessages.forClash(clash))
+                                }
+                            }
+                        }
+                    }
+                }
+                appState.lastDataAction = if (outcome.first != null) "Backup checked. Confirm to restore it." else "${outcome.second}. Nothing was changed.".replace("..", ".")
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                android.util.Log.w("TURN", "Restore preview failed", error)
+                appState.lastDataAction = "${RestoreMessages.UNREADABLE}. Nothing was changed."
+            } finally {
+                appState.restoreBusy = false
+            }
+        }
+    }
+
+    /** Merges the checked backup into the database in one transaction; either all of it lands or none of it. */
+    fun confirmRestore() {
+        val value = pendingRestoreData
+        val pending = appState.pendingRestore
+        if (value == null || pending == null || appState.restoreBusy) return
+        val blocked = restoreBlockedReason()
+        if (blocked != null) {
+            pendingRestoreData = null; appState.pendingRestore = null
+            appState.lastDataAction = "Restore blocked: $blocked Nothing was changed."
+            return
+        }
+        appState.restoreBusy = true
+        appState.lastDataAction = "Restoring…"
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { app.backupRepository.mergeValidated(value) }
+                runCatching { restoreSelectedProject() }
+                appState.lastDataAction = pending.summary.describeDone()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (clash: RestoreClashException) {
+                appState.lastDataAction = RestoreMessages.forClash(clash)
+            } catch (error: android.database.sqlite.SQLiteConstraintException) {
+                android.util.Log.w("TURN", "Restore rejected by the database", error)
+                appState.lastDataAction = "This backup doesn't fit with what's already on this phone. ${RestoreMessages.NOTHING_CHANGED}"
+            } catch (error: Exception) {
+                android.util.Log.w("TURN", "Restore failed", error)
+                appState.lastDataAction = "Restore failed. ${RestoreMessages.NOTHING_CHANGED}"
+            } finally {
+                pendingRestoreData = null
+                appState.pendingRestore = null
+                appState.restoreBusy = false
             }
         }
     }

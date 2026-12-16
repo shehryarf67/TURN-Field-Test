@@ -447,6 +447,9 @@ class TurnAppState {
 
     var lastDataAction by mutableStateOf("No import or export operation in progress")
     var realExportBusy by mutableStateOf(false)
+    /** Restore from a backup: busy while a file is read or merged; [pendingRestore] drives the confirm dialog. */
+    var restoreBusy by mutableStateOf(false)
+    var pendingRestore by mutableStateOf<com.turn.fieldtest.data.export.PendingRestore?>(null)
     var realEvaluationBusy by mutableStateOf(false)
     var realEvaluationStatus by mutableStateOf("Start navigation (Explore) to record accuracy checks")
     val realTestSamples = mutableStateListOf<com.turn.fieldtest.data.local.TestSampleEntity>()

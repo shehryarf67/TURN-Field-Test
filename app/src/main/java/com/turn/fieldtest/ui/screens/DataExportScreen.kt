@@ -55,9 +55,12 @@ fun DataExportScreen(
     state: TurnAppState,
     compact: Boolean,
     onRealExport: (Uri, com.turn.fieldtest.data.export.ResearchDataset) -> Unit = { _, _ -> },
+    onRestorePicked: (Uri) -> Unit = {},
+    onRestoreConfirmed: () -> Unit = {},
+    onRestoreCancelled: () -> Unit = {},
 ) {
     if (state.mode == DataMode.REAL_DEVICE) {
-        RealDataExportScreen(state, compact, onRealExport)
+        RealDataExportScreen(state, compact, onRealExport, onRestorePicked, onRestoreConfirmed, onRestoreCancelled)
         return
     }
     val context = LocalContext.current
@@ -82,19 +85,6 @@ fun DataExportScreen(
             )
         }
     }
-    val openDocument = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-        state.lastDataAction = if (uri == null) {
-            "Import cancelled — database unchanged"
-        } else {
-            runCatching {
-                val preview = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                    ?: error("Selected document could not be read")
-                require(preview.isNotBlank()) { "Document is empty" }
-                require(preview.trimStart().first() in listOf('{', '[', 's', 'v', 'c')) { "Unsupported document structure" }
-                "Import validated for ${uri.lastPathSegment ?: "selected document"}; apply step remains explicit"
-            }.getOrElse { "Import rejected: ${it.message ?: "validation error"}" }
-        }
-    }
 
     Column(
         modifier = Modifier
@@ -106,22 +96,15 @@ fun DataExportScreen(
         PageHeader(
             eyebrow = "Export & backup",
             title = "Export & backup",
-            description = "Save maps, recordings and test results to your files, or check a file before importing it.",
+            description = "Save maps, recordings and test results to your files.",
             compact = compact,
-            action = {
-                OutlinedButton(onClick = { openDocument.launch(arrayOf("application/json", "text/csv", "application/octet-stream")) }) {
-                    Icon(Icons.Outlined.ArrowDownward, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Validate import")
-                }
-            }
         )
 
         StatusPill(
             state.lastDataAction,
             when {
-                state.lastDataAction.startsWith("Exported") || state.lastDataAction.startsWith("Import validated") -> EventSeverity.GOOD
-                state.lastDataAction.startsWith("Export failed") || state.lastDataAction.startsWith("Import rejected") -> EventSeverity.ERROR
+                state.lastDataAction.startsWith("Exported") -> EventSeverity.GOOD
+                state.lastDataAction.startsWith("Export failed") -> EventSeverity.ERROR
                 else -> EventSeverity.INFO
             }
         )

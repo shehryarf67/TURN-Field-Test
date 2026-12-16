@@ -71,6 +71,38 @@ interface BackupDao {
     @Upsert suspend fun upsertAggregatedBleFingerprints(values: List<AggregatedBleFingerprintEntity>)
     @Upsert suspend fun upsertFloorTransitionEvents(values: List<FloorTransitionEventEntity>)
 
+
+    // --- Restore safety: slim key lookups under the backup's parents (callers pass at most RESTORE_CHUNK ids). ---
+    @Query("SELECT id, venueId AS k1, CAST(levelNumber AS TEXT) AS k2, '' AS k3 FROM floors WHERE venueId IN (:ids)") suspend fun floorKeys(ids: List<String>): List<KeyRow>
+    @Query("SELECT id, floorId AS k1, '' AS k2, '' AS k3 FROM floor_plan_assets WHERE floorId IN (:ids)") suspend fun floorPlanKeys(ids: List<String>): List<KeyRow>
+    @Query("SELECT id, floorId AS k1, name AS k2, '' AS k3 FROM reference_points WHERE floorId IN (:ids)") suspend fun referencePointKeys(ids: List<String>): List<KeyRow>
+    @Query("SELECT id, anchorId AS k1, '' AS k2, '' AS k3 FROM qr_anchors WHERE anchorId IN (:ids)") suspend fun qrAnchorKeys(ids: List<String>): List<KeyRow>
+    @Query("SELECT id, surveySessionId AS k1, CAST(scanSequence AS TEXT) AS k2, '' AS k3 FROM wifi_scan_snapshots WHERE surveySessionId IN (:ids)") suspend fun snapshotKeys(ids: List<String>): List<KeyRow>
+    @Query("SELECT id, snapshotId AS k1, bssid AS k2, '' AS k3 FROM wifi_observations WHERE snapshotId IN (:ids)") suspend fun observationKeys(ids: List<String>): List<KeyRow>
+    @Query("SELECT id, surveySessionId AS k1, referencePointId AS k2, bssid AS k3 FROM aggregated_wifi_fingerprints WHERE surveySessionId IN (:ids)") suspend fun aggregatedWifiKeys(ids: List<String>): List<KeyRow>
+    @Query("SELECT id, sensorSessionId AS k1, CAST(sequence AS TEXT) AS k2, '' AS k3 FROM pdr_events WHERE sensorSessionId IN (:ids)") suspend fun pdrKeys(ids: List<String>): List<KeyRow>
+    @Query("SELECT id, positioningSessionId AS k1, CAST(sequence AS TEXT) AS k2, method AS k3 FROM position_estimates WHERE positioningSessionId IN (:ids)") suspend fun estimateKeys(ids: List<String>): List<KeyRow>
+    @Query("SELECT id, venueId AS k1, checkpointCode AS k2, '' AS k3 FROM test_checkpoints WHERE venueId IN (:ids)") suspend fun checkpointKeys(ids: List<String>): List<KeyRow>
+    @Query("SELECT id, stableIdentifier AS k1, '' AS k2, '' AS k3 FROM beacon_definitions WHERE stableIdentifier IN (:ids)") suspend fun beaconKeys(ids: List<String>): List<KeyRow>
+    @Query("SELECT id, surveySessionId AS k1, referencePointId AS k2, stableIdentifier AS k3 FROM aggregated_ble_fingerprints WHERE surveySessionId IN (:ids)") suspend fun aggregatedBleKeys(ids: List<String>): List<KeyRow>
+    @Query("SELECT id, positioningSessionId AS k1, CAST(sequence AS TEXT) AS k2, '' AS k3 FROM floor_transition_events WHERE positioningSessionId IN (:ids)") suspend fun floorEventKeys(ids: List<String>): List<KeyRow>
+    @Query("SELECT id FROM venues WHERE id IN (:ids)") suspend fun venueIdsIn(ids: List<String>): List<String>
+    @Query("SELECT id FROM floors WHERE id IN (:ids)") suspend fun floorIdsIn(ids: List<String>): List<String>
+    @Query("SELECT id FROM reference_points WHERE id IN (:ids)") suspend fun referencePointIdsIn(ids: List<String>): List<String>
+    @Query("SELECT id FROM survey_sessions WHERE id IN (:ids)") suspend fun surveySessionIdsIn(ids: List<String>): List<String>
+    @Query("SELECT id FROM positioning_sessions WHERE id IN (:ids)") suspend fun positioningSessionIdsIn(ids: List<String>): List<String>
+    @Query("SELECT id FROM test_runs WHERE id IN (:ids)") suspend fun testRunIdsIn(ids: List<String>): List<String>
+
+    /** Read-only look at what a restore would do. Throws [RestoreClashException] if it cannot be merged safely. */
+    @Transaction
+    suspend fun previewRestore(value: TurnDatabaseExport): RestoreSummary {
+        val errors = value.validationErrors()
+        require(errors.isEmpty()) { errors.joinToString(prefix = "Invalid TURN import: ", separator = "; ") }
+        val clashes = findRestoreClashes(value)
+        if (clashes.isNotEmpty()) throw RestoreClashException(clashes)
+        return buildRestoreSummary(value, existingIdsFor(value))
+    }
+
     @Transaction
     suspend fun createExport(exportedAtEpochMillis: Long): TurnDatabaseExport = TurnDatabaseExport(
         scanDrafts = scanDrafts(),
@@ -110,6 +142,9 @@ interface BackupDao {
     suspend fun mergeValidated(value: TurnDatabaseExport) {
         val errors = value.validationErrors()
         require(errors.isEmpty()) { errors.joinToString(prefix = "Invalid TURN import: ", separator = "; ") }
+        // Same transaction as the writes: an incoming row that clashes on a secondary unique index would otherwise be dropped silently.
+        val clashes = findRestoreClashes(value)
+        if (clashes.isNotEmpty()) throw RestoreClashException(clashes)
         upsertVenues(value.venues)
         upsertFloors(value.floors)
         upsertScanDrafts(value.scanDrafts)
@@ -148,4 +183,6 @@ class RoomBackupRepository(private val dao: BackupDao) {
         dao.createExport(exportedAtEpochMillis)
 
     suspend fun mergeValidated(value: TurnDatabaseExport) = dao.mergeValidated(value)
+
+    suspend fun previewRestore(value: TurnDatabaseExport): RestoreSummary = dao.previewRestore(value)
 }
