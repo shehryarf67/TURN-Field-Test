@@ -56,9 +56,9 @@ class CanvasWorkflowTest {
         compose.onNodeWithText("Start navigation").performClick()
         compose.runOnIdle { assertEquals(1, starts); state.realLiveStatus = "Compass is not steady yet" }
         compose.onNodeWithText("Which way are you facing?").assertExists()
-        // Dismiss the picker and tap Start again: it opens the picker instead of retrying the compass.
-        androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().uiAutomation
-            .performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+        // Dismiss the picker by tapping the dimmed map above it (system Back is unreliable on CI emulators),
+        // then tap Start again: it opens the picker instead of retrying the compass.
+        compose.onAllNodes(isRoot()).onLast().performTouchInput { click(Offset(centerX, 5f)) }
         compose.waitUntil(5_000) { compose.onAllNodesWithText("Which way are you facing?").fetchSemanticsNodes().isEmpty() }
         compose.onNodeWithText("Start navigation").performClick()
         compose.onNodeWithText("Which way are you facing?").assertExists()

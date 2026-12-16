@@ -8,7 +8,8 @@ import java.io.File
 
 /** Bad map files fail with a plain message, never a raw exception. */
 class MapperPackageValidationTest {
-    private val source = File("src/main/assets/mapper").listFiles()!!.first { it.extension == "json" && !it.name.endsWith("-links.json") }.readText()
+    // A fixed floor that parses: listFiles() order differs between Windows and Linux, and some bundled floors fail the checks.
+    private val source = File("src/main/assets/mapper/C-F4.json").readText()
 
     private fun edit(change: (MutableMap<String, JsonElement>) -> Unit): String =
         JsonObject(Json.parseToJsonElement(source).jsonObject.toMutableMap().also(change)).toString()
