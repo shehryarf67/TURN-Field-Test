@@ -58,6 +58,40 @@ class NavigationTest {
         assertNull(graph.route(a.point, "unknown"))
         assertNull(graph.route(MetricPoint(5.0, 18.0), b.id))
     }
+    @Test fun aLoosePointBesideTheStartDoesNotBlockTheRoute() {
+        // "x" is on no path, 20 cm from the start; the corridor is 50 cm away. The start used to attach to x and find nothing.
+        val a = node("a", 2.0, 2.0); val b = node("b", 22.0, 2.0); val x = node("x", 10.0, 2.3)
+        val route = NavigationGraph(floor, listOf(a, b, x), listOf(edge(a, b))).route(MetricPoint(10.0, 2.5), b.id)!!
+        assertEquals(12.5, route.distanceMetres, 1e-8)
+        assertEquals(listOf(b.id), route.nodeIds)
+    }
+    // R is a room reached only by 2.5 m of steps up from the corridor's end.
+    private val c1 = node("c1", 2.0, 2.0); private val c2 = node("c2", 10.0, 2.0); private val r = node("r", 10.0, 4.5)
+    private val withSteps = NavigationGraph(floor, listOf(c1, c2, r), listOf(edge(c1, c2), edge(c2, r, accessible = false)))
+
+    @Test fun aStepFreeRouteFromTheCorridorDoesNotClimbStepsToARoom() {
+        assertNull(withSteps.route(MetricPoint(10.0, 2.0), r.id, accessibleOnly = true))
+        assertNull(withSteps.route(MetricPoint(9.0, 2.0), r.id, accessibleOnly = true))
+        assertEquals(listOf(c2.id, r.id), withSteps.route(MetricPoint(9.0, 2.0), r.id)!!.nodeIds)
+    }
+    @Test fun aStepFreeRouteFromTheTopOfStepsDoesNotGoDownThem() {
+        // Only points on no path at all are skipped: R is on the steps, so a start at the top still joins R, a dead
+        // end without steps, rather than the corridor 2.5 m below.
+        assertNull(withSteps.route(r.point, c1.id, accessibleOnly = true))
+        assertNull(withSteps.route(MetricPoint(10.3, 4.2), c1.id, accessibleOnly = true))
+        assertEquals(10.5, withSteps.route(r.point, c1.id)!!.distanceMetres, 1e-8) // down the steps when they are allowed
+    }
+    @Test fun aDestinationOnNoPathIsReachedWhenItIsTheNearestPoint() {
+        val a = node("a", 2.0, 2.0); val b = node("b", 22.0, 2.0); val t = node("t", 10.0, 4.0)
+        val graph = NavigationGraph(floor, listOf(a, b, t), listOf(edge(a, b)))
+        val near = graph.route(MetricPoint(10.0, 3.5), t.id)!! // t 0.5 m away, the corridor 1.5 m
+        assertEquals(listOf(MetricPoint(10.0, 3.5), t.point), near.points)
+        assertEquals(listOf(t.id), near.nodeIds)
+        assertEquals(listOf(t.point), graph.route(t.point, t.id)!!.points)
+        assertNull(graph.route(MetricPoint(10.0, 2.0), t.id)) // on the corridor, which leads nowhere near t
+        assertNull(NavigationGraph(floor.copy(walls = listOf(WallSegment("w", MetricPoint(5.0, 3.7), MetricPoint(15.0, 3.7)))),
+            listOf(a, b, t), listOf(edge(a, b))).route(MetricPoint(10.0, 3.5), t.id)) // a wall in between
+    }
     @Test fun rejectsCrossFloorNodesAndForgedDistances() {
         val a = node("a", 2.0, 2.0); val b = node("b", 12.0, 2.0)
         assertTrue(NavigationGraph(floor, listOf(a, b.copy(floorId = "other")), listOf(edge(a, b))).validationErrors().isNotEmpty())

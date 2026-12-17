@@ -19,6 +19,32 @@ class CBlockLinksTest {
         assertEquals(72, packages.getValue("C-F2").nodes.size)
     }
 
+    /**
+     * Step-free from each floor's stairs landing to a room on every other floor, so by lift. The C-GF lift landing sits
+     * on a point that had no path (6.9 m from the corridor), and the C-F2 one on a point 0.9 m from its corridor.
+     */
+    @Test fun theLiftTakesStepFreeRoutesBetweenEveryPairOfFloors() {
+        val links = CBlockLinks.plan(floors, table, emptyList()).mapIndexed { i, p ->
+            val d = p.draft
+            FloorLinkInput("link-$i", d.kind, d.fromFloorId, d.from, d.toFloorId, d.to, d.activationRadiusMetres,
+                bidirectional = true, enabled = true, verifiedOnSite = true, d.travelTimeSeconds, d.label, p.accessible)
+        }
+        val graphs = floors.associate { f ->
+            val pkg = packages.getValue(f.name)
+            f.floorId to NavigationGraph(maps.getValue(f.floorId), pkg.nodes.map { it.copy(floorId = f.floorId) }, pkg.edges)
+        }
+        val failures = floors.flatMap { from ->
+            val router = MultiFloorRouter(graphs, FloorTopologyBuilder.build(from.floorId, maps, levels, links, false).topology, floors = maps)
+            val start = packages.getValue(from.name).anchors.first()
+            floors.filter { it != from }.mapNotNull { to ->
+                val room = packages.getValue(to.name).places.first().nodeId
+                router.route(from.floorId, start, to.floorId, room, stepFreeOnly = true)
+                    .takeUnless { it is MultiFloorRouteResult.Found }?.let { "${from.name} -> ${to.name}: $it" }
+            }
+        }
+        assertTrue(failures.isEmpty(), failures.joinToString("\n"))
+    }
+
     @Test fun tableCoversEveryFloorWithBothStairsAndTheLiftAtTheRightLevel() {
         assertEquals(names.toSet(), table.levels.keys)
         names.forEach { n ->

@@ -27,6 +27,13 @@ class NavigationGraph(val floor: MapFloor, val nodes: List<NavigationNode>, val 
             else if (edge.walkable && !allows(a.point, b.point)) add("Path ${edge.id} crosses a wall or leaves walkable space")
         }
     }
+    /**
+     * Nodes on at least one walkable path (steps or not). Some maps keep a few points on no path; a route start that
+     * joined one as the nearest point found nothing, even beside a corridor, so route starts skip them.
+     */
+    internal val nodesOnWalkablePaths: Set<String> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        edges.filter { it.walkable }.flatMapTo(HashSet()) { listOf(it.from, it.to) }
+    }
     private fun allows(a: MetricPoint, b: MetricPoint) = floor.isPathInsideWalkableSpace(a, b) && !floor.crossesWall(a, b)
 
     fun route(start: MetricPoint, destinationNodeId: String, accessibleOnly: Boolean = false,
@@ -45,7 +52,9 @@ class NavigationGraph(val floor: MapFloor, val nodes: List<NavigationNode>, val 
                 if (edge.bidirectional || p.distanceTo(a) < 1e-6) add(edge.from to p.distanceTo(a))
             })
         } + nodes.mapNotNull { node ->
-            if (node.point.distanceTo(start) <= maxAttachmentMetres && allows(start, node.point))
+            // A node on no path leads nowhere, so it is skipped; the destination itself still counts, as it always did.
+            if ((node.id in nodesOnWalkablePaths || node.id == target.id) &&
+                node.point.distanceTo(start) <= maxAttachmentMetres && allows(start, node.point))
                 Attachment(node.point, listOf(node.id to 0.0)) else null
         }
         // Prefer the nearest physical path/node; don't jump to a distant component to manufacture a route.

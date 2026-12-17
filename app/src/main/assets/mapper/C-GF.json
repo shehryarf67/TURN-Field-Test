@@ -2224,6 +2224,14 @@
    "distanceMetres": 2.634,
    "bidirectional": true,
    "stepFree": true
+  },
+  {
+   "id": "C-GF:e29",
+   "from": "C-GF:n29",
+   "to": "C-GF:n2",
+   "distanceMetres": 6.865,
+   "bidirectional": true,
+   "stepFree": true
   }
  ],
  "pois": [

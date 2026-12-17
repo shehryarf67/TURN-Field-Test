@@ -92,7 +92,7 @@ class MultiFloorRouter(
     // Phase 4: a live session re-plans on every particle update, so what never changes for this router is worked out once:
     // which graphs validate, and where each link end attaches to its floor's paths (per step-free choice).
     private val usableGraphs = mutableMapOf<String, NavigationGraph?>()
-    private val linkAttachments = mutableMapOf<Triple<String, String, Boolean>, Attachment?>()
+    private val linkAttachments = mutableMapOf<Triple<String, String, Boolean>, Joins>()
 
     private fun usableGraph(floorId: String): NavigationGraph? = synchronized(usableGraphs) {
         if (floorId in usableGraphs) usableGraphs[floorId]
@@ -106,6 +106,13 @@ class MultiFloorRouter(
 
     /** Where a free point joins a floor's path graph: onto [edge] at [point], or onto [nodeId] itself. */
     private class Attachment(val point: MetricPoint, val edge: NavigationEdge?, val nodeId: String?, val offsetMetres: Double)
+
+    /**
+     * How a free point joins its floor. [path]: the nearest join to the paths. [loose]: a node on no path, when it is
+     * nearer still. That node leads nowhere by itself, but it is still the way to a destination on no path, or to a
+     * link landing on the same point, exactly as before nodes on no path were skipped.
+     */
+    private class Joins(val path: Attachment?, val loose: Attachment?)
 
     private inner class CrossFloorSearch(
         val start: MetricPoint, val startFloorId: String, val destinationFloorId: String,
@@ -147,19 +154,24 @@ class MultiFloorRouter(
                     portals.filter { it.toFloorId == floorId }.forEach { add(exitKey(it) to it.toCentre) }
                 }
                 val sinks = portals.filter { it.fromFloorId == floorId }.map { entryKey(it) to it.fromCentre }
-                val attachments = if (graph == null) emptyMap() else (sources + sinks).mapNotNull { (key, point) ->
-                    cachedAttach(floorId, key, graph, point)?.let { key to it }
-                }.toMap()
+                val sinkKeys = sinks.mapTo(HashSet()) { it.first }
+                val attachments = if (graph == null) emptyMap() else (sources + sinks).associate { (key, point) ->
+                    val joins = cachedAttach(floorId, key, graph, point)
+                    // A link landing beside a destination on no path stays as it always was: it gets no path join, so
+                    // only its loose node or a landing hop reaches it (no new way to ride off and straight back).
+                    key to if (key in sinkKeys && floorId == destinationFloorId && joins.loose?.nodeId == destinationNodeId)
+                        Joins(null, joins.loose) else joins
+                }
                 if (graph != null) addGraphEdges(floorId, graph, sources, sinks, attachments)
                 if (floor != null) sources.forEach { (s, sp) ->
-                    sinks.forEach { (t, tp) -> directTransfer(floorId, floor, s, sp, attachments[s], t, tp, attachments[t]) }
+                    sinks.forEach { (t, tp) -> directTransfer(floorId, floor, s, sp, attachments[s]?.path, t, tp, attachments[t]?.path) }
                 }
             }
         }
 
         private fun addGraphEdges(
             floorId: String, graph: NavigationGraph, sources: List<Pair<String, MetricPoint>>,
-            sinks: List<Pair<String, MetricPoint>>, attachments: Map<String, Attachment>,
+            sinks: List<Pair<String, MetricPoint>>, attachments: Map<String, Joins>,
         ) {
             val byId = graph.nodes.associateBy { it.id }
             usable(graph).forEach { e ->
@@ -168,7 +180,8 @@ class MultiFloorRouter(
                 if (e.bidirectional) walk(nodeKey(floorId, e.to), nodeKey(floorId, e.from), floorId, listOf(b, a))
             }
             sources.forEach { (key, point) ->
-                val at = attachments[key] ?: return@forEach
+                attachments[key]?.loose?.let { walk(key, nodeKey(floorId, it.nodeId!!), floorId, listOf(point, it.point)) }
+                val at = attachments[key]?.path ?: return@forEach
                 if (at.nodeId != null) walk(key, nodeKey(floorId, at.nodeId), floorId, listOf(point, at.point))
                 else {
                     val e = requireNotNull(at.edge)
@@ -178,7 +191,9 @@ class MultiFloorRouter(
                 }
             }
             sinks.forEach { (key, point) ->
-                val at = attachments[key] ?: return@forEach
+                val loose = attachments[key]?.loose
+                loose?.let { walk(nodeKey(floorId, it.nodeId!!), key, floorId, listOf(it.point, point)) }
+                val at = attachments[key]?.path ?: return@forEach
                 if (at.nodeId != null) walk(nodeKey(floorId, at.nodeId), key, floorId, listOf(at.point, point))
                 else {
                     val e = requireNotNull(at.edge)
@@ -221,15 +236,15 @@ class MultiFloorRouter(
         private fun usable(graph: NavigationGraph) = graph.edges.filter { it.walkable && (!stepFreeOnly || it.accessible) }
 
         /** [attach], remembered for link ends (their points never change); the start is attached afresh each time. */
-        private fun cachedAttach(floorId: String, key: String, graph: NavigationGraph, point: MetricPoint): Attachment? {
+        private fun cachedAttach(floorId: String, key: String, graph: NavigationGraph, point: MetricPoint): Joins {
             if (key == START) return attach(graph, point)
             val cacheKey = Triple(floorId, key, stepFreeOnly)
-            synchronized(linkAttachments) { if (cacheKey in linkAttachments) return linkAttachments[cacheKey] }
+            synchronized(linkAttachments) { linkAttachments[cacheKey]?.let { return it } }
             return attach(graph, point).also { synchronized(linkAttachments) { linkAttachments[cacheKey] = it } }
         }
 
         /** The nearest wall-free attachment within reach, as [NavigationGraph.route] attaches its start. */
-        private fun attach(graph: NavigationGraph, point: MetricPoint): Attachment? {
+        private fun attach(graph: NavigationGraph, point: MetricPoint): Joins {
             val floor = graph.floor
             fun allows(a: MetricPoint, b: MetricPoint) = floor.isPathInsideWalkableSpace(a, b) && !floor.crossesWall(a, b)
             val byId = graph.nodes.associateBy { it.id }
@@ -241,7 +256,12 @@ class MultiFloorRouter(
                 if (n.point.distanceTo(point) <= maxAttachmentMetres && allows(point, n.point))
                     Attachment(n.point, null, n.id, point.distanceTo(n.point)) else null
             }
-            return (onEdges + onNodes).minByOrNull { it.offsetMetres }
+            // The nearest by the original rule (paths first on a tie, then nodes in map order). A node on no path leads
+            // nowhere (see NavigationGraph.nodesOnWalkablePaths), so the nearest real path is found as well.
+            val nearest = (onEdges + onNodes).minByOrNull { it.offsetMetres }
+            val loose = nearest?.takeIf { it.nodeId != null && it.nodeId !in graph.nodesOnWalkablePaths }
+                ?: return Joins(nearest, null)
+            return Joins((onEdges + onNodes.filter { it.nodeId in graph.nodesOnWalkablePaths }).minByOrNull { it.offsetMetres }, loose)
         }
 
         private fun search(target: String): MultiFloorRoute? {

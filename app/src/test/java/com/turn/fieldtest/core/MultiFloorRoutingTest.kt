@@ -174,6 +174,75 @@ class MultiFloorRoutingTest {
     }
 
     @Test
+    fun aLoosePointBesideTheStartDoesNotBlockTheRoute() {
+        // GF: a point on no path, 20 cm from the start; the corridor is 60 cm away. The start used to attach to it.
+        val gf = graphs.getValue("GF").let { g ->
+            NavigationGraph(g.floor, g.nodes + NavigationNode("GF-loose", "GF", MetricPoint(10.0, 2.4)), g.edges)
+        }
+        val route = found(router(listOf(stairsGf), graphs + ("GF" to gf)).route("GF", MetricPoint(10.0, 2.6), "F1", "F1-room"))
+        assertEquals(1, rides(route).size)
+    }
+
+    @Test
+    fun aLinkLandingOnAPointWithNoPathIsStillReachedThroughThatPoint() {
+        // The GF stairs landing sits on a point with no path, 10 m from the corridor (as C-GF's lift did before its
+        // path was added). A start beside that point reaches the stairs through it, as before.
+        val landing = MetricPoint(5.0, 12.0)
+        val gf = graphs.getValue("GF").let { g -> NavigationGraph(g.floor, g.nodes + NavigationNode("GF-loose", "GF", landing), g.edges) }
+        val stairs = FloorLinkInput("s-gf", ConnectorKind.STAIRS, "GF", landing, "F1", MetricPoint(5.0, 2.0), 1.5,
+            bidirectional = true, enabled = true, verifiedOnSite = true, travelTimeSeconds = 15.0, label = "Stairs 1")
+        val r = router(listOf(stairs), graphs + ("GF" to gf))
+        assertEquals(1, rides(found(r.route("GF", MetricPoint(6.0, 12.0), "F1", "F1-room"))).size)
+        assertEquals(RouteFailure.NO_ROUTE, failure(r.route("GF", MetricPoint(9.0, 12.0), "F1", "F1-room"))) // 4 m away
+        // Without that point nothing joins the start to the stairs, as before: no straight hop is invented.
+        assertEquals(RouteFailure.NO_ROUTE, failure(router(listOf(stairs)).route("GF", MetricPoint(6.0, 12.0), "F1", "F1-room")))
+    }
+
+    @Test
+    fun aLiftLandingBesideADestinationOnNoPathIsNotUsedToRideAwayAndBack() {
+        // F1: the lift landing (5, 4.5) is 0.5 m from a cupboard on no path and 2.5 m from the corridor. The cupboard is
+        // reached by arriving there by lift, never by riding up from F1 and straight back down.
+        val f1 = graphs.getValue("F1").let { g -> NavigationGraph(g.floor, g.nodes + NavigationNode("F1-cupboard", "F1", MetricPoint(5.0, 5.0)), g.edges) }
+        val stairs = link("s-25", ConnectorKind.STAIRS, "GF", "F1", 25.0, 15.0, "Stairs 2")
+        val lift = FloorLinkInput("lift", ConnectorKind.LIFT, "F1", MetricPoint(5.0, 4.5), "F2", MetricPoint(5.0, 2.0), 1.5,
+            bidirectional = true, enabled = true, verifiedOnSite = true, travelTimeSeconds = 25.0, label = "Lift A")
+        val r = router(listOf(stairs, lift), graphs + ("F1" to f1))
+        assertEquals(RouteFailure.NO_ROUTE, failure(r.route("GF", MetricPoint(24.0, 2.0), "F1", "F1-cupboard")))
+        val fromF2 = router(listOf(stairs, lift), graphs + ("F1" to f1), start = "F2")
+        assertEquals(MetricPoint(5.0, 5.0), assertIs<WalkLeg>(found(fromF2.route("F2", MetricPoint(10.0, 2.0), "F1", "F1-cupboard")).legs.last()).points.last())
+    }
+
+    @Test
+    fun aDestinationOnNoPathIsReachedWhenItIsNearerThanAnyPath() {
+        // These stairs arrive on F1 at (5, 4.5), 2.5 m from the corridor; the cupboards are on no path.
+        val stairs = FloorLinkInput("s-gf", ConnectorKind.STAIRS, "GF", MetricPoint(5.0, 2.0), "F1", MetricPoint(5.0, 4.5), 1.5,
+            bidirectional = true, enabled = true, verifiedOnSite = true, travelTimeSeconds = 15.0, label = "Stairs 1")
+        fun withCupboard(at: MetricPoint) = graphs + ("F1" to graphs.getValue("F1").let { g ->
+            NavigationGraph(g.floor, g.nodes + NavigationNode("F1-cupboard", "F1", at), g.edges) })
+        val near = found(router(listOf(stairs), withCupboard(MetricPoint(5.0, 5.0))).route("GF", start, "F1", "F1-cupboard"))
+        assertEquals(MetricPoint(5.0, 5.0), assertIs<WalkLeg>(near.legs.last()).points.last())
+        // 3.5 m away: beyond reach, and the corridor leads nowhere near it.
+        assertEquals(RouteFailure.NO_ROUTE, failure(router(listOf(stairs), withCupboard(MetricPoint(5.0, 8.0))).route("GF", start, "F1", "F1-cupboard")))
+        // The stairs that arrive on the corridor (5, 2): the corridor is nearer than a cupboard 2 m away, as on one floor.
+        assertEquals(RouteFailure.NO_ROUTE, failure(router(listOf(stairsGf), withCupboard(MetricPoint(5.0, 4.0))).route("GF", start, "F1", "F1-cupboard")))
+    }
+
+    @Test
+    fun aStepFreeRouteDoesNotClimbStepsFromALiftOnTheCorridor() {
+        // F1: a loft reached only by steps from the room, 2.2 m from where the lift arrives (25, 2).
+        val f1 = graphs.getValue("F1").let { g ->
+            val loft = NavigationNode("F1-loft", "F1", MetricPoint(26.0, 4.0))
+            val room = g.nodes.first { it.id == "F1-room" }
+            NavigationGraph(g.floor, g.nodes + loft, g.edges + NavigationEdge("F1-steps", room.id, loft.id,
+                room.point.distanceTo(loft.point), accessible = false))
+        }
+        val r = router(listOf(lift()), graphs + ("F1" to f1))
+        assertEquals(RouteFailure.NO_ROUTE, failure(r.route("GF", start, "F1", "F1-loft", stepFreeOnly = true)))
+        assertEquals("F1-loft", found(r.route("GF", start, "F1", "F1-loft")).let { assertIs<WalkLeg>(it.legs.last()) }
+            .points.last().let { p -> f1.nodes.first { it.point == p }.id })
+    }
+
+    @Test
     fun unreachableDestinationsSayWhy() {
         val r = router(listOf(stairsGf))
         assertEquals(RouteFailure.NO_FLOOR_LINK, failure(r.route("GF", start, "F2", "F2-room")))
