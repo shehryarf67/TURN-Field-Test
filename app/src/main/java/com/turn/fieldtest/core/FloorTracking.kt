@@ -436,9 +436,13 @@ class FloorTrackingCoordinator(
             onWifiCorrection(prior, result, nowNanos)
             return result
         }
-        val allowed = if (filter.isLost) allowWifiInit(match, nowNanos, userRequested)
-            else crossFloorWifi(match, prior, nowNanos) == CrossFloorWifi.ALLOW
-        val result = filter.correctWithWifi(match, allowGlobalRelocalization, crossFloorRelocalizationAllowed = allowed)
+        val verdict = if (filter.isLost) null else crossFloorWifi(match, prior, nowNanos)
+        val allowed = if (filter.isLost) allowWifiInit(match, nowNanos, userRequested) else verdict == CrossFloorWifi.ALLOW
+        // A vetoed match (the barometer says the floor did not change) must not move belief between floors either:
+        // otherwise scans heard through the floor slowly pull the weight back to the floor just left and the display
+        // flips back, with a flat barometer that never returns it. It still corrects the position within each floor.
+        val result = filter.correctWithWifi(match, allowGlobalRelocalization, crossFloorRelocalizationAllowed = allowed,
+            preserveFloorWeights = verdict == CrossFloorWifi.VETO)
         onWifiCorrection(prior, result, nowNanos)
         return result
     }

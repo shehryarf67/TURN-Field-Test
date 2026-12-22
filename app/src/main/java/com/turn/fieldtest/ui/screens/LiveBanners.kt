@@ -90,7 +90,9 @@ internal fun LiveBannerStack(
     val viewing = state.viewingFloorId?.takeIf { state.liveRunning }
     if (viewing != null && tracking != null) LiveNoticeBanner(viewingFloorBannerText(
         tracking.sessionFloors.firstOrNull { it.id == viewing }?.name ?: viewing, tracking.floorName), "Back") { actions.onLiveFloorViewed(tracking.floorId) }
-    else if (state.pickingHere && state.liveRunning) LiveNoticeBanner(IM_HERE_PROMPT, "Cancel") { state.pickingHere = false }
+    else if (state.pickingHere && state.liveRunning) LiveNoticeBanner(state.pickingHereNotice ?: IM_HERE_PROMPT, "Cancel") {
+        state.pickingHere = false; state.pickingHereNotice = null
+    }
     else if (state.pickingTruth && state.liveRunning) LiveNoticeBanner(TRUE_POSITION_PROMPT, "Cancel") { state.pickingTruth = false }
     else if (presence != null) PresenceBanner(presence, state.outOfBuilding, state.presenceRetry, actions.onPresenceRetry, actions.onRealLiveRelocalizationRequested)
     else if (state.liveOffMap && state.liveRunning) LiveNoticeBanner(OFF_MAP_NOTICE, IM_HERE) { state.pickingHere = true }

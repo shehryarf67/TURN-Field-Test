@@ -170,6 +170,21 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
     /** The position last drawn, for the stationary deadband. */
     private var lastDrawnPosition: MetricPoint? = null
     private fun stationaryNow() = motionGate.stationary(android.os.SystemClock.elapsedRealtimeNanos())
+    private var lastStandingRefreshNanos = Long.MIN_VALUE
+
+    /**
+     * Standing still (steady accelerometer, no step) the position cannot have moved, so the estimate stays current:
+     * without this a tester who stops for 20 s to mark a true position or answer a prompt saw "Signal lost" and lost the
+     * turn guidance, because only a step or a Wi-Fi scan (about one per 30 s) refreshed it. At most once a second.
+     */
+    private fun keepStandingEstimateFresh(sensorNanos: Long) {
+        if (!appState.liveRunning || !appState.realLiveInitialized || appState.liveLastKnown || appState.outOfBuilding) return
+        if (appState.liveEstimateEpochMillis == null || particleFilter?.isLost != false) return
+        if (lastStandingRefreshNanos != Long.MIN_VALUE && sensorNanos - lastStandingRefreshNanos in 0 until 1_000_000_000L) return
+        if (!motionGate.stationary(sensorNanos)) return
+        lastStandingRefreshNanos = sensorNanos
+        appState.liveEstimateEpochMillis = System.currentTimeMillis()
+    }
     private val surveyBssids = linkedSetOf<String>()
     private val latestSensorValues = linkedMapOf<TurnSensorType, String>()
     private val lastDiagnosticValueNanos = mutableMapOf<TurnSensorType, Long>()
@@ -251,7 +266,12 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
     fun captureCheckpoint(input: CheckpointInput, onSaved: (() -> Unit)? = null) {
         val context = appState.activeProject ?: return
         val session = activePositioningSession ?: return
-        if (appState.mode != DataMode.REAL_DEVICE || !appState.liveRunning || appState.realEvaluationBusy) return
+        if (appState.mode != DataMode.REAL_DEVICE || !appState.liveRunning) return
+        // Every refusal below starts "Capture rejected", the prefix the navigation card shows: a mark is never lost silently.
+        if (appState.realEvaluationBusy) {
+            appState.realEvaluationStatus = "Capture rejected: the previous mark is still saving · mark again in a moment"
+            return
+        }
         // Single-floor sessions: the truth floor is the open floor, bounded by its size, exactly as before.
         // Multi-floor sessions: the researcher names the truth floor (default: the start floor), never the displayed one.
         val building = sessionBuilding?.takeIf { floorCoordinator != null }
@@ -261,13 +281,13 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         val widthLimit = trueFloor?.widthMetres ?: appState.floorWidthMetres.toDouble()
         val heightLimit = trueFloor?.heightMetres ?: appState.floorHeightMetres.toDouble()
         if (building != null && appState.liveFloorTracking?.state == com.turn.fieldtest.core.FloorState.CHANGING) {
-            appState.realEvaluationStatus = "Floor change in progress · capture once the floor has settled"
+            appState.realEvaluationStatus = "Capture rejected: floor change in progress · mark again once the floor has settled"
             return
         }
         if (input.code.isBlank() || !input.x.isFinite() || !input.y.isFinite() ||
             input.x !in 0.0..widthLimit ||
             input.y !in 0.0..heightLimit) {
-            appState.realEvaluationStatus = "Checkpoint code and coordinates inside the active floor are required"
+            appState.realEvaluationStatus = "Capture rejected: checkpoint code and coordinates inside the active floor are required"
             return
         }
         // Freeze estimates at the button press, before any suspend/database work. Truth is never
@@ -681,7 +701,25 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    /** The stop that waits while a picker, share sheet or settings page TURN opened is in front. */
+    private var ownScreenStop: Job? = null
+
+    /**
+     * TURN opened one of its own short trips (save/share picker, share sheet, settings page). Unlike going home, the walk,
+     * recording and survey keep running so "Share this session…" mid-walk does not end it; if TURN is not back within
+     * [OWN_SCREEN_GRACE_MILLIS] it stops exactly as [onBackground] does.
+     */
+    fun onLeftForOwnScreen() {
+        ownScreenStop?.cancel()
+        ownScreenStop = viewModelScope.launch {
+            delay(OWN_SCREEN_GRACE_MILLIS)
+            ownScreenStop = null
+            onBackground()
+        }
+    }
+
     fun onForeground() {
+        ownScreenStop?.cancel(); ownScreenStop = null
         foreground = true
         refreshWifiPermissionStatus()
         // Finished recordings survive a process restart, so they can still be saved afterwards.
@@ -698,6 +736,8 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun onBackground() {
+        // From the grace timer itself the job is already cleared, so this never cancels the stop that is running.
+        ownScreenStop?.cancel(); ownScreenStop = null
         foreground = false
         replayJob?.cancel()
         // Said on return, with Start again: sensors stop while TURN is not on screen.
@@ -1426,6 +1466,9 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                 throw cancelled
             } catch (error: Exception) {
                 appState.lastDataAction = "Export failed: ${error.message ?: error.javaClass.simpleName}"
+            } catch (error: OutOfMemoryError) {
+                // A large database can exceed the phone's memory while a table is built: say so rather than crash.
+                appState.lastDataAction = "Export failed: not enough memory for this table on this phone · use the full JSON backup instead"
             } finally {
                 appState.realExportBusy = false
             }
@@ -2152,13 +2195,20 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                 val floorId = appState.activeProject?.floorId ?: return@withLock
                 val metric = MetricPoint(point.x.toDouble(), point.y.toDouble())
                 if (currentPilotMap().floors[floorId]?.isWalkable(metric) != true) {
-                    appState.realLiveStatus = "That spot is outside the walkable map · tap where you are standing"; return@withLock
+                    // Ask again, saying why: the live card only shows this status before the first fix.
+                    appState.realLiveStatus = "That spot is outside the walkable map · tap where you are standing"
+                    appState.pickingHereNotice = "That spot isn't on the walkable map · tap a corridor or room where you are standing"
+                    appState.pickingHere = true
+                    return@withLock
                 }
+                appState.pickingHereNotice = null
                 val filter = ParticleFilter(currentPilotMap(), ParticleFilterConfig.live(appState.particleCount),
                     session.startedAtEpochMillis + liveEstimateSequence, sessionTopology())
                 withContext(Dispatchers.Default) { filter.initialize(AbsoluteFix(metric, floorId, AbsoluteFixSource.MANUAL), positionStdMetres = 1.0) }
                 particleFilter = filter; lastLiveMagneticObservation = null; userRelocalizePending = false
                 wifiRelocalizationGate.reset()
+                // Set before any Wi-Fi fix: without the step tracker every step would be rejected and the dot never move.
+                if (rawPdrTracker == null) startRawPdr(metric, floorId)
                 // A tap on another floor than the tracked one (viewing it) sets floor and position: "Manual floor + position".
                 val otherFloor = floorCoordinator?.let { floorId != it.confirmedFloorId } == true
                 floorCoordinator?.takeIf { floorId in it.topology.levels }?.let {
@@ -2209,6 +2259,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                     }
                     particleFilter = filter; lastLiveMagneticObservation = null; userRelocalizePending = false
                     wifiRelocalizationGate.reset()
+                    if (rawPdrTracker == null) startRawPdr(landing.toCentre, floorId)
                     appState.relocalizationCount += 1
                     appState.lastCorrectionType = "Manual floor"
                     updateRealParticleUi()
@@ -2238,6 +2289,8 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                 appState.viewingFloorId = floorId.takeIf { it != tracked }
                 appState.pickingHere = appState.viewingFloorId != null
                 followLiveFloor(floorId)
+                // Redraw the route for the floor now shown at once (no tracked-floor route over another floor's map).
+                if (particleFilter?.isLost == false) updateRoute(checkFreshArrival = false)
             }
         }
     }
@@ -3238,6 +3291,10 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                 val rssi = aps.associate { it.first.lowercase() to it.second.toDouble() }
                 val matcher = liveMatcher(deviceOffset)
                 val fingerprints = cachedPilotFingerprints()
+                // The known networks come from every floor of the building, but the match only from the session's
+                // floors. With no Wi-Fi spots recorded on those floors there is nothing to match, and every scan would
+                // count as "outside": the building's own networks being heard (checked by the tracker) must decide.
+                if (fingerprints.isEmpty()) return@runCatching 0.0
                 val result = withContext(Dispatchers.Default) { matcher.match(rssi, fingerprints, CoreWifiFreshness.FRESH) }
                 presenceRssi = rssi; presenceMatch = result
                 result.neighbours.minOfOrNull { it.distance }
@@ -3697,6 +3754,8 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         liveEndedAtEpochMillis = null
         appState.liveCloseFailed = false
         appState.clearRoute(); appState.routeStatus = "Navigation stopped"
+        // You have walked away from it: the next walk must not start back at this walk's start.
+        appState.manualStartPoint = null
         appState.realLiveInitialized = false; appState.realLivePosition = null
         resetLiveDisplayState()
         activeSensorSession = null
@@ -3725,6 +3784,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         appState.liveEstimateEpochMillis = null
         appState.lastHeadingCorrection = null
         appState.pickingTruth = false
+        appState.pickingHereNotice = null
     }
 
     /** Forgets the frozen session building (also after a failed start); single-floor sessions only reset nulls. */
@@ -4096,7 +4156,8 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
                 else "No walkable route from here. Check the paths in Map setup, or find your position again."
             return
         }
-        appState.routePoints = route.points.map { it.toUiOffset() }
+        // The route lies on the tracked floor: while another floor is only being viewed, it is not drawn over that floor's map.
+        appState.routePoints = if (appState.viewingFloorId == null) route.points.map { it.toUiOffset() } else emptyList()
         appState.remainingDistanceMetres = route.distanceMetres
         appState.routeStatus = if (appState.realLiveConfidence < 0.35)
             "Route available · position uncertain" else "Follow the blue route"
@@ -4185,6 +4246,19 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    /**
+     * Starts the raw step tracker (and its trail) at [point]. Steps are only accepted once it exists, so every way of
+     * placing the first position (known start, first Wi-Fi fix, "Set my position", "I'm on <floor>") must start it.
+     */
+    private fun startRawPdr(point: MetricPoint, floorId: String) {
+        val sources = if (sensorSource.state.value.selectedStepSource == TurnSensorType.STEP_DETECTOR) setOf(StepSource.STEP_DETECTOR) else emptySet()
+        rawPdrTracker = PdrTracker(point, mapHeadingRadians(), StepProcessor(sources),
+            StrideModel(appState.strideMetres.toDouble()), adaptToCadence = true)
+        rawPdrFloorId = floorId
+        appState.realRawPdrPosition = point.toUiOffset(); appState.realRawPdrTrail = listOf(point.toUiOffset())
+        multiFloorRawPdrTrail = appState.realRawPdrTrail
+    }
+
     private suspend fun initializeManual(point: MetricPoint, floorId: String) {
         val session = requireNotNull(activePositioningSession)
         val filter = ParticleFilter(currentPilotMap(), ParticleFilterConfig.live(appState.particleCount), session.startedAtEpochMillis,
@@ -4195,12 +4269,7 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
             it.onAbsoluteFix(floorId, com.turn.fieldtest.core.FloorFixSource.MANUAL, android.os.SystemClock.elapsedRealtimeNanos())
             drainFloorEvents()
         }
-        val sources = if (sensorSource.state.value.selectedStepSource == TurnSensorType.STEP_DETECTOR) setOf(StepSource.STEP_DETECTOR) else emptySet()
-        rawPdrTracker = PdrTracker(point, mapHeadingRadians(), StepProcessor(sources),
-            StrideModel(appState.strideMetres.toDouble()), adaptToCadence = true)
-        rawPdrFloorId = floorId
-        appState.realRawPdrPosition = point.toUiOffset(); appState.realRawPdrTrail = listOf(point.toUiOffset())
-        multiFloorRawPdrTrail = appState.realRawPdrTrail
+        startRawPdr(point, floorId)
         appState.lastCorrectionType = "manual known-location anchor"
         appState.realLiveStatus = "Tracking from your known start · Wi-Fi will correct drift when available"
         updateRealParticleUi()
@@ -4309,8 +4378,10 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         updateCompass(sample)
         updateLiveHeading(sample)
         updateMagneticFeatures(sample)
-        if (sample.kind == SensorSampleKind.ACCELERATION && sample.values.size >= 3)
+        if (sample.kind == SensorSampleKind.ACCELERATION && sample.values.size >= 3) {
             motionGate.onAcceleration(sample.sensorTimestampNanos, sample.values[0].toDouble(), sample.values[1].toDouble(), sample.values[2].toDouble())
+            keepStandingEstimateFresh(sample.sensorTimestampNanos)
+        }
         if (sample.kind == SensorSampleKind.MAGNETIC_FIELD && sample.values.size >= 3) {
             val bias = if (sample.values.size >= 6) DoubleArray(3) { sample.values[it + 3].toDouble() } else DoubleArray(3)
             compassGate.onMagneticField(sample.sensorTimestampNanos, sample.values[0] - bias[0], sample.values[1] - bias[1], sample.values[2] - bias[2])
@@ -4799,6 +4870,8 @@ class TurnRuntimeViewModel(application: Application) : AndroidViewModel(applicat
         const val MAX_TRAIL_POINTS = 500
         /** A route is searched again only after the position moves this far (or the floor, graph or destination changes). */
         const val REROUTE_MIN_MOVE_METRES = 1.0
+        /** How long a walk keeps running while a picker, share sheet or settings page TURN opened is in front. */
+        const val OWN_SCREEN_GRACE_MILLIS = 3 * 60_000L
         /** "I'm on <floor>": a link this close to the estimate places you at its landing on the picked floor. */
         const val MANUAL_FLOOR_LINK_METRES = 15.0
         /** The route hint (one Wi-Fi scan at 0.6 switches) applies within this distance of the next link. */

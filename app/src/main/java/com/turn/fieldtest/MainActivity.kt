@@ -43,13 +43,26 @@ class MainActivity : ComponentActivity() {
         if (uri != null) runtimeViewModel.saveSessionBundle(uri)
     }
 
+    /**
+     * True while one of TURN's own pickers, share sheets or settings pages is in front: leaving for it must not end the
+     * walk or the recording the way going home does (see [TurnRuntimeViewModel.onLeftForOwnScreen]).
+     */
+    private var leavingForOwnScreen = false
+
+    /** Runs [open] (a picker, share sheet or settings page) as a short trip away from TURN; a failure to open clears it. */
+    private fun openOwnScreen(open: () -> Unit) {
+        leavingForOwnScreen = true
+        try { open() } catch (error: RuntimeException) { leavingForOwnScreen = false; throw error }
+    }
+
     private fun shareRawRecording(name: String) {
         val file = runtimeViewModel.rawRecordingFileFor(name) ?: return
         runCatching {
             val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.rawrecordings", file)
+            leavingForOwnScreen = true
             startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/csv").putExtra(Intent.EXTRA_STREAM, uri)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Share ${file.name}"))
-        }.onFailure { runtimeViewModel.appState.rawRecordingStatus = "Could not share ${file.name}: ${it.message}" }
+        }.onFailure { leavingForOwnScreen = false; runtimeViewModel.appState.rawRecordingStatus = "Could not share ${file.name}: ${it.message}" }
     }
     private var afterWifiPermission: (() -> Unit)? = null
     private var afterMotionPermission: (() -> Unit)? = null
@@ -145,7 +158,7 @@ class MainActivity : ComponentActivity() {
             TurnApp(
                 state = runtimeViewModel.appState,
                 actions = TurnAppActions(
-                    onMapperImportRequested = { mapperPackageLauncher.launch(arrayOf("application/json","application/octet-stream")) },
+                    onMapperImportRequested = { openOwnScreen { mapperPackageLauncher.launch(arrayOf("application/json","application/octet-stream")) } },
                     onBundledMapperImport = { floor,replace -> runtimeViewModel.importMapperPackage(asset="mapper/$floor.json",replace=replace) },
                     onBundledFloorAddedToBuilding = { floor, venue -> runtimeViewModel.importMapperPackage(asset = "mapper/$floor.json", intoVenueId = venue) },
                     onFloorAdded = runtimeViewModel::addFloor,
@@ -190,7 +203,7 @@ class MainActivity : ComponentActivity() {
                     onRawMarker = runtimeViewModel::addRawMarker,
                     onTruthPointTapped = runtimeViewModel::markTruePosition,
                     onSessionShareRequested = {
-                        sessionZipLauncher.launch("turn-session-${java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(java.util.Date())}.zip")
+                        openOwnScreen { sessionZipLauncher.launch("turn-session-${java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(java.util.Date())}.zip") }
                     },
                     onReplayRequested = runtimeViewModel::replayRecording,
                     onReplayStopped = runtimeViewModel::stopReplay,
@@ -199,10 +212,10 @@ class MainActivity : ComponentActivity() {
                     onOpenWifiSettings = ::openWifiSettings,
                     onRawRecordingSaveRequested = {
                         pendingRawSaveName = null
-                        rawRecordingLauncher.launch(runtimeViewModel.rawRecordingFileFor(null)?.name
-                            ?: "turn-raw-sensors-${java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(java.util.Date())}.csv")
+                        openOwnScreen { rawRecordingLauncher.launch(runtimeViewModel.rawRecordingFileFor(null)?.name
+                            ?: "turn-raw-sensors-${java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(java.util.Date())}.csv") }
                     },
-                    onRawRecordingFileSaveRequested = { name -> pendingRawSaveName = name; rawRecordingLauncher.launch(name) },
+                    onRawRecordingFileSaveRequested = { name -> pendingRawSaveName = name; openOwnScreen { rawRecordingLauncher.launch(name) } },
                     onRawRecordingShareRequested = ::shareRawRecording,
                     onRealSurveyStarted = { metadata ->
                         withWifiPermissions(PermissionSource.SURVEY) { runtimeViewModel.beginRealSurvey(metadata) }
@@ -276,12 +289,16 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        leavingForOwnScreen = false
         runtimeViewModel.onForeground()
     }
 
     override fun onStop() {
         // A rotation or theme change recreates the activity; the session and recording carry on through it.
-        if (!isChangingConfigurations) runtimeViewModel.onBackground()
+        // A picker, share sheet or settings page TURN opened is a short trip: the walk keeps running for a while.
+        if (!isChangingConfigurations) {
+            if (leavingForOwnScreen) runtimeViewModel.onLeftForOwnScreen() else runtimeViewModel.onBackground()
+        }
         super.onStop()
     }
 
@@ -289,17 +306,17 @@ class MainActivity : ComponentActivity() {
     private fun blocked(missing: Array<String>): Boolean = missing.any { !shouldShowRequestPermissionRationale(it) }
 
     private fun openAppSettings() {
-        runCatching { startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-            android.net.Uri.fromParts("package", packageName, null))) }
+        runCatching { openOwnScreen { startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            android.net.Uri.fromParts("package", packageName, null))) } }
     }
 
     private fun openLocationSettings() {
-        runCatching { startActivity(Intent(android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS)) }
+        runCatching { openOwnScreen { startActivity(Intent(android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS)) } }
     }
 
     private fun openWifiSettings() {
         val panel = if (android.os.Build.VERSION.SDK_INT >= 29) android.provider.Settings.Panel.ACTION_WIFI else android.provider.Settings.ACTION_WIFI_SETTINGS
-        runCatching { startActivity(Intent(panel)) }
+        runCatching { openOwnScreen { startActivity(Intent(panel)) } }
     }
 
     private fun withWifiPermissions(source: PermissionSource, action: () -> Unit) {

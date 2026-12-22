@@ -38,7 +38,11 @@ class WifiSurveyCaptureFactory(
         val uniqueAccessPoints = batch.accessPoints.groupBy { it.bssid.lowercase() }.values.map { rows ->
             rows.maxWith(compareBy<com.turn.fieldtest.platform.wifi.WifiAccessPoint> { it.scanTimestampMicros }.thenBy { it.rssiDbm })
         }
-        val independentlyFresh = batch.isIndependentFreshScan && uniqueAccessPoints.any(::eligible)
+        // A full scan refreshes most networks heard. A partial one (Android's own connected-mode scans of a few
+        // channels, or another app's) refreshes only some: it must not count as a whole snapshot towards the target,
+        // nor lower the detection rate of the networks on channels it skipped.
+        val eligibleCount = uniqueAccessPoints.count(::eligible)
+        val independentlyFresh = batch.isIndependentFreshScan && eligibleCount > 0 && eligibleCount * 2 >= uniqueAccessPoints.size
         val snapshot = WifiScanSnapshotEntity(
             id = snapshotId,
             surveySessionId = session.id,

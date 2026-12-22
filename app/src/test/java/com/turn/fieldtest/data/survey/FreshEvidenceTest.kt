@@ -22,6 +22,12 @@ class FreshEvidenceTest {
         assertEquals(2, result.observations.size)
         assertEquals(listOf("aa"), result.observations.filter { it.isFresh }.map { it.bssid })
     }
+    @Test fun aPartialScanThatRefreshedFewNetworksIsNotAWholeSnapshot() {
+        val cached = (1..3).map { fresh.copy(bssid = "c$it", ageMillisAtReceipt = 20000) }
+        val result = WifiSurveyCaptureFactory().create(session, 0, batch(listOf(fresh) + cached))
+        assertFalse(result.snapshot.isFresh)
+        assertEquals(4, result.observations.size)
+    }
     @Test fun repeatedIndividualTimestampCannotCountAgain() {
         val result = WifiSurveyCaptureFactory().create(session, 1, batch(listOf(fresh)), previousTimestamps = mapOf("aa" to fresh.scanTimestampMicros))
         assertFalse(result.snapshot.isFresh)

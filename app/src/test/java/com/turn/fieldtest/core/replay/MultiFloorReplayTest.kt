@@ -173,6 +173,30 @@ class MultiFloorReplayTest {
         }
     }
 
+    /**
+     * Field-test sweep: after the barometer moves you up, the floor just left is often heard through the ceiling. Those
+     * vetoed scans must not drain the new floor's weight back to the old one and flip the display back.
+     */
+    @Test
+    fun theFloorJustLeftHeardThroughTheCeilingDoesNotPullTheFloorBack() {
+        seeds.forEach { seed ->
+            val builder = SyntheticWalk(seed).arrived("F1")
+                .walk(19.8, east)
+                .stairs(1, "F2", headingA = east)
+                .walk(8.0, west)
+            repeat(6) { i -> builder.wifi(F1_AP to -45).walk(3.0, if (i % 2 == 0) west else east) }
+            val walk = builder.walk(4.0, west).build()
+            val run = harness.replay(walk.trace, ReplayStart("F1", MetricPoint(12.0, 5.0)), seed, walk::headingAt, ::matcher)
+            val m = run.metrics
+            assertEquals(listOf("F1", "F2"), run.confirmed.map { it.floorId }, "seed $seed: ${run.describe()}")
+            assertEquals(0, m.reverts, "seed $seed: $m")
+            assertEquals("F2", run.decisions.last().second.floorId, "seed $seed")
+            val f2Weight = run.filter.particles.filter { it.floorId == "F2" }.sumOf { it.weight } /
+                run.filter.particles.sumOf { it.weight }
+            assertTrue(f2Weight >= 0.5, "seed $seed: F2 weight $f2Weight")
+        }
+    }
+
     /** Phase 2 list (a) without a barometer: the stairs dwell cue and/or 3 strong F2 scans move the floor; no false change. */
     @Test
     fun stairsUpWithoutBarometerIsResolvedByDwellAndWifi() {

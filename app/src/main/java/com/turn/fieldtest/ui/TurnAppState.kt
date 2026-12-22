@@ -754,6 +754,8 @@ class TurnAppState {
     var liveOffMap by mutableStateOf(false)
     /** True while the next map tap on Explore says where you are standing during a live session ("I'm here"). */
     var pickingHere by mutableStateOf(false)
+    /** Why the last "Set my position" tap was refused; shown in place of the prompt while [pickingHere] asks again. */
+    var pickingHereNotice by mutableStateOf<String?>(null)
     /** True while the next map tap says where you truly are, to measure the error ("Mark true position"). */
     var pickingTruth by mutableStateOf(false)
     /** Scan, match, step and delay figures of the running walk (Diagnostics health strip); null before a walk. */

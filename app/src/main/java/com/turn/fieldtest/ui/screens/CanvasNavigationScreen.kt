@@ -479,7 +479,10 @@ private fun CanvasNavigationContent(state: TurnAppState, actions: TurnAppActions
             controlsPadding = if (landscape) PaddingValues(12.dp) else PaddingValues(end = 12.dp, bottom = visibleCardHeight + 16.dp),
             rotateToFit = true, roomLabels = true,
             liveFollowView = true, holdCameraBearing = state.pickingHeading || state.pickingHere || state.pickingTruth || sheet == "direction",
-            onDestinationTapped = if (state.pickingStart || state.pickingHeading || state.pickingHere || state.pickingTruth) null else actions.onDestinationSelected,
+            // While navigating to a place, a tap on another room must not silently swap the destination (pocket taps,
+            // panning): change it from the destination field instead.
+            onDestinationTapped = if (state.pickingStart || state.pickingHeading || state.pickingHere || state.pickingTruth ||
+                (state.liveRunning && state.selectedDestinationId != null)) null else actions.onDestinationSelected,
             onTap = mapTap)
         // In landscape the sheet sits at the start, so the banners start after it (the floor badge below does the same).
         Column(Modifier.align(if (landscape) Alignment.TopStart else Alignment.TopCenter)

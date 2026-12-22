@@ -56,9 +56,12 @@ internal fun CanvasAppShell(state: TurnAppState, actions: TurnAppActions) {
         if (state.toolsHome) state.selectDestination(if (state.realMapReady) TurnDestination.LIVE_LOCATE else TurnDestination.VENUES)
         else state.openTools()
     }
-    // Back on Explore would leave TURN and stop navigation and any raw recording, so it asks first.
+    // Back on Explore or Buildings would leave TURN and stop navigation and any raw recording, so it asks first.
     var confirmEnd by remember { mutableStateOf(false) }
-    BackHandler(enabled = exploring && state.mode == DataMode.REAL_DEVICE && (state.liveRunning || state.rawRecording)) { confirmEnd = true }
+    BackHandler(enabled = (exploring || buildings) && state.mode == DataMode.REAL_DEVICE && (state.liveRunning || state.rawRecording)) {
+        // From Buildings during a walk, Back returns to the map rather than asking to end it.
+        if (buildings && state.liveRunning) state.selectDestination(TurnDestination.LIVE_LOCATE) else confirmEnd = true
+    }
     if (confirmEnd) com.turn.fieldtest.ui.components.ConfirmDialog(
         title = if (state.liveRunning) "End navigation?" else "Stop recording?",
         message = listOfNotNull(if (state.liveRunning) "Navigation stops" else null,
