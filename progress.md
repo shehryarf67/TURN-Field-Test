@@ -1,7 +1,7 @@
 # TURN — progress and handoff
 
 Read this first in a new session. It says where the work stands, how to work in this repo, and what not to break.
-Last updated: 2026-12-22, at main `ecd811b`.
+Last updated: 2026-12-23. App code is at `ecd811b`; later commits are documentation only.
 
 ## 1. What TURN is
 
@@ -108,6 +108,16 @@ All paths are under `app/src/main/java/com/turn/fieldtest/`.
 - **Session zip:** it holds only the last walk (`lastLiveSessionId` is in memory). For a full day, use the JSON/CSV database export.
 - **Room `@Upsert`** silently drops rows that clash on a *secondary* unique index. That is why restore pre-checks for clashes.
 - **Routing design rule:** when changing attachment logic, keep the old exact winner and add the new path join. Three review rounds showed that approximate patches cause step-free and cross-floor regressions.
+
+## 5a. Maps from Supabase (status 2026-12-23)
+
+- **Partner guide:** `docs/MAP_GUIDE_FOR_MAPPER.md` lists our map changes, the open map problems, the file rules and the publishing layout. It replaces `docs/MAP_HOSTING_FIREBASE.md`.
+- **Built (pilot, `6e07a5d`):** `data/repository/SupabaseMaps.kt` signs in with email and password, reads `maps/manifest.json` from the private `turn-maps` bucket, checks size and SHA-256, and installs C-block floors the phone lacks (`CBlockDownloadInstaller`).
+- **Not built:** updating an installed floor, automatic checks, a remembered sign-in, A and B blocks. `frameChanged` is read but ignored.
+- **Blocker:** on 2026-12-23 the project address in `SupabaseMaps.kt` did not resolve (non-existent domain). The project may be paused, deleted or replaced. Get the current URL and publishable key first.
+- **Updating a floor must keep its floor ID,** or its Wi-Fi spots are lost: `MapperImporter` makes new IDs on every import. If the scale or origin changed, the Wi-Fi spots must be recorded again.
+- **Links:** `linkDownloadedCBlock` only links floors identical to the bundled files, because `C-links.json` holds positions in those maps. Edited maps need links built from their own stair and lift anchors.
+- **To confirm on site:** B-F1 holds B-2xx rooms and B-F2 holds B-1xx, so their levels look swapped. C-F1 looks 15 to 17% too small.
 
 ## 6. Gotchas learned the hard way
 
